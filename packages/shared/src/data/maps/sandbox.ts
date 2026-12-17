@@ -1,0 +1,50 @@
+import type { MapDef } from '../types';
+import { circle, rect } from './helpers';
+
+/** 256² test map for M0/M1 (renderer + sim sandbox). Not in the lobby map list. */
+export const SANDBOX: MapDef = {
+  id: 'sandbox',
+  name: 'Proving Grounds (sandbox)',
+  sizeClass: 'L',
+  width: 256,
+  height: 256,
+  players: { recommended: [2, 4], max: 4 },
+  biome: 'temperate',
+  dayNight: false,
+  windPU: [4, 7],
+  baseTerrain: 'grass',
+  layout: {
+    plateaus: [rect(110, 110, 36, 36)],
+    ramps: [[{ x: 128, y: 109 }, { x: 128, y: 112 }], [{ x: 128, y: 144 }, { x: 128, y: 147 }]],
+    water: [circle(60, 196, 14), circle(196, 60, 14)],
+    rivers: [[{ x: 0, y: 128 }, { x: 60, y: 120 }, { x: 100, y: 128 }]],
+    roads: [[{ x: 20, y: 20 }, { x: 128, y: 100 }, { x: 236, y: 236 }], [{ x: 236, y: 20 }, { x: 20, y: 236 }]],
+    forests: [rect(20, 150, 30, 25), rect(200, 90, 30, 25), rect(150, 200, 25, 30)],
+    tallGrass: [rect(90, 40, 30, 20), rect(140, 190, 30, 20)],
+    special: [{ type: 'sand', area: rect(180, 170, 40, 30) }, { type: 'mud', area: rect(70, 60, 16, 12) }],
+  },
+  resourceZones: [
+    { resource: 'copper', area: rect(10, 10, 80, 80), richness: 1.2, patches: [3, 4] },
+    { resource: 'copper', area: rect(166, 166, 80, 80), richness: 1.2, patches: [3, 4] },
+    { resource: 'copper', area: rect(166, 10, 80, 80), richness: 1.2, patches: [3, 4] },
+    { resource: 'copper', area: rect(10, 166, 80, 80), richness: 1.2, patches: [3, 4] },
+    { resource: 'iron', area: rect(30, 30, 200, 200), richness: 1, patches: [6, 8] },
+    { resource: 'coal', area: rect(30, 30, 200, 200), richness: 1, patches: [6, 8] },
+    { resource: 'gold', area: rect(30, 30, 200, 200), richness: 1, patches: [8, 10] },
+    { resource: 'titanium', area: rect(112, 112, 32, 32), richness: 0.8, patches: [2, 3] },
+    { resource: 'scrap', area: rect(60, 60, 140, 140), richness: 0.6, patches: [4, 6] },
+    { resource: 'rubber_tree', area: rect(20, 150, 30, 25), richness: 0.5, patches: [2, 3] },
+    { resource: 'rubber_tree', area: rect(200, 90, 30, 25), richness: 0.5, patches: [2, 3] },
+    { resource: 'vent', area: rect(100, 30, 60, 30), richness: 1, patches: [1, 1] },
+  ],
+  neutralSites: [
+    { type: 'derrick', at: [{ x: 128, y: 40 }, { x: 128, y: 214 }, { x: 40, y: 128 }, { x: 214, y: 128 }] },
+    { type: 'comms_tower', at: { x: 127, y: 127 } },
+    { type: 'relic_site', at: { x: 118, y: 118 } },
+    { type: 'derelict_core', at: { x: 30, y: 226 } },
+    { type: 'aetherite_node', at: [{ x: 136, y: 136 }, { x: 116, y: 136 }] },
+  ],
+  noDropZones: [],
+  events: [],
+  desc: 'Engine test ground.',
+};
