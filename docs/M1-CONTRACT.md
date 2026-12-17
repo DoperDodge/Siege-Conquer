@@ -75,3 +75,13 @@ Signatures must not change (other tracks code against them); you may ADD exports
 5. AI + E2E (M1e): packages/shared/src/ai/** (runner.ts exporting attachBots(sim) — see
    apps/client/src/net/bots.ts for the expected shape), tests __tests__/e2e.test.ts, determinism.test.ts,
    perf.test.ts (or under packages/shared/src/ai/__tests__).
+
+## Extra conventions
+- Shield Projector: combat sets `s.fx.absorbUntil = world.tick + DEFENSES.shieldAbsorbHoldTicks` whenever its
+  bubble absorbs damage; economy adds `DEFENSES.shieldAbsorbExtraPU` demand while `absorbUntil > tick`.
+- Defense numbers live in `DEFENSES` (data/constants.ts); combat numbers in `COMBAT`; Guardians in `GUARDIAN`.
+- Power effects (§8.7): turret fire rate × the turret's Grid satisfaction (`satisfactionOf(world, s)` from
+  sim/grid.ts; 0 → no fire); Guardian damage × the owner's Main Grid satisfaction (`mainSatisfaction`).
+- Coolant (§10.2): a turret with `s.coolant` takes 0.5 water/s from its Grid store (`storeOf(world, s)` from
+  systems/economy.ts → `store.take('water', milli)`) and fires 30% faster while water is available.
+- Base commit for this work: afc085e (diff against it to see a track's changes).
