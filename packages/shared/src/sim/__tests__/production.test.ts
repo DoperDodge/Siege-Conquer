@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { placeBuilt } from '../systems/construction';
 import { multiFactoryPct, produceBlocked } from '../systems/production';
 import { spawnUnit } from '../world';
-import { core, player, rich, run, testSim } from './helpers';
+import { core, player, rich, run, testSim, wire } from './helpers';
 
 const units = (sim: ReturnType<typeof testSim>, def: string, pid = 0) => [...sim.world.units.values()].filter((u) => u.def === def && u.owner === pid);
 
@@ -11,7 +11,7 @@ describe('production queues (§9.6)', () => {
     const sim = testSim();
     const w = sim.world;
     const p = player(sim);
-    const b = placeBuilt(w, 'barracks', 0, core(sim).tx + 6, core(sim).ty);
+    const b = wire(w, placeBuilt(w, 'barracks', 0, core(sim).tx + 6, core(sim).ty));
     sim.command(0, { t: 'produce', def: 'rifleman', count: 1 }); // $100, 8 s = 160 ticks
     run(sim, 80); // the command applies on the first tick, which already progresses
     const it = p.queues.infantry.items[0];
@@ -32,8 +32,8 @@ describe('production queues (§9.6)', () => {
     const w = sim.world;
     rich(w);
     const c = core(sim);
-    placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty);
-    placeBuilt(w, 'barracks', 0, c.tx + 9, c.ty);
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty));
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 9, c.ty));
     sim.command(0, { t: 'produce', def: 'rifleman', count: 2 });
     run(sim, 1 + 107); // 160 / 1.5 = 106.7 ticks
     expect(units(sim, 'rifleman').length).toBe(1);
@@ -47,7 +47,7 @@ describe('production queues (§9.6)', () => {
     const p = player(sim);
     rich(w);
     const c = core(sim);
-    placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty);
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty));
     p.supplyUsed = p.supplyCap;
     sim.command(0, { t: 'produce', def: 'rifleman', count: 1 });
     run(sim, 200);
@@ -75,7 +75,7 @@ describe('production queues (§9.6)', () => {
     const sim = testSim();
     const w = sim.world;
     const p = player(sim);
-    placeBuilt(w, 'barracks', 0, core(sim).tx + 6, core(sim).ty);
+    wire(w, placeBuilt(w, 'barracks', 0, core(sim).tx + 6, core(sim).ty));
     sim.command(0, { t: 'produce', def: 'engineer', count: 2 }); // $400, 15 s
     run(sim, 101);
     const paid = p.queues.infantry.items[0].paidCash;
@@ -100,8 +100,8 @@ describe('production queues (§9.6)', () => {
     const w = sim.world;
     rich(w);
     const c = core(sim);
-    placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty);
-    const b2 = placeBuilt(w, 'barracks', 0, c.tx + 20, c.ty);
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty));
+    const b2 = wire(w, placeBuilt(w, 'barracks', 0, c.tx + 20, c.ty));
     sim.command(0, { t: 'primary', id: b2.id });
     sim.command(0, { t: 'rally', ids: [b2.id], x: b2.x, y: b2.y + 10 * 4096 });
     sim.command(0, { t: 'produce', def: 'rifleman', count: 1 });
@@ -116,8 +116,8 @@ describe('production queues (§9.6)', () => {
     const w = sim.world;
     rich(w);
     const c = core(sim);
-    placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty);
-    placeBuilt(w, 'guardian_bay', 0, c.tx + 10, c.ty);
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty));
+    wire(w, placeBuilt(w, 'guardian_bay', 0, c.tx + 10, c.ty));
     run(sim, 20);
     sim.command(0, { t: 'maintain', def: 'spark_drone', count: 2 });
     run(sim, 20 * 16);

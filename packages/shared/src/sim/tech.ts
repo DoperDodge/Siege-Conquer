@@ -1,24 +1,19 @@
 // Tech requirements (§9.2, §11.2): derive per-player tech flags from completed structures.
-import { CORE_TIERS, SUPPLY_CAP, CORE_WATER_STORAGE, ECON } from '../data/constants';
+import { SUPPLY_CAP } from '../data/constants';
 import { structureDef, structureRole, unitDef } from '../data/registry';
 import type { StructureDef, UnitDef } from '../data/types';
-import { MILLI } from '../math/fixed';
 import type { Player, World } from './types';
 
-/** Recompute tech flags, supply cap and storage caps when structures changed. */
+/** Recompute tech flags and supply cap when structures changed (storage caps: economy, Main Grid only). */
 export function updateTech(world: World): void {
   if (!world.cache.techDirty && world.tick % 20 !== 0) return;
   world.cache.techDirty = false;
   for (const p of world.players) {
     const tech = new Set<string>();
-    let depots = 0;
-    let tanks = 0;
     for (const s of world.structures.values()) {
       if (s.owner !== p.id || s.state !== 'active') continue;
       tech.add(s.def);
       tech.add(structureRole(s.def));
-      if (structureDef(s.def).storage && s.def !== 'core') depots++;
-      if (structureDef(s.def).waterStorage) tanks++;
     }
     tech.add(`core_t${p.coreTier}`);
     if (p.coreTier >= 2) tech.add('core_t2');
@@ -27,8 +22,6 @@ export function updateTech(world: World): void {
     if (tech.has('advanced_lab')) tech.add('t3');
     p.tech = tech;
     p.supplyCap = Math.floor((SUPPLY_CAP[p.coreTier] * world.settings.unitCapPct) / 100);
-    p.storageCap = (CORE_TIERS[p.coreTier]!.storage + depots * ECON.depotStorage) * MILLI;
-    p.waterCap = (CORE_WATER_STORAGE + tanks * ECON.waterTankStorage) * MILLI;
   }
 }
 

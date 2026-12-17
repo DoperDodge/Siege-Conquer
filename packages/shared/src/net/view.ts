@@ -22,6 +22,7 @@ import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from 
 import { SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
 import type { LobbySettings } from '../sim/settings';
+import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
 import type { Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { QUEUE_CATEGORIES } from '../sim/types';
@@ -592,23 +593,10 @@ export function buildView(world: World, pid: number, state: ViewerState = create
 
   const core = p.coreId ? world.structures.get(p.coreId) : undefined;
   const mainGrid = core ? core.gridId : 0;
-  const power: PowerView = { gen: 0, demand: 0, stored: 0, cap: 0, satisfaction: core ? Math.floor(core.satisfaction / 1000) : 1000 };
+  const mp = mainGridPower(world, pid);
+  const power: PowerView = { gen: mp.gen, demand: mp.demand, stored: mp.stored, cap: mp.cap, satisfaction: Math.floor(mp.satisfaction / 1000) };
   const structures: StructureView[] = new Array(visStructs.length);
-  for (let i = 0; i < visStructs.length; i++) {
-    const s = visStructs[i];
-    structures[i] = structureView(world, pid, team, p, s, visible, mainGrid);
-    if (s.owner === pid && s.state === 'active' && s.gridId === mainGrid) {
-      const d = structureDef(s.def);
-      if (s.on) {
-        if (d.powerGen) power.gen += Math.round(d.powerGen * 1000);
-        if (d.powerUse) power.demand += Math.round(d.powerUse * 1000);
-      }
-      if (d.batteryPU) {
-        power.cap += d.batteryPU * 1000;
-        power.stored += s.batteryStored;
-      }
-    }
-  }
+  for (let i = 0; i < visStructs.length; i++) structures[i] = structureView(world, pid, team, p, visStructs[i], visible, mainGrid);
 
   // ---- ghosts (team memory of enemy structures, maintained by the vision system) -----------
   const ghosts: GhostView[] = [];

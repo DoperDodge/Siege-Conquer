@@ -6,6 +6,7 @@ import { SUB_PER_TILE } from '../../math/fixed';
 import { Sim } from '../sim';
 import { defaultSettings, type LobbySettings } from '../settings';
 import type { Player, Structure, Unit, World } from '../types';
+import { link } from '../systems/construction';
 import { markStructuresChanged, occupy, removeStructure } from '../world';
 
 export interface TestSimOptions {
@@ -105,6 +106,16 @@ export function nearCore(sim: Sim, dx: number, dy: number, pid = 0): { tx: numbe
 export function placeUnit(u: Unit, tx: number, ty: number): void {
   u.x = tx * SUB_PER_TILE + SUB_PER_TILE / 2;
   u.y = ty * SUB_PER_TILE + SUB_PER_TILE / 2;
+}
+
+/**
+ * Test shortcut: link a structure straight to its owner's Core, as if a Power Node chain joined them, so it
+ * sits on the Main Grid (power + Bank).
+ */
+export function wire(w: World, s: Structure): Structure {
+  const c = w.structures.get(w.players[s.owner].coreId)!;
+  link(w, s, c);
+  return s;
 }
 
 /** Give a player plenty of everything. */
