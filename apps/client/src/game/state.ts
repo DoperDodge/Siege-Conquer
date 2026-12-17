@@ -1,0 +1,214 @@
+// Mutable client-side state (owned by the client; never sent to the server except where the
+// controller turns it into Commands). Renderer, HUD and input read and write it directly; it holds
+// no Pixi objects so it can be unit-tested and serialized for debugging.
+//
+// Units: camera x/y are world px (native pixels, integers); zoom is the integer native→physical
+// pixel scale 1..6, or 0 = Tactical View (§18.1, §18.6). Screen sizes are physical pixels.
+
+import type { SidebarTab } from '@fallpoint/shared';
+import type { PlanSpec } from '@fallpoint/shared';
+import type { PlacementPreview } from '@fallpoint/shared/net/index';
+import type { ControlPreset, Layout, Settings } from './settings';
+
+/** §17.1–17.4 interaction modes. 'command' = phone units mode; G/P/A-move/force-fire wait for a target. */
+export type InputMode = 'normal' | 'place' | 'sell' | 'repair' | 'command' | 'attack_move' | 'force_fire' | 'patrol' | 'guard';
+
+export interface Camera {
+  /** World px of the view centre (integers). */
+  x: number;
+  y: number;
+  /** 1..6 = integer pixel scale; 0 = Tactical View. */
+  zoom: number;
+  /** Last pixel zoom before Tactical View (M toggles back to it). */
+  lastZoom: number;
+  /** Camera follows the commander (desktop/tablet F; phone: the commander follows the camera instead). */
+  follow: boolean;
+}
+
+export interface Screen {
+  /** Backing-store size in physical pixels. */
+  w: number;
+  h: number;
+  /** CSS size. */
+  cssW: number;
+  cssH: number;
+  dpr: number;
+}
+
+export interface HoverState {
+  /** Cursor in screen px (physical) and world px; NaN when the pointer is outside the canvas. */
+  sx: number;
+  sy: number;
+  wx: number;
+  wy: number;
+  tx: number;
+  ty: number;
+  /** Entity under the cursor (0 = none). Written by the input system each frame. */
+  entityId: number;
+  /** HUD element under the cursor consumes the pointer. */
+  overHud: boolean;
+}
+
+export interface PlacementState {
+  defId: string;
+  rot: number;
+  /** Line placement anchor (tile), set while dragging. */
+  lineStart: { tx: number; ty: number } | null;
+  /** Plan-then-confirm (§17.4, phone default): taps add pending ghosts until ✓; otherwise plans are sent immediately. */
+  confirm: boolean;
+  /** Diagonal lines (phone DIAG toggle). */
+  diagonal: boolean;
+  /** Phone: pending plans shown as ghosts until ✓ (§17.4). Desktop sends plans immediately. */
+  ghosts: PlanSpec[];
+  /** Preview for the def under the cursor, recomputed by the controller each frame. */
+  preview: PlacementPreview | null;
+  /** Previews for a line drag (one per segment). */
+  linePreview: PlacementPreview[];
+}
+
+export interface AlertEntry {
+  kind: string;
+  /** World sub-units (as sent by the sim). */
+  x: number;
+  y: number;
+  tick: number;
+  /** performance.now() when received. */
+  time: number;
+}
+
+export interface BannerEntry {
+  text: string;
+  sub?: string;
+  time: number;
+  /** performance.now() when it should disappear. */
+  until: number;
+}
+
+export interface KillFeedEntry {
+  killer: number;
+  victim: number;
+  what: string;
+  big: boolean;
+  eliminated?: boolean;
+  placement?: number;
+  time: number;
+}
+
+export interface ChatLine {
+  from: number;
+  text: string;
+  team: boolean;
+  time: number;
+}
+
+/** Instant feedback (§21.7): move/attack markers drawn locally before the server confirms. */
+export interface MarkerEntry {
+  kind: 'move' | 'attack' | 'attack_move' | 'rally' | 'ping' | 'patrol' | 'guard' | 'mine';
+  /** World px. */
+  x: number;
+  y: number;
+  time: number;
+}
+
+export interface ClientState {
+  camera: Camera;
+  screen: Screen;
+  /** Current layout (auto-detected per §17.0 unless overridden in Settings). */
+  layout: Layout;
+  preset: ControlPreset;
+  /** Integer HUD scale (§18.1 formula + Settings step). */
+  hudScale: number;
+  selection: Set<number>;
+  /** Bumped whenever `selection` changes (HUD re-layout without diffing sets). */
+  selectionVersion: number;
+  /** Control groups 0..9 (key 1 → index 1, key 0 → index 0). Mirrored to the server for reconnection (§22.4). */
+  controlGroups: number[][];
+  hover: HoverState;
+  mode: InputMode;
+  /** Phone Queue toggle: orders queue without Shift. */
+  queueToggle: boolean;
+  placement: PlacementState | null;
+  overlays: { grid: boolean; tactical: boolean; ranges: boolean; scoreboard: boolean };
+  alerts: AlertEntry[];
+  /** Index into `alerts` for repeated Backspace presses (−1 = newest next). */
+  alertCursor: number;
+  banners: BannerEntry[];
+  killFeed: KillFeedEntry[];
+  chat: ChatLine[];
+  markers: MarkerEntry[];
+  sidebar: { tab: SidebarTab; scroll: number };
+  /** Commander fly input, each axis −1..1 (desktop WASD / joystick); boost = Shift while flying. */
+  commanderFly: { x: number; y: number; boost: boolean };
+  /** Touch follow-camera flight: the lock button parks the ship (§17.3, §17.4). */
+  shipLocked: boolean;
+  /** Phone long-press manual fire target (world px) or null. */
+  manualFire: { x: number; y: number } | null;
+  menuOpen: boolean;
+  chatOpen: { team: boolean } | null;
+  /** Local skirmish clock controls (sandbox 1×/2×/4×). */
+  paused: boolean;
+  speed: 1 | 2 | 4;
+  /** Renderer benchmark scene with N sprites (?bench=N); 0 = normal match. */
+  bench: number;
+  settings: Settings;
+  /** Frame stats written by the match loop. */
+  perf: { fps: number; frameMs: number };
+}
+
+export const KILL_FEED_MAX = 8;
+export const CHAT_MAX = 50;
+export const ALERTS_MAX = 16;
+export const ALERT_TTL_MS = 30_000;
+export const MARKER_TTL_MS = 800;
+export const BANNER_MS = 3500;
+
+export function createClientState(settings: Settings, layout: Layout, screen: Screen, hudScale: number, zoom: number): ClientState {
+  return {
+    camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault },
+    screen,
+    layout,
+    preset: settings.preset,
+    hudScale,
+    selection: new Set(),
+    selectionVersion: 0,
+    controlGroups: Array.from({ length: 10 }, () => []),
+    hover: { sx: NaN, sy: NaN, wx: NaN, wy: NaN, tx: -1, ty: -1, entityId: 0, overHud: false },
+    mode: 'normal',
+    queueToggle: false,
+    placement: null,
+    overlays: { grid: false, tactical: false, ranges: false, scoreboard: false },
+    alerts: [],
+    alertCursor: -1,
+    banners: [],
+    killFeed: [],
+    chat: [],
+    markers: [],
+    sidebar: { tab: 'CMD', scroll: 0 },
+    commanderFly: { x: 0, y: 0, boost: false },
+    shipLocked: false,
+    manualFire: null,
+    menuOpen: false,
+    chatOpen: null,
+    paused: false,
+    speed: 1,
+    bench: 0,
+    settings,
+    perf: { fps: 0, frameMs: 0 },
+  };
+}
+
+/** Replace the selection (bumps selectionVersion). */
+export function setSelection(state: ClientState, ids: Iterable<number>): void {
+  state.selection.clear();
+  for (const id of ids) state.selection.add(id);
+  state.selectionVersion++;
+}
+
+/**
+ * How the commander is steered: desktop keys (WASD), touch follow-camera (the ship flies toward the
+ * camera centre, §17.3/§17.4) or a floating joystick. Classic preset: no piloting (§17.2).
+ */
+export function flightMode(state: ClientState): 'keys' | 'follow_camera' | 'joystick' | 'none' {
+  if (state.layout === 'desktop') return state.preset === 'classic' ? 'none' : 'keys';
+  return state.settings.touchFlight === 'joystick' ? 'joystick' : 'follow_camera';
+}

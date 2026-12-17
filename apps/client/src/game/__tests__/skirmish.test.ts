@@ -1,0 +1,56 @@
+// Skirmish setup → MatchInit, URL test hooks, layout/HUD scale formulas (§17.0, §18.1).
+import '@fallpoint/shared';
+import { describe, expect, it } from 'vitest';
+import { computeHudScale, detectLayout } from '../layout';
+import { DEFAULT_SKIRMISH, parseUrlLaunch, skirmishToConfig } from '../skirmish';
+
+describe('skirmishToConfig', () => {
+  it('builds an FFA vs bots match with you as player 0', () => {
+    const cfg = skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'sandbox', bots: 3, botLevel: 'hard', faction: 'brood', fog: 'explored' }, 42);
+    expect(cfg.you).toBe(0);
+    expect(cfg.bots).toBe(true);
+    expect(cfg.init.seed).toBe(42);
+    expect(cfg.init.mapId).toBe('sandbox');
+    expect(cfg.init.players.length).toBe(4);
+    expect(cfg.init.players[0]).toMatchObject({ id: 0, faction: 'brood', team: 0, color: 0 });
+    expect(cfg.init.players.slice(1).every((p) => p.isBot && p.botLevel === 'hard')).toBe(true);
+    expect(new Set(cfg.init.players.map((p) => p.team)).size).toBe(4);
+    expect(cfg.init.settings).toMatchObject({ mapId: 'sandbox', fog: 'explored', skipDrop: true, maxPlayers: 4 });
+    // Same seed → same lobby.
+    expect(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7)).toEqual(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7));
+  });
+
+  it('caps bots by the map and falls back on unknown maps', () => {
+    const cfg = skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'nope', bots: 7 }, 1);
+    expect(cfg.init.mapId).toBe(DEFAULT_SKIRMISH.mapId);
+    expect(cfg.init.players.length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('parseUrlLaunch', () => {
+  it('reads the test hooks', () => {
+    const l = parseUrlLaunch('?skirmish=1&map=sandbox&bots=2&seed=123&grace=0&speed=4&worker=0');
+    expect(l).toMatchObject({ skirmish: true, bench: 0, seed: 123, noWorker: true, speed: 4 });
+    expect(l.setup).toEqual({ mapId: 'sandbox', bots: 2, graceSec: 0 });
+    expect(parseUrlLaunch('?bench=1000').bench).toBe(1000);
+    expect(parseUrlLaunch('').skirmish).toBe(false);
+  });
+});
+
+describe('layout & scales', () => {
+  it('picks layouts per §17.0', () => {
+    expect(detectLayout({ touchPrimary: false, shortSide: 400 })).toBe('desktop');
+    expect(detectLayout({ touchPrimary: true, shortSide: 390 })).toBe('phone');
+    expect(detectLayout({ touchPrimary: true, shortSide: 834 })).toBe('tablet');
+  });
+  it('computes hudScale per §18.1 on physical pixels', () => {
+    expect(computeHudScale(1920, 1080)).toBe(3);
+    expect(computeHudScale(2560, 1440)).toBe(4);
+    expect(computeHudScale(3840, 2160)).toBe(6);
+    expect(computeHudScale(2752, 2064)).toBe(4); // iPad Pro 13"
+    expect(computeHudScale(2868, 1320)).toBe(3); // big phone, landscape
+    expect(computeHudScale(800, 300)).toBe(1);
+    expect(computeHudScale(1920, 1080, -1)).toBe(2);
+    expect(computeHudScale(640, 360, -1)).toBe(1);
+  });
+});

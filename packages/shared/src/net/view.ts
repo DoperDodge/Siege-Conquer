@@ -1,0 +1,1084 @@
+// Client-facing, fog-filtered view of the world (§21.5 interest management, §12.4 "what fog hides").
+//
+// The same builder feeds the offline skirmish worker (M1) and, from M2 on, the server's per-client
+// snapshotter, so it must NEVER leak hidden information (§21.5 "Never sent"): enemy cash/materials,
+// queues, plans out of vision, other players' Locator results, hidden units. Everything private lives
+// in `ViewSnapshot.you` and is built only from the viewer's own Player record.
+//
+// Visibility comes exclusively from sim/visibility.ts (tileVisible / tileExplored / canSee), so the
+// vision module stays the single source of truth for fog, stealth, veils and Disciple shroud.
+//
+// Wire semantics (shared with the binary codec in M2):
+//  - Positions are sim sub-units (1 px = 256, 1 tile = 4096). Clients round to whole native px.
+//  - `fog`, `you.buildable` and `you.severed` are sent only when they changed (null otherwise); the
+//    client keeps the last copy (GameClient "materializes" snapshots, see apps/client/src/game/client.ts).
+//  - `tilePatches` carries terrain/ore changes for tiles the viewer currently sees (initial map state is
+//    public: it is derivable from map id + seed, D-CLIENT-1).
+
+import { CORE_RADIUS, CORE_RADIUS_WORLDSCAR, CORE_TIERS, ECON, MATERIALS } from '../data/constants';
+import '../data/maps';
+import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef } from '../data/registry';
+import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
+import { SUB_PER_TILE } from '../math/fixed';
+import { atan2Int, dir16 } from '../math/trig';
+import type { LobbySettings } from '../sim/settings';
+import { missingRequirement } from '../sim/tech';
+import type { Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
+import { QUEUE_CATEGORIES } from '../sim/types';
+import { canSee, tileExplored, tileVisible } from '../sim/visibility';
+import { matchSec, queueCategoryFor } from '../sim/world';
+
+/** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
+export const VIEW_VERSION = 1;
+
+/** Fog states per tile (§12.1). */
+export const FOG_SHROUD = 0;
+export const FOG_EXPLORED = 1;
+export const FOG_VISIBLE = 2;
+
+/** Ghosts older than this are flagged `stale` (rendered with heavier dither). */
+export const GHOST_STALE_TICKS = 60 * 20;
+/** Income/material rates are averaged over this window. */
+export const RATE_WINDOW_TICKS = 100;
+/** Fogged sounds are rounded to this grid (§21.5 "muffled events with coarse positions"). */
+export const MUFFLE_GRID_TILES = 8;
+
+// ------------------------------------------------------------------------------------------ flags
+/** UnitView.flags bitmask. Relation bits (OWN/ALLY/HOSTILE/NEUTRAL) are relative to the viewer. */
+export const UF = {
+  MOVING: 1 << 0,
+  FIRING: 1 << 1,
+  BURROWED: 1 << 2,
+  DEPLOYED: 1 << 3,
+  /** Own unit that enemies currently can't see (render dithered for the owner only). */
+  STEALTHED: 1 << 4,
+  /** Can be selected/commanded by the viewer (own, alive, not inside a transport). */
+  SELECTABLE: 1 << 5,
+  COMMANDER: 1 << 6,
+  AIR: 1 << 7,
+  /** Own unit inside a transport/garrison/tunnel (do not render in the world). */
+  INSIDE: 1 << 8,
+  /** Took damage in the last 10 ticks (hit flash). */
+  HIT: 1 << 9,
+  BOOSTING: 1 << 10,
+  MINING: 1 << 11,
+  OWN: 1 << 12,
+  ALLY: 1 << 13,
+  HOSTILE: 1 << 14,
+  NEUTRAL: 1 << 15,
+  /** Own unit with no current order. */
+  IDLE: 1 << 16,
+  /** Builder currently beaming a structure (see UnitView.beam). */
+  BUILDING: 1 << 17,
+} as const;
+
+/** StructureView.flags bitmask. */
+export const SF = {
+  OFF: 1 << 0,
+  /** Own: its Grid's satisfaction < 100% (§8.7). */
+  LOW_POWER: 1 << 1,
+  /** Own: not on the Main Grid (§8.5). */
+  ISOLATED: 1 << 2,
+  /** Own Core Tower / structure on Severed ground (§9.1). */
+  SEVERED: 1 << 3,
+  SELLING: 1 << 4,
+  REPAIRING: 1 << 5,
+  /** Has a current target (turret firing animation). */
+  ACTIVE: 1 << 6,
+  /** Own primary factory (§9.6). */
+  PRIMARY: 1 << 7,
+  DERELICT: 1 << 8,
+  SHIELD: 1 << 9,
+  CAPTURING: 1 << 10,
+  HIT: 1 << 11,
+  OWN: 1 << 12,
+  ALLY: 1 << 13,
+  HOSTILE: 1 << 14,
+  NEUTRAL: 1 << 15,
+  /** Core upgrade in progress. */
+  UPGRADING: 1 << 16,
+} as const;
+
+/** Bit index of each status effect in UnitView.status (§11.7). */
+export const STATUS_BITS: StatusId[] = [
+  'slow', 'stun', 'chill', 'frozen', 'burning', 'emp', 'revealed', 'clouded', 'haunted', 'hacked', 'corroded', 'entrenched', 'tether_lost', 'glitched',
+];
+
+// ------------------------------------------------------------------------------------------ public match info
+export interface PublicPlayer {
+  id: number;
+  name: string;
+  faction: FactionId;
+  team: number;
+  /** Team color index (player ramp id used by the palette swap, §19.1 rule 7). */
+  color: number;
+  isBot: boolean;
+}
+
+/** MATCH_INIT payload (§22.2): sent once per client, before the first snapshot. */
+export interface MatchInfo {
+  version: number;
+  mapId: string;
+  mapName: string;
+  seed: number;
+  /** Lobby settings with private fields (password) stripped. */
+  settings: LobbySettings;
+  players: PublicPlayer[];
+  /** The viewer's player id and team. */
+  you: number;
+  team: number;
+  mapW: number;
+  mapH: number;
+  /** Terrain id per tile (data/terrain.ts T). Patched in place by the client from `tilePatches`. */
+  terrain: Uint8Array;
+  /** 0 = low ground, 1 = high ground. */
+  elevation: Uint8Array;
+  /** Ore overlay per tile (data/terrain.ts Ore). */
+  ore: Uint8Array;
+  /** Ore amount bucket per tile: 0 none/depleted, 1 low, 2 medium, 3 full (or infinite). */
+  oreAmount: Uint8Array;
+  /** Core build radius in tiles at T1 (§9.1), also the Grace Veil radius. */
+  coreRadius: number;
+  /** World tick when this info was built. */
+  tick: number;
+}
+
+// ------------------------------------------------------------------------------------------ snapshot
+export type OrderKind = Order['k'];
+
+export interface CargoView {
+  /** Gold carried (milli). */
+  gold: number;
+  /** Materials carried (milli). */
+  materials: Partial<Record<MaterialId, number>>;
+}
+
+export interface UnitView {
+  id: number;
+  owner: number;
+  def: string;
+  /** Position in sub-units (1 px = 256). Render with GameClient.interpolatedPos (whole native px). */
+  x: number;
+  y: number;
+  /** Body facing as a 16-direction bucket (0 = east, clockwise). Infantry use (facing + 1) >> 1 & 7. */
+  facing: number;
+  /** Turret facing (16 directions). */
+  turret: number;
+  hp: number;
+  maxHp: number;
+  rank: 0 | 1 | 2 | 3;
+  /** UF bitmask. */
+  flags: number;
+  /** Status effects bitmask (bit i = STATUS_BITS[i]). */
+  status: number;
+  /** Entity being attacked, only if the viewer can see it (0 = none). */
+  target: number;
+  /** Structure being built/repaired by this builder, only if visible (0 = none). */
+  beam: number;
+  /** Ore tile being mined (−1 = none). */
+  mineTile: number;
+  // ---- own units only (defaults for everyone else) ----
+  order: OrderKind | null;
+  /** Goal point of the current order in sub-units (move/patrol/attack_ground), else 0. */
+  orderX: number;
+  orderY: number;
+  /** Number of queued (Shift) orders. */
+  queued: number;
+  /** Own commander / harvester cargo. */
+  cargo: CargoView | null;
+}
+
+export interface StructureView {
+  id: number;
+  owner: number;
+  def: string;
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+  rot: number;
+  state: StructureState;
+  /** Construction / sell progress 0..1000. */
+  progress: number;
+  hp: number;
+  maxHp: number;
+  /** SF bitmask. */
+  flags: number;
+  /** Current target entity id, if visible to the viewer (0 = none). */
+  target: number;
+  /** Shield HP (0 = none / down). */
+  shield: number;
+  /** Capture progress 0..1000 (0 = none). */
+  capture: number;
+  /** Neutral site type (derrick, relic_site...), or null. */
+  site: string | null;
+  /** Power-node links to structures the viewer can see. */
+  links: number[];
+  // ---- own structures only ----
+  /** Grid id (−1 = not yours / unknown). */
+  gridId: number;
+  /** Grid satisfaction 0..1000 (−1 = not yours). */
+  satisfaction: number;
+  rallyX: number;
+  rallyY: number;
+  rallyTarget: number;
+}
+
+/** Last-known enemy structure in fog (§12.4). Never sent for Fog Disciple structures (the sim forgets them). */
+export interface GhostView {
+  id: number;
+  def: string;
+  owner: number;
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+  hp: number;
+  maxHp: number;
+  state: StructureState;
+  /** Tick the structure was last seen. */
+  seenTick: number;
+  stale: boolean;
+}
+
+export interface ProjectileView {
+  id: number;
+  owner: number;
+  weapon: string;
+  x: number;
+  y: number;
+  /** Flight direction (16 directions). */
+  dir: number;
+  /** Arc height in native px (0 for straight shots). */
+  arcH: number;
+  tx: number;
+  ty: number;
+}
+
+export interface PickupView {
+  id: number;
+  kind: string;
+  x: number;
+  y: number;
+  /** Beacon visible to everyone (caches, vaults). */
+  beacon: boolean;
+  relic: boolean;
+  /** Claim progress 0..1000. */
+  claim: number;
+  landTick: number;
+}
+
+export interface PlayerStatus {
+  id: number;
+  alive: boolean;
+  placement: number;
+  connected: boolean;
+}
+
+/** A fogged sound, heard but not seen: coarse position only (§21.5). */
+export interface MuffledEvent {
+  t: 'muffled';
+  id: string;
+  x: number;
+  y: number;
+  big?: boolean;
+}
+export type ViewEvent = SimEvent | MuffledEvent;
+
+export interface PowerView {
+  /** Main Grid generation and demand (milli-PU/s). */
+  gen: number;
+  demand: number;
+  /** Battery charge and capacity (milli-PU). */
+  stored: number;
+  cap: number;
+  /** Main Grid satisfaction 0..1000. */
+  satisfaction: number;
+}
+
+export interface QueueItemView {
+  def: string;
+  /** Consecutive identical items are grouped. */
+  count: number;
+  /** Progress of the first item 0..1000. */
+  progress: number;
+}
+
+export interface QueueView {
+  cat: QueueCategory;
+  paused: boolean;
+  items: QueueItemView[];
+  /** Own active structures producing this category. */
+  producers: number[];
+  /** Primary producer (0 = auto). */
+  primary: number;
+  maintain: Record<string, number> | null;
+}
+
+export interface BuildableView {
+  id: string;
+  kind: 'unit' | 'structure';
+  tab: SidebarTab;
+  /** Production queue for units (null for structures). */
+  cat: QueueCategory | null;
+  cost: Cost;
+  /** Tech/caps met (cost is paid progressively, so affordability doesn't disable, §7.4/§9.6). */
+  enabled: boolean;
+  /** Tooltip reason when disabled ("Requires Tech Lab", "Available at 5:00", "Limit reached"). */
+  reason: string | null;
+  /** Enough cash and materials right now to pay the full cost. */
+  afford: boolean;
+  /** Hotkey letter shown on the cameo ('' if none). */
+  hotkey: string;
+  /** Units: number queued; structures: own plans of this def not yet started. */
+  queued: number;
+  /** Units: progress of the first queued item 0..1000. */
+  progress: number;
+}
+
+export interface AbilityCooldowns {
+  /** Remaining ticks until ready (0 = ready). */
+  boost: number;
+  flare: number;
+  signature: number;
+  payload: number;
+}
+
+export interface PrivateState {
+  pid: number;
+  alive: boolean;
+  placement: number;
+  /** Cash (milli-$) and income rate (milli-$/s, from income only). */
+  cash: number;
+  cashRate: number;
+  /** Bank materials (milli) and net rates (milli/s, +/−). */
+  materials: Record<MaterialId, number>;
+  materialRates: Record<MaterialId, number>;
+  storageCap: number;
+  waterCap: number;
+  power: PowerView;
+  supply: { used: number; cap: number };
+  harvesters: number;
+  coreTier: number;
+  coreId: number;
+  coreUpgrade: { toTier: number; progress: number } | null;
+  commanderId: number;
+  /** Tick the commander respawns (−1 = alive). */
+  commanderRespawnTick: number;
+  commanderDeaths: number;
+  abilities: AbilityCooldowns;
+  /** Faction signature ability id (Q). */
+  signature: string;
+  cmdr: { assist: boolean; priority: number; mineTile: number };
+  queues: QueueView[];
+  buildables: BuildableView[];
+  /** Build Area bitset (1 byte per tile); only when changed (see buildableVersion). */
+  buildableVersion: number;
+  buildable: Uint8Array | null;
+  severed: Uint8Array | null;
+  upgrades: string[];
+  rebuildGhosts: { def: string; tx: number; ty: number; rot: number; untilTick: number }[];
+  controlGroups: number[][];
+  primary: Record<QueueCategory, number>;
+  relics: string[];
+  /** Your Locator pings only (§21.5). */
+  pings: { target: number; x: number; y: number; r: number; tick: number; army?: string; kind?: string }[];
+  locatorNextTick: number;
+  superweapon: { id: number; readyTick: number; charge: number } | null;
+  stats: { kills: number; unitsLost: number; structuresKilled: number; structuresLost: number; cashEarned: number };
+}
+
+export interface ViewSnapshot {
+  tick: number;
+  phase: Phase;
+  /** Match clock in seconds since touchdown (negative during drop). */
+  matchSec: number;
+  touchdownTick: number;
+  graceEndTick: number;
+  night: boolean;
+  winnerTeam: number;
+  players: PlayerStatus[];
+  units: UnitView[];
+  structures: StructureView[];
+  ghosts: GhostView[];
+  projectiles: ProjectileView[];
+  pickups: PickupView[];
+  /** Incremented whenever the fog changed; `fog` is non-null exactly then. */
+  fogVersion: number;
+  /** FOG_* per tile (row-major), or null if unchanged since the previous snapshot for this viewer. */
+  fog: Uint8Array | null;
+  /** Flat [tile, terrain, ore, oreBucket]* for visible tiles that changed, or null. */
+  tilePatches: number[] | null;
+  events: ViewEvent[];
+  you: PrivateState;
+}
+
+// ------------------------------------------------------------------------------------------ viewer state
+/** Per-viewer memory between snapshots (what this client already knows). One per connected client. */
+export interface ViewerState {
+  readonly pid: number;
+  readonly team: number;
+  fog: Uint8Array;
+  scratch: Uint8Array;
+  fogVersion: number;
+  knownTerrain: Uint8Array;
+  knownOre: Uint8Array;
+  knownBucket: Uint8Array;
+  buildable: Uint8Array | null;
+  severed: Uint8Array | null;
+  buildableVersion: number;
+  /** Footprint last seen per structure id (w | h << 8 | rot << 16), used for ghosts. */
+  ghostDims: Map<number, number>;
+  rateTick: Int32Array;
+  rateCash: Float64Array;
+  rateMat: Float64Array;
+  rateHead: number;
+  rateCount: number;
+  // scratch collections reused between builds (allocation-light)
+  visible: Set<number>;
+  visUnits: Unit[];
+  visStructs: Structure[];
+}
+
+const RATE_RING = 128;
+
+export function createViewerState(world: World, pid: number): ViewerState {
+  const p = world.players[pid];
+  if (!p) throw new Error(`No such player: ${pid}`);
+  const n = world.map.width * world.map.height;
+  return {
+    pid,
+    team: p.team,
+    fog: new Uint8Array(n),
+    scratch: new Uint8Array(n),
+    fogVersion: 0,
+    knownTerrain: world.map.terrain.slice(),
+    knownOre: world.map.ore.slice(),
+    knownBucket: oreBuckets(world),
+    buildable: null,
+    severed: null,
+    buildableVersion: 0,
+    ghostDims: new Map(),
+    rateTick: new Int32Array(RATE_RING),
+    rateCash: new Float64Array(RATE_RING),
+    rateMat: new Float64Array(RATE_RING * MATERIALS.length),
+    rateHead: 0,
+    rateCount: 0,
+    visible: new Set(),
+    visUnits: [],
+    visStructs: [],
+  };
+}
+
+// ------------------------------------------------------------------------------------------ match info
+export function coreRadiusFor(mapId: string): number {
+  const d = mapDef(mapId);
+  return d.isWorldscar ? CORE_RADIUS_WORLDSCAR : CORE_RADIUS[d.sizeClass];
+}
+
+/** MATCH_INIT for one viewer. The map's initial state is public (derivable from map id + seed). */
+export function buildMatchInfo(world: World, pid: number): MatchInfo {
+  const p = world.players[pid];
+  if (!p) throw new Error(`No such player: ${pid}`);
+  const settings: LobbySettings = { ...world.settings };
+  delete settings.password;
+  return {
+    version: VIEW_VERSION,
+    mapId: world.mapDef.id,
+    mapName: world.mapDef.name,
+    seed: world.seed,
+    settings,
+    players: world.players.map((q) => ({ id: q.id, name: q.name, faction: q.faction, team: q.team, color: q.color, isBot: q.isBot })),
+    you: pid,
+    team: p.team,
+    mapW: world.map.width,
+    mapH: world.map.height,
+    terrain: world.map.terrain.slice(),
+    elevation: world.map.elevation.slice(),
+    ore: world.map.ore.slice(),
+    oreAmount: oreBuckets(world),
+    coreRadius: coreRadiusFor(world.mapDef.id),
+    tick: world.tick,
+  };
+}
+
+/** Ore amount bucket for one tile (0 none/depleted, 1 low, 2 medium, 3 full/infinite). */
+export function oreBucket(ore: number, amount: number, cap: number): number {
+  if (ore === 0) return 0;
+  if (amount < 0) return 3;
+  if (amount === 0) return 0;
+  if (cap <= 0) return 3;
+  const r = (amount * 3) / cap;
+  return r > 2 ? 3 : r > 1 ? 2 : 1;
+}
+
+function oreBuckets(world: World): Uint8Array {
+  const { ore, oreAmount, oreCap } = world.map;
+  const out = new Uint8Array(ore.length);
+  for (let i = 0; i < ore.length; i++) out[i] = oreBucket(ore[i], oreAmount[i], oreCap[i]);
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ build
+/**
+ * Build the fog-filtered view of `world` for player `pid`.
+ * Pass the same `state` every time for one client so fog/buildable/tile deltas are only sent when they
+ * change; without a state, a full view (fog + buildable included) is produced.
+ */
+export function buildView(world: World, pid: number, state: ViewerState = createViewerState(world, pid)): ViewSnapshot {
+  const p = world.players[pid];
+  if (!p) throw new Error(`No such player: ${pid}`);
+  const team = p.team;
+  const tick = world.tick;
+
+  // ---- fog + visible tile patches --------------------------------------------------------
+  const W = world.map.width;
+  const n = W * world.map.height;
+  const scratch = state.scratch;
+  const prevFog = state.fog;
+  let fogChanged = state.fogVersion === 0;
+  let patches: number[] | null = null;
+  const { terrain, ore, oreAmount, oreCap } = world.map;
+  for (let i = 0; i < n; i++) {
+    let v: number;
+    if (tileVisible(world, team, i)) {
+      v = FOG_VISIBLE;
+      const b = oreBucket(ore[i], oreAmount[i], oreCap[i]);
+      if (terrain[i] !== state.knownTerrain[i] || ore[i] !== state.knownOre[i] || b !== state.knownBucket[i]) {
+        state.knownTerrain[i] = terrain[i];
+        state.knownOre[i] = ore[i];
+        state.knownBucket[i] = b;
+        (patches ??= []).push(i, terrain[i], ore[i], b);
+      }
+    } else v = tileExplored(world, team, i) ? FOG_EXPLORED : FOG_SHROUD;
+    scratch[i] = v;
+    if (v !== prevFog[i]) fogChanged = true;
+  }
+  let fogOut: Uint8Array | null = null;
+  if (fogChanged) {
+    prevFog.set(scratch);
+    state.fogVersion++;
+    fogOut = scratch.slice(); // a fresh buffer the caller may transfer
+  }
+
+  // ---- pass 1: visibility of entities -----------------------------------------------------
+  const visible = state.visible;
+  visible.clear();
+  const visUnits = state.visUnits;
+  const visStructs = state.visStructs;
+  visUnits.length = 0;
+  visStructs.length = 0;
+  for (const u of world.units.values()) {
+    const rel = relation(world, team, pid, u.owner);
+    if (rel === UF.OWN || rel === UF.ALLY) {
+      if (u.inside && rel !== UF.OWN) continue; // allies' passengers stay hidden
+    } else if (u.inside || !canSee(world, pid, u)) continue;
+    visUnits.push(u);
+    visible.add(u.id);
+  }
+  for (const s of world.structures.values()) {
+    const rel = relation(world, team, pid, s.owner);
+    if (rel !== UF.OWN && rel !== UF.ALLY && !canSee(world, pid, s)) continue;
+    visStructs.push(s);
+    visible.add(s.id);
+    state.ghostDims.set(s.id, s.w | (s.h << 8) | (s.rot << 16));
+  }
+
+  // ---- pass 2: entity views ----------------------------------------------------------------
+  const units: UnitView[] = new Array(visUnits.length);
+  for (let i = 0; i < visUnits.length; i++) units[i] = unitView(world, pid, team, visUnits[i], visible);
+
+  const core = p.coreId ? world.structures.get(p.coreId) : undefined;
+  const mainGrid = core ? core.gridId : 0;
+  const power: PowerView = { gen: 0, demand: 0, stored: 0, cap: 0, satisfaction: core ? Math.floor(core.satisfaction / 1000) : 1000 };
+  const structures: StructureView[] = new Array(visStructs.length);
+  for (let i = 0; i < visStructs.length; i++) {
+    const s = visStructs[i];
+    structures[i] = structureView(world, pid, team, p, s, visible, mainGrid);
+    if (s.owner === pid && s.state === 'active' && s.gridId === mainGrid) {
+      const d = structureDef(s.def);
+      if (s.on) {
+        if (d.powerGen) power.gen += Math.round(d.powerGen * 1000);
+        if (d.powerUse) power.demand += Math.round(d.powerUse * 1000);
+      }
+      if (d.batteryPU) {
+        power.cap += d.batteryPU * 1000;
+        power.stored += s.batteryStored;
+      }
+    }
+  }
+
+  // ---- ghosts (team memory of enemy structures, maintained by the vision system) -----------
+  const ghosts: GhostView[] = [];
+  const tv = world.vision[team];
+  if (tv) {
+    for (const [id, g] of tv.ghosts) {
+      if (visible.has(id)) continue;
+      const dims = state.ghostDims.get(id);
+      let w: number, h: number;
+      if (g.w !== undefined && g.h !== undefined) {
+        w = g.w;
+        h = g.h;
+      } else if (dims !== undefined) {
+        w = dims & 0xff;
+        h = (dims >> 8) & 0xff;
+      } else {
+        [w, h] = structureDef(g.def).size;
+      }
+      ghosts.push({ id, def: g.def, owner: g.owner, tx: g.tx, ty: g.ty, w, h, hp: g.hp, maxHp: g.maxHp, state: g.state, seenTick: g.tick, stale: tick - g.tick > GHOST_STALE_TICKS });
+    }
+  }
+
+  // Forget footprints of structures that are neither visible nor remembered (bounded memory).
+  if (tick % 600 === 0) {
+    for (const id of state.ghostDims.keys()) if (!visible.has(id) && !(tv && tv.ghosts.has(id))) state.ghostDims.delete(id);
+  }
+
+  // ---- projectiles & pickups ---------------------------------------------------------------
+  const projectiles: ProjectileView[] = [];
+  for (const pr of world.projectiles) {
+    if (!subVisible(world, team, pr.x, pr.y)) continue;
+    const dir = dir16(atan2Int(pr.ty - pr.sy, pr.tx - pr.sx));
+    let arcH = 0;
+    if (pr.arc && pr.totalTicks > 0) {
+      // Parabola peaking at 1/4 of the flight distance (in px), integer math is fine client-side.
+      const t = 1 - pr.ttl / pr.totalTicks;
+      const distPx = Math.abs(pr.tx - pr.sx) + Math.abs(pr.ty - pr.sy);
+      arcH = Math.round(((distPx / 256) * 0.25) * 4 * t * (1 - t));
+    }
+    projectiles.push({ id: pr.id, owner: pr.owner, weapon: pr.weapon, x: pr.x, y: pr.y, dir, arcH, tx: pr.tx, ty: pr.ty });
+  }
+  const pickups: PickupView[] = [];
+  for (const pk of world.pickups.values()) {
+    const beacon = pk.beaconUntil > tick;
+    if (!beacon && !subVisible(world, team, pk.x, pk.y)) continue;
+    pickups.push({
+      id: pk.id,
+      kind: pk.kind,
+      x: pk.x,
+      y: pk.y,
+      beacon,
+      relic: !!pk.relic,
+      claim: pk.claim && pk.claim.total > 0 ? Math.floor((pk.claim.progress * 1000) / pk.claim.total) : 0,
+      landTick: pk.landTick,
+    });
+  }
+
+  return {
+    tick,
+    phase: world.phase,
+    matchSec: matchSec(world),
+    touchdownTick: world.touchdownTick,
+    graceEndTick: world.graceEndTick,
+    night: world.night,
+    winnerTeam: world.winnerTeam,
+    players: world.players.map((q) => ({ id: q.id, alive: q.alive, placement: q.placement, connected: q.connected })),
+    units,
+    structures,
+    ghosts,
+    projectiles,
+    pickups,
+    fogVersion: state.fogVersion,
+    fog: fogOut,
+    tilePatches: patches,
+    events: filterEvents(world, pid, team, world.events),
+    you: privateState(world, p, state, power),
+  };
+}
+
+// ------------------------------------------------------------------------------------------ helpers
+/** Relation of an owner to the viewer as a UF relation bit (OWN / ALLY / HOSTILE / NEUTRAL). */
+function relation(world: World, team: number, pid: number, owner: number): number {
+  if (owner === pid) return UF.OWN;
+  if (owner < 0) return UF.NEUTRAL;
+  return world.players[owner].team === team ? UF.ALLY : UF.HOSTILE;
+}
+
+function subVisible(world: World, team: number, x: number, y: number): boolean {
+  const tx = Math.floor(x / SUB_PER_TILE);
+  const ty = Math.floor(y / SUB_PER_TILE);
+  if (tx < 0 || ty < 0 || tx >= world.map.width || ty >= world.map.height) return false;
+  return tileVisible(world, team, ty * world.map.width + tx);
+}
+
+function statusBits(statuses: { id: StatusId }[]): number {
+  let b = 0;
+  for (const s of statuses) {
+    const i = STATUS_BITS.indexOf(s.id);
+    if (i >= 0) b |= 1 << i;
+  }
+  return b;
+}
+
+function orderGoal(o: Order): [number, number] {
+  switch (o.k) {
+    case 'move':
+    case 'attack_ground':
+    case 'unload':
+      return [o.x, o.y];
+    case 'patrol':
+      return o.leg === 0 ? [o.bx, o.by] : [o.ax, o.ay];
+    default:
+      return [0, 0];
+  }
+}
+
+function isStealthedNow(world: World, u: Unit, d: UnitDef): boolean {
+  if (u.burrowed) return true;
+  if (d.stealth === 'permanent') return true;
+  return d.stealth === 'stationary' && world.tick - u.lastMovedTick > 40;
+}
+
+function unitView(world: World, pid: number, team: number, u: Unit, visible: Set<number>): UnitView {
+  const d = unitDef(u.def);
+  const own = u.owner === pid;
+  const tick = world.tick;
+  let flags = relation(world, team, pid, u.owner);
+  if (u.vx !== 0 || u.vy !== 0) flags |= UF.MOVING;
+  if (tick - u.lastFiredTick < 4) flags |= UF.FIRING;
+  if (u.burrowed) flags |= UF.BURROWED;
+  if (u.deployed) flags |= UF.DEPLOYED;
+  if (u.isCommander) flags |= UF.COMMANDER;
+  if (d.move === 'air') flags |= UF.AIR;
+  if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
+  if (u.isCommander && u.boostUntil > tick) flags |= UF.BOOSTING;
+  if (u.mineTile >= 0) flags |= UF.MINING;
+  const beam = u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;
+  if (beam) flags |= UF.BUILDING;
+  let order: OrderKind | null = null;
+  let orderX = 0;
+  let orderY = 0;
+  let queued = 0;
+  let cargo: CargoView | null = null;
+  if (own) {
+    if (u.inside) flags |= UF.INSIDE;
+    else flags |= UF.SELECTABLE;
+    if (isStealthedNow(world, u, d)) flags |= UF.STEALTHED;
+    if (u.order) {
+      order = u.order.k;
+      [orderX, orderY] = orderGoal(u.order);
+    } else flags |= UF.IDLE;
+    queued = u.queue.length;
+    if (u.gold > 0 || hasAny(u.cargo)) cargo = { gold: u.gold, materials: { ...u.cargo } };
+  }
+  return {
+    id: u.id,
+    owner: u.owner,
+    def: u.def,
+    x: u.x,
+    y: u.y,
+    facing: dir16(u.facing),
+    turret: dir16(u.turretFacing),
+    hp: u.hp,
+    maxHp: u.maxHp,
+    rank: u.rank,
+    flags,
+    status: u.statuses.length ? statusBits(u.statuses) : 0,
+    target: u.targetId && visible.has(u.targetId) ? u.targetId : 0,
+    beam,
+    mineTile: u.mineTile,
+    order,
+    orderX,
+    orderY,
+    queued,
+    cargo,
+  };
+}
+
+function hasAny(r: Partial<Record<string, number>>): boolean {
+  for (const k in r) if (r[k]) return true;
+  return false;
+}
+
+const NO_LINKS: number[] = [];
+
+function structureView(world: World, pid: number, team: number, p: Player, s: Structure, visible: Set<number>, mainGrid: number): StructureView {
+  const own = s.owner === pid;
+  const tick = world.tick;
+  let flags = relation(world, team, pid, s.owner) as number;
+  if (!s.on) flags |= SF.OFF;
+  if (s.state === 'selling') flags |= SF.SELLING;
+  if (s.repairing) flags |= SF.REPAIRING;
+  if (s.targetId) flags |= SF.ACTIVE;
+  if (s.derelict) flags |= SF.DERELICT;
+  if (s.shieldHp > 0 && structureDef(s.def).shield) flags |= SF.SHIELD;
+  if (s.capture) flags |= SF.CAPTURING;
+  if (tick - s.lastDamagedTick < 10) flags |= SF.HIT;
+  if (s.def === 'core' && s.owner >= 0 && world.players[s.owner].coreUpgrade) flags |= SF.UPGRADING;
+  let links = NO_LINKS;
+  if (s.links.length) {
+    links = [];
+    for (const id of s.links) if (visible.has(id)) links.push(id);
+  }
+  let gridId = -1;
+  let satisfaction = -1;
+  let rallyX = 0;
+  let rallyY = 0;
+  let rallyTarget = 0;
+  if (own) {
+    gridId = s.gridId;
+    satisfaction = Math.floor(s.satisfaction / 1000);
+    if (s.satisfaction < 1_000_000) flags |= SF.LOW_POWER;
+    if (mainGrid !== 0 && s.gridId !== mainGrid && s.state === 'active') flags |= SF.ISOLATED;
+    if (!s.linked) flags |= SF.SEVERED;
+    rallyX = s.rallyX;
+    rallyY = s.rallyY;
+    rallyTarget = s.rallyTarget;
+    for (const c of QUEUE_CATEGORIES) if (p.primary[c] === s.id) flags |= SF.PRIMARY;
+  }
+  return {
+    id: s.id,
+    owner: s.owner,
+    def: s.def,
+    tx: s.tx,
+    ty: s.ty,
+    w: s.w,
+    h: s.h,
+    rot: s.rot,
+    state: s.state,
+    progress: Math.floor(s.progress / 1000),
+    hp: s.hp,
+    maxHp: s.maxHp,
+    flags,
+    target: s.targetId && visible.has(s.targetId) ? s.targetId : 0,
+    shield: s.shieldHp,
+    capture: s.capture && s.capture.total > 0 ? Math.floor((s.capture.progress * 1000) / s.capture.total) : 0,
+    site: s.site ? s.site.type : null,
+    links,
+    gridId,
+    satisfaction,
+    rallyX,
+    rallyY,
+    rallyTarget,
+  };
+}
+
+/** fx ids that are global by design (everyone sees them regardless of fog). */
+const GLOBAL_FX = new Set(['veil_shatter', 'superweapon_launch', 'exposure']);
+
+/**
+ * Filter this tick's events for one viewer (§21.5): VOX/alerts/banners addressed to them; fx only when
+ * visible; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
+ * the viewer's team; team chat only within the team.
+ */
+export function filterEvents(world: World, pid: number, team: number, events: SimEvent[]): ViewEvent[] {
+  const out: ViewEvent[] = [];
+  for (const e of events) {
+    switch (e.t) {
+      case 'vox':
+      case 'alert':
+        if (e.to === pid || (e.t === 'vox' && e.to === -1)) out.push(e);
+        break;
+      case 'banner':
+        if (e.to === pid || e.to === -1) out.push(e);
+        break;
+      case 'sound':
+        if (subVisible(world, team, e.x, e.y)) out.push(e);
+        else if (e.big) {
+          const g = MUFFLE_GRID_TILES * SUB_PER_TILE;
+          out.push({ t: 'muffled', id: e.id, x: Math.round(e.x / g) * g, y: Math.round(e.y / g) * g, big: true });
+        }
+        break;
+      case 'fx':
+        if (e.owner === pid || GLOBAL_FX.has(e.id) || subVisible(world, team, e.x, e.y) || (e.x2 !== undefined && e.y2 !== undefined && subVisible(world, team, e.x2, e.y2))) out.push(e);
+        break;
+      case 'kill': {
+        const involved = (o: number) => o >= 0 && world.players[o] !== undefined && world.players[o].team === team;
+        if (e.big || involved(e.killer) || involved(e.victim)) out.push(e);
+        break;
+      }
+      case 'eliminated':
+        out.push(e);
+        break;
+      case 'chat':
+        if (!e.team || (world.players[e.from] && world.players[e.from].team === team)) out.push(e);
+        break;
+    }
+  }
+  return out;
+}
+
+function tabForUnit(d: UnitDef): SidebarTab {
+  switch (d.producedAt) {
+    case 'barracks':
+      return 'INF';
+    case 'war_factory':
+      return 'VEH';
+    case 'airpad':
+      return 'AIR';
+    case 'guardian_bay':
+      return 'DEF';
+    default:
+      return 'CMD'; // Core-built drones (D-CLIENT-3)
+  }
+}
+
+const TAB_BY_CATEGORY: Record<string, SidebarTab> = { command: 'CMD', industry: 'IND', power: 'PWR', defense: 'DEF', special: 'SPC' };
+
+function canAfford(p: Player, cost: Cost): boolean {
+  if (cost.cash && p.cash < cost.cash * 1000) return false;
+  if (cost.materials) {
+    for (const k in cost.materials) {
+      const m = k as MaterialId;
+      if (p.materials[m] < (cost.materials[m] ?? 0) * 1000) return false;
+    }
+  }
+  return true;
+}
+
+function buildables(world: World, p: Player): BuildableView[] {
+  const out: BuildableView[] = [];
+  // Count own structures and plans per def once.
+  const built = new Map<string, number>();
+  const plans = new Map<string, number>();
+  let drones = 0;
+  for (const s of world.structures.values()) {
+    if (s.owner !== p.id) continue;
+    const m = s.state === 'plan' ? plans : built;
+    m.set(s.def, (m.get(s.def) ?? 0) + 1);
+  }
+  for (const u of world.units.values()) if (u.owner === p.id && u.def === 'constructor_drone') drones++;
+  for (const id of rosterFor(p.faction as FactionId)) {
+    const d = unitDef(id);
+    const cat = queueCategoryFor(id);
+    const q = p.queues[cat];
+    let queued = 0;
+    let progress = 0;
+    for (const it of q.items) {
+      if (it.def !== id) continue;
+      if (queued === 0 && it.total > 0) progress = Math.floor((it.progress * 1000) / it.total);
+      queued++;
+    }
+    let reason = missingRequirement(world, p, d, 'unit');
+    if (!reason && d.flags?.includes('harvester') && p.harvesters + queued >= ECON.harvesterCap) reason = 'Limit reached';
+    if (!reason && id === 'constructor_drone' && drones + queued >= (CORE_TIERS[p.coreTier]?.droneCap ?? 4)) reason = 'Limit reached';
+    out.push({ id, kind: 'unit', tab: tabForUnit(d), cat, cost: d.cost, enabled: !reason, reason, afford: canAfford(p, d.cost), hotkey: d.hotkey ?? '', queued, progress });
+  }
+  for (const id of structuresFor(p.faction as FactionId)) {
+    const d = structureDef(id);
+    let reason = missingRequirement(world, p, d, 'structure');
+    const have = (built.get(id) ?? 0) + (plans.get(id) ?? 0);
+    if (!reason && d.unique && have > 0) reason = 'Already built';
+    if (!reason && d.maxCount !== undefined && have >= d.maxCount) reason = 'Limit reached';
+    out.push({ id, kind: 'structure', tab: d.tab ?? TAB_BY_CATEGORY[d.category] ?? 'SPC', cat: null, cost: d.cost, enabled: !reason, reason, afford: canAfford(p, d.cost), hotkey: d.hotkey ?? '', queued: plans.get(id) ?? 0, progress: 0 });
+  }
+  return out;
+}
+
+function queues(world: World, p: Player): QueueView[] {
+  const out: QueueView[] = [];
+  for (const cat of QUEUE_CATEGORIES) {
+    const q = p.queues[cat];
+    const items: QueueItemView[] = [];
+    for (const it of q.items) {
+      const last = items[items.length - 1];
+      if (last && last.def === it.def) last.count++;
+      else items.push({ def: it.def, count: 1, progress: it.total > 0 ? Math.floor((it.progress * 1000) / it.total) : 0 });
+    }
+    const producers: number[] = [];
+    for (const s of world.structures.values()) {
+      if (s.owner !== p.id || s.state !== 'active') continue;
+      if (structureDef(s.def).produces?.includes(cat)) producers.push(s.id);
+    }
+    out.push({ cat, paused: !!q.paused, items, producers, primary: p.primary[cat], maintain: q.maintain ? { ...q.maintain } : null });
+  }
+  return out;
+}
+
+function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function remaining(readyTick: number | undefined, tick: number): number {
+  return readyTick !== undefined && readyTick > tick ? readyTick - tick : 0;
+}
+
+function privateState(world: World, p: Player, state: ViewerState, power: PowerView): PrivateState {
+  const tick = world.tick;
+
+  // Build Area bitsets: only when changed.
+  let buildable: Uint8Array | null = null;
+  let severed: Uint8Array | null = null;
+  if (state.buildableVersion === 0 || !sameBytes(p.buildable, state.buildable) || !sameBytes(p.severed, state.severed)) {
+    state.buildable = p.buildable ? p.buildable.slice() : null;
+    state.severed = p.severed ? p.severed.slice() : null;
+    state.buildableVersion++;
+    buildable = state.buildable ? state.buildable.slice() : null;
+    severed = state.severed ? state.severed.slice() : null;
+  }
+
+  // Rates over RATE_WINDOW_TICKS (ring of samples, one per build).
+  const M = MATERIALS.length;
+  const head = state.rateHead;
+  state.rateTick[head] = tick;
+  state.rateCash[head] = p.stats.cashEarned;
+  for (let m = 0; m < M; m++) state.rateMat[head * M + m] = p.materials[MATERIALS[m]];
+  state.rateHead = (head + 1) % RATE_RING;
+  state.rateCount = Math.min(RATE_RING, state.rateCount + 1);
+  let oldest = head;
+  for (let k = 1; k < state.rateCount; k++) {
+    const idx = (head - k + RATE_RING) % RATE_RING;
+    if (tick - state.rateTick[idx] > RATE_WINDOW_TICKS) break;
+    oldest = idx;
+  }
+  const dt = tick - state.rateTick[oldest];
+  const cashRate = dt > 0 ? Math.round(((p.stats.cashEarned - state.rateCash[oldest]) * 20) / dt) : 0;
+  const materials = {} as Record<MaterialId, number>;
+  const materialRates = {} as Record<MaterialId, number>;
+  for (let m = 0; m < M; m++) {
+    const id = MATERIALS[m];
+    materials[id] = p.materials[id];
+    materialRates[id] = dt > 0 ? Math.round(((p.materials[id] - state.rateMat[oldest * M + m]) * 20) / dt) : 0;
+  }
+
+  const cmdr = p.commanderId ? world.units.get(p.commanderId) : undefined;
+  const signature = factionDef(p.faction).commander.signature.id;
+  const primary = {} as Record<QueueCategory, number>;
+  for (const c of QUEUE_CATEGORIES) primary[c] = p.primary[c];
+
+  return {
+    pid: p.id,
+    alive: p.alive,
+    placement: p.placement,
+    cash: p.cash,
+    cashRate,
+    materials,
+    materialRates,
+    storageCap: p.storageCap,
+    waterCap: p.waterCap,
+    power,
+    supply: { used: p.supplyUsed, cap: p.supplyCap },
+    harvesters: p.harvesters,
+    coreTier: p.coreTier,
+    coreId: p.coreId,
+    coreUpgrade: p.coreUpgrade ? { toTier: p.coreUpgrade.toTier, progress: p.coreUpgrade.total > 0 ? Math.floor((p.coreUpgrade.progress * 1000) / p.coreUpgrade.total) : 0 } : null,
+    commanderId: p.commanderId,
+    commanderRespawnTick: p.commanderRespawnTick,
+    commanderDeaths: p.commanderDeaths,
+    abilities: {
+      boost: cmdr ? remaining(cmdr.boostReadyTick, tick) : 0,
+      flare: cmdr ? remaining(cmdr.abilityReady.flare, tick) : 0,
+      signature: cmdr ? remaining(cmdr.abilityReady[signature], tick) : 0,
+      payload: cmdr ? remaining(cmdr.abilityReady.payload, tick) : 0,
+    },
+    signature,
+    cmdr: { assist: p.cmdr.assist, priority: p.cmdr.priority, mineTile: p.cmdr.mineTile },
+    queues: queues(world, p),
+    buildables: buildables(world, p),
+    buildableVersion: state.buildableVersion,
+    buildable,
+    severed,
+    upgrades: [...p.upgrades],
+    rebuildGhosts: p.rebuildGhosts.map((g) => ({ def: g.def, tx: g.tx, ty: g.ty, rot: g.rot, untilTick: g.untilTick })),
+    controlGroups: p.controlGroups.map((g) => g.slice()),
+    primary,
+    relics: p.relics.slice(),
+    pings: p.pings.map((g) => ({ target: g.target, x: g.x, y: g.y, r: g.r, tick: g.tick, army: g.army, kind: g.kind })),
+    locatorNextTick: p.locatorNextTick,
+    superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
+    stats: { kills: p.stats.kills, unitsLost: p.stats.unitsLost, structuresKilled: p.stats.structuresKilled, structuresLost: p.stats.structuresLost, cashEarned: p.stats.cashEarned },
+  };
+}

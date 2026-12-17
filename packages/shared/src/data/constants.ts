@@ -242,6 +242,14 @@ export const VISION = {
   nightVisionMin: 3,
   updateEveryTicks: 2,
   lowGroundSeeIntoHighTiles: 1,
+  /** 'stationary' stealth kicks in after this long without moving (§11.8). */
+  stationaryStealthSec: 1,
+  /** Structures under construction (and packed ones) see this far (D-VIS-4). */
+  constructionVision: 2,
+  /** Turrets see their weapon range + this (§12.2). */
+  turretVisionBonus: 1,
+  /** Clouded status: vision −50% (§11.7). */
+  cloudedVisionPct: 50,
 };
 export const DAY_NIGHT = { daySec: 480, nightSec: 240, solarNightMult: 0.2 };
 
@@ -306,4 +314,32 @@ export const NET = {
   readyCountdownSec: 5,
   forceStartAfterSec: 30,
   quickPlayFillSec: 60,
+};
+
+// ---------------------------------------------------------------- Movement & terrain hazards (§11.1, §12.6, §5.1)
+export const MOVEMENT = {
+  /** Thin ice: a Heavy ground unit staying on the same Thin Ice tile this long falls in (§12.6). */
+  thinIceSec: 2,
+  /** Lava: hover units take this % of max HP per second (§12.6). */
+  lavaHoverPctPerSec: 10,
+  /** Grace Veil push-out speed for intruders, tiles/s (§5.1 "gently pushed out"). */
+  veilPushTilesPerSec: 4,
+  /** Turn rates in angle units (1024 = full turn) per tick, per movement class. */
+  turnRate: { foot: 256, wheeled: 40, tracked: 28, hover: 40, air: 48, burrowed: 64 } as Record<string, number>,
+  /** Vehicles turn in place when the heading error exceeds this (angle units). */
+  turnInPlaceAbove: 128,
+  /** Collision radii in tiles by size (infantry fits 5 per tile at sub-cell spots, §11.1). */
+  radiusTiles: { infantry: 0.16, vehicle: 0.42, large: 0.85, air: 0.4 },
+  /** Push mass for separation (heavier units shove lighter ones). */
+  mass: { infantry: 1, light: 3, heavy: 6, large: 12, air: 1 },
+  /** Max separation push per tick, tiles. */
+  separationMaxTiles: 0.15,
+  /** Air units soft-separate at this fraction of the overlap per tick. */
+  airSeparationPct: 25,
+  /** Ticks without progress before a unit repaths (stuck detection, §21.6). */
+  stuckRepathTicks: 20,
+  /** Repath attempts without progress before giving up near the goal. */
+  maxRepaths: 6,
+  /** Vehicles wait this many ticks for a reserved tile, then push through (§21.6). */
+  reserveWaitTicks: 10,
 };

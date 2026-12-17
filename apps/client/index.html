@@ -9,14 +9,12 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>FALLPOINT</title>
-    <style>
-      html, body { margin: 0; padding: 0; height: 100%; background: #2e222f; overflow: hidden; overscroll-behavior: none; touch-action: none; }
-      #app { position: fixed; inset: 0; }
-      canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
-    </style>
+    <!-- Early paint (avoid a white flash); the real styles live in src/styles.css. -->
+    <style>html, body { margin: 0; height: 100%; background: #2e222f; overflow: hidden; }</style>
   </head>
   <body>
     <div id="app"></div>
+    <noscript>FALLPOINT needs JavaScript.</noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

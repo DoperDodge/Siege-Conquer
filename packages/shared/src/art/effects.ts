@@ -1,0 +1,410 @@
+// Placeholder effects (§19.1 rules 4, 5, 8, 9, 12; §19.4): projectiles as 1–3 px shapes or 16-direction frames,
+// pre-drawn explosion sheets (no runtime scaling), hand-drawn pixel halos instead of blur glows, dithered smoke,
+// plus world pickups (wrecks, loot, Orbital Cache pods, Core Vault beacons, relics).
+
+import type { DamageType, WeaponDef } from '../data/types';
+import { P } from '../data/palette';
+import { cosInt, sinInt, TRIG_ONE } from '../math/trig';
+import { createImage, dither, fillRect, getPx, line, outline, setPx, CLEAR, strokeRect, type IndexedImage } from './image';
+import { hash2 } from './rng';
+import { buildSheet } from './sheet';
+import type { SpriteSheet } from './types';
+
+const T1 = P.team1;
+const T2 = P.team2;
+const T3 = P.team3;
+
+/** Unit vector (float) of a 16-direction index, from the integer trig tables. */
+function dirVec(dir: number): [number, number] {
+  return [cosInt(dir * 64) / TRIG_ONE, sinInt(dir * 64) / TRIG_ONE];
+}
+
+function streak(img: IndexedImage, dir: number, colors: readonly number[], cx: number, cy: number): void {
+  // colors[0] is the head; the streak extends backwards from the centre.
+  const [dx, dy] = dirVec(dir);
+  const n = colors.length;
+  for (let k = 0; k < n; k++) {
+    const t = (n - 1) / 2 - k;
+    setPx(img, Math.round(cx + dx * t - 0.5), Math.round(cy + dy * t - 0.5), colors[k]);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------- projectiles
+
+export const PROJECTILE_KEYS = {
+  bullet: 'fx/proj/bullet',
+  tracer: 'fx/proj/tracer',
+  shell: 'fx/proj/shell',
+  rocket: 'fx/proj/rocket',
+  artillery: 'fx/proj/artillery',
+  laser: 'fx/proj/laser',
+  plasma: 'fx/proj/plasma',
+  flak: 'fx/proj/flak',
+  cryo: 'fx/proj/cryo',
+  acid: 'fx/proj/acid',
+  fire: 'fx/proj/fire',
+  electric: 'fx/proj/electric',
+  rail: 'fx/proj/rail',
+} as const;
+
+/** Projectile sheet for a weapon (renderer helper). */
+export function projectileKey(w: Pick<WeaponDef, 'damageType' | 'projectile' | 'pierce' | 'damage'>): string {
+  const t: DamageType = w.damageType;
+  if (w.pierce) return PROJECTILE_KEYS.rail;
+  switch (t) {
+    case 'bullet':
+      return w.damage >= 15 ? PROJECTILE_KEYS.tracer : PROJECTILE_KEYS.bullet;
+    case 'explosive':
+      return w.projectile ? PROJECTILE_KEYS.rocket : PROJECTILE_KEYS.shell;
+    case 'kinetic':
+      return w.projectile?.arc ? PROJECTILE_KEYS.artillery : PROJECTILE_KEYS.shell;
+    case 'energy':
+      return PROJECTILE_KEYS.laser;
+    case 'electric':
+      return PROJECTILE_KEYS.electric;
+    case 'fire':
+      return PROJECTILE_KEYS.fire;
+    case 'cryo':
+      return PROJECTILE_KEYS.cryo;
+    case 'acid':
+      return PROJECTILE_KEYS.acid;
+    case 'flak':
+      return PROJECTILE_KEYS.flak;
+    default:
+      return PROJECTILE_KEYS.bullet;
+  }
+}
+
+function small(key: string, w: number, h: number, frames: number, draw: (img: IndexedImage, f: number) => void): SpriteSheet {
+  return buildSheet({ key, kind: 'projectile', w, h, dirs: 1, mirror: false, anims: { fly: frames }, anchor: { x: w >> 1, y: h >> 1 }, fps: 12 }, (_a, _d, f) => {
+    const img = createImage(w, h);
+    draw(img, f);
+    return img;
+  });
+}
+
+function directional(key: string, size: number, frames: number, draw: (img: IndexedImage, dir: number, f: number) => void, doOutline = false): SpriteSheet {
+  return buildSheet({ key, kind: 'projectile', w: size, h: size, dirs: 16, mirror: true, anims: { fly: frames }, anchor: { x: size >> 1, y: size >> 1 }, fps: 12 }, (_a, dir, f) => {
+    const img = createImage(size, size);
+    draw(img, dir, f);
+    return doOutline ? outline(img) : img;
+  });
+}
+
+function projectileSheets(): SpriteSheet[] {
+  return [
+    small(PROJECTILE_KEYS.bullet, 2, 2, 1, (img) => {
+      fillRect(img, 0, 0, 2, 2, P.yellow);
+      setPx(img, 0, 0, P.white);
+    }),
+    directional(PROJECTILE_KEYS.tracer, 8, 1, (img, d) => streak(img, d, [P.white, P.paleYellow, P.yellow, P.amber], 4, 4)),
+    small(PROJECTILE_KEYS.shell, 3, 3, 1, (img) => {
+      fillRect(img, 0, 0, 3, 3, P.amber);
+      setPx(img, 1, 1, P.white);
+      for (const [x, y] of [[0, 0], [2, 0], [0, 2], [2, 2]] as const) setPx(img, x, y, CLEAR);
+    }),
+    directional(
+      PROJECTILE_KEYS.rocket,
+      9,
+      2,
+      (img, d, f) => {
+        streak(img, d, [P.mist, P.steel, P.lavGrey], 4.5, 4.5);
+        const [dx, dy] = dirVec(d);
+        const flame = f === 0 ? [P.yellow, P.orange] : [P.paleYellow, P.orange, P.redOrange];
+        for (let k = 0; k < flame.length; k++) setPx(img, Math.round(4.5 - dx * (2 + k) - 0.5), Math.round(4.5 - dy * (2 + k) - 0.5), flame[k]);
+      },
+      false,
+    ),
+    small(PROJECTILE_KEYS.artillery, 4, 4, 2, (img, f) => {
+      fillRect(img, 0, 0, 4, 4, P.night);
+      setPx(img, 1, 1, P.steel);
+      for (const [x, y] of [[0, 0], [3, 0], [0, 3], [3, 3]] as const) setPx(img, x, y, CLEAR);
+      if (f === 1) setPx(img, 2, 1, P.yellow);
+    }),
+    directional(PROJECTILE_KEYS.laser, 8, 1, (img, d) => streak(img, d, [P.white, P.pinkLight, P.hotPink, P.hotPink, P.magenta], 4, 4)),
+    small(PROJECTILE_KEYS.plasma, 5, 5, 2, (img, f) => {
+      const ring = f === 0 ? P.lavender : P.violet;
+      for (const [x, y] of [[1, 0], [2, 0], [3, 0], [0, 1], [4, 1], [0, 2], [4, 2], [0, 3], [4, 3], [1, 4], [2, 4], [3, 4]] as const) setPx(img, x, y, ring);
+      fillRect(img, 1, 1, 3, 3, P.pinkPale);
+      setPx(img, 2, 2, P.white);
+    }),
+    small(PROJECTILE_KEYS.flak, 3, 3, 1, (img) => {
+      setPx(img, 1, 1, P.orange);
+      for (const [x, y] of [[0, 0], [2, 0], [0, 2], [2, 2]] as const) setPx(img, x, y, P.slate);
+    }),
+    small(PROJECTILE_KEYS.cryo, 4, 4, 2, (img, f) => {
+      line(img, 0, f === 0 ? 0 : 1, 3, f === 0 ? 3 : 2, P.foam);
+      line(img, 3, f === 0 ? 0 : 1, 0, f === 0 ? 3 : 2, P.foam);
+      setPx(img, 1, 1, P.white);
+    }),
+    small(PROJECTILE_KEYS.acid, 3, 3, 1, (img) => {
+      fillRect(img, 0, 0, 3, 3, P.brightGreen);
+      setPx(img, 1, 0, P.leaf);
+      setPx(img, 0, 0, CLEAR);
+      setPx(img, 2, 2, CLEAR);
+    }),
+    small(PROJECTILE_KEYS.fire, 4, 4, 2, (img, f) => {
+      fillRect(img, 0, 1, 4, 3, P.orange);
+      fillRect(img, 1, f, 2, 2, P.yellow);
+      setPx(img, f === 0 ? 0 : 3, 0, P.redOrange);
+      setPx(img, 0, 3, CLEAR);
+      setPx(img, 3, 3, CLEAR);
+    }),
+    small(PROJECTILE_KEYS.electric, 8, 8, 4, (img, f) => {
+      let y = 1 + (f % 2);
+      for (let x = 0; x < 8; x++) {
+        setPx(img, x, y, x % 3 === f % 3 ? P.white : P.aquaLight);
+        y = Math.max(0, Math.min(7, y + ((hash2(x, f, 77) & 3) - 1)));
+      }
+    }),
+    directional(PROJECTILE_KEYS.rail, 16, 1, (img, d) => {
+      const [dx, dy] = dirVec(d);
+      for (let k = -7; k <= 7; k++) setPx(img, Math.round(8 + dx * k - 0.5), Math.round(8 + dy * k - 0.5), k > 4 ? P.white : k > -3 ? P.foam : P.aqua);
+    }),
+  ];
+}
+
+// ----------------------------------------------------------------------------------------------- explosions
+
+/** Fireball → smoke explosion, pre-drawn per frame (no runtime scaling, §19.1 rule 5). */
+function explosionFrame(size: number, frames: number, f: number, seed: number, palette: { core: number; hot: number; mid: number; cool: number; smoke: number }): IndexedImage {
+  const img = createImage(size, size);
+  const c = size / 2;
+  const R = size / 2 - 1;
+  const t = (f + 1) / frames; // 0..1
+  const grow = Math.min(1, t * 2.2);
+  const fire = Math.max(0, 1 - t * 1.25); // fireball fades into smoke
+  const r = R * (0.35 + 0.65 * grow);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x + 0.5 - c;
+      const dy = y + 0.5 - c;
+      const n = (hash2(x >> 1, y >> 1, seed + f) / 255 - 0.5) * 0.35;
+      const d = Math.sqrt(dx * dx + dy * dy) / r + n;
+      if (d > 1) continue;
+      // Smoke ring, dithered thinner each frame (no alpha, §19.1 rule 8).
+      const smokeLevel = Math.round(16 * Math.max(0, 1 - t) + 2);
+      if (d > fire * 0.95) {
+        if (dither(x, y, Math.min(16, smokeLevel)) && t > 0.25) setPx(img, x, y, d > 0.8 ? palette.smoke : P.lavGrey);
+        continue;
+      }
+      const k = d / Math.max(0.01, fire);
+      setPx(img, x, y, k < 0.3 && t < 0.6 ? palette.core : k < 0.55 ? palette.hot : k < 0.8 ? palette.mid : palette.cool);
+    }
+  }
+  // Sparks / debris flying outwards (1×1 palette squares, §19.1 rule 12).
+  if (t < 0.7) {
+    for (let k = 0; k < 6; k++) {
+      const a = (hash2(k, 3, seed) * 4) & 1023;
+      const dist = R * (0.5 + t * 0.6);
+      setPx(img, Math.round(c + (cosInt(a) * dist) / TRIG_ONE - 0.5), Math.round(c + (sinInt(a) * dist) / TRIG_ONE - 0.5), k % 2 ? palette.hot : palette.core);
+    }
+  }
+  return img;
+}
+
+function explosionSheet(key: string, size: number, frames: number, seed: number, palette: Parameters<typeof explosionFrame>[4]): SpriteSheet {
+  return buildSheet({ key, kind: 'explosion', w: size, h: size, dirs: 1, mirror: false, anims: { play: frames }, anchor: { x: size >> 1, y: size >> 1 }, fps: 12 }, (_a, _d, f) =>
+    explosionFrame(size, frames, f, seed, palette),
+  );
+}
+
+const FIRE = { core: P.white, hot: P.paleYellow, mid: P.yellow, cool: P.orange, smoke: P.slate };
+const FIRE_DEEP = { core: P.paleYellow, hot: P.yellow, mid: P.orange, cool: P.redOrange, smoke: P.slate };
+
+function ringSheet(key: string, size: number, frames: number, colors: readonly number[]): SpriteSheet {
+  // Shockwave: an expanding 1–2 px ring drawn per frame (§19.1 rule 5: integer steps, no scaling).
+  return buildSheet({ key, kind: 'effect', w: size, h: size, dirs: 1, mirror: false, anims: { play: frames }, anchor: { x: size >> 1, y: size >> 1 }, fps: 12 }, (_a, _d, f) => {
+    const img = createImage(size, size);
+    const c = size / 2;
+    const r = ((size / 2 - 1) * (f + 1)) / frames;
+    const col = colors[Math.min(colors.length - 1, Math.floor((f / frames) * colors.length))];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const dx = x + 0.5 - c;
+        const dy = (y + 0.5 - c) * 1.25; // flattened: ground plane in 3/4 view
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (Math.abs(d - r) < 0.75) setPx(img, x, y, col);
+        else if (Math.abs(d - r + 1.5) < 0.75 && dither(x, y, 8)) setPx(img, x, y, col);
+      }
+    }
+    return img;
+  });
+}
+
+function effectSheets(): SpriteSheet[] {
+  const sheets: SpriteSheet[] = [
+    explosionSheet('fx/explosion_small', 16, 6, 11, FIRE),
+    explosionSheet('fx/explosion_large', 32, 8, 23, FIRE_DEEP),
+    explosionSheet('fx/explosion_air', 12, 5, 37, { core: P.white, hot: P.yellow, mid: P.orange, cool: P.slate, smoke: P.night }),
+    explosionSheet('fx/explosion_plasma', 16, 6, 41, { core: P.white, hot: P.pinkPale, mid: P.lavender, cool: P.violet, smoke: P.plumDark }),
+    explosionSheet('fx/explosion_acid', 12, 5, 53, { core: P.paleLime, hot: P.leaf, mid: P.brightGreen, cool: P.green, smoke: P.forest }),
+    ringSheet('fx/shockwave', 32, 6, [P.white, P.mist, P.steel]),
+    ringSheet('fx/move_marker', 12, 4, [P.brightGreen, P.leaf, P.green]),
+    ringSheet('fx/attack_marker', 12, 4, [P.brightRed, P.red, P.bloodDark]),
+  ];
+  sheets.push(
+    buildSheet({ key: 'fx/muzzle', kind: 'effect', w: 5, h: 5, dirs: 1, mirror: false, anims: { play: 2 }, anchor: { x: 2, y: 2 }, fps: 12 }, (_a, _d, f) => {
+      const img = createImage(5, 5);
+      if (f === 0) {
+        for (const [x, y] of [[2, 0], [0, 2], [4, 2], [2, 4]] as const) setPx(img, x, y, P.yellow);
+        fillRect(img, 1, 1, 3, 3, P.paleYellow);
+        setPx(img, 2, 2, P.white);
+      } else {
+        setPx(img, 2, 2, P.yellow);
+        for (const [x, y] of [[1, 1], [3, 1], [1, 3], [3, 3]] as const) setPx(img, x, y, P.orange);
+      }
+      return img;
+    }),
+    buildSheet({ key: 'fx/hit_spark', kind: 'effect', w: 7, h: 7, dirs: 1, mirror: false, anims: { play: 3 }, anchor: { x: 3, y: 3 }, fps: 12 }, (_a, _d, f) => {
+      const img = createImage(7, 7);
+      const r = f + 1;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]] as const) {
+        if ((dx + dy + f) % 2 === 0 || f === 0) setPx(img, 3 + dx * r, 3 + dy * r, f === 2 ? P.amber : P.yellow);
+      }
+      if (f === 0) setPx(img, 3, 3, P.white);
+      return img;
+    }),
+    buildSheet({ key: 'fx/zap', kind: 'effect', w: 12, h: 12, dirs: 1, mirror: false, anims: { play: 4 }, anchor: { x: 6, y: 6 }, fps: 12 }, (_a, _d, f) => {
+      const img = createImage(12, 12);
+      for (let k = 0; k < 4; k++) {
+        let x = 6;
+        let y = 6;
+        const a = ((hash2(k, f, 91) * 4) & 1023) >> 0;
+        for (let s = 0; s < 5 - (f >> 1); s++) {
+          x += Math.round(cosInt(a) / TRIG_ONE + ((hash2(s, k, f) & 3) - 1.5) / 2);
+          y += Math.round(sinInt(a) / TRIG_ONE + ((hash2(k, s, f) & 3) - 1.5) / 2);
+          setPx(img, x, y, s === 0 ? P.white : P.aquaLight);
+        }
+      }
+      setPx(img, 6, 6, P.white);
+      return img;
+    }),
+    buildSheet({ key: 'fx/smoke', kind: 'effect', w: 8, h: 8, dirs: 1, mirror: false, anims: { play: 6 }, anchor: { x: 4, y: 6 }, fps: 8 }, (_a, _d, f) => {
+      const img = createImage(8, 8);
+      const r = 1.5 + f * 0.45;
+      const cy = 5.5 - f * 0.6;
+      for (let y = 0; y < 8; y++) {
+        for (let x = 0; x < 8; x++) {
+          const dx = x + 0.5 - 4;
+          const dy = y + 0.5 - cy;
+          if (dx * dx + dy * dy <= r * r && dither(x, y, 16 - f * 2)) setPx(img, x, y, dx + dy < 0 ? P.steel : P.lavGrey);
+        }
+      }
+      return img;
+    }),
+    buildSheet({ key: 'fx/flare', kind: 'effect', w: 9, h: 9, dirs: 1, mirror: false, anims: { play: 4 }, anchor: { x: 4, y: 4 }, fps: 10 }, (_a, _d, f) => {
+      // Hand-drawn pixel halo (§19.1 rule 9: no blur glows).
+      const img = createImage(9, 9);
+      const halo = f % 2 === 0 ? 3 : 4;
+      for (let y = 0; y < 9; y++) {
+        for (let x = 0; x < 9; x++) {
+          const d = Math.abs(x - 4) + Math.abs(y - 4);
+          if (d === halo && dither(x, y, 8)) setPx(img, x, y, P.amber);
+          else if (d <= 1) setPx(img, x, y, d === 0 ? P.white : P.paleYellow);
+          else if (d === 2) setPx(img, x, y, P.yellow);
+        }
+      }
+      return img;
+    }),
+  );
+  return sheets;
+}
+
+// -------------------------------------------------------------------------------------------------- pickups
+
+function pickup(key: string, w: number, h: number, frames: number, draw: (img: IndexedImage, f: number) => void, team = false, fps = 8): SpriteSheet {
+  return buildSheet(
+    { key, kind: 'pickup', w, h, dirs: 1, mirror: false, anims: { idle: frames }, anchor: { x: w >> 1, y: h - 3 }, fps, meta: team ? { team: true } : undefined },
+    (_a, _d, f) => {
+      const img = createImage(w, h);
+      draw(img, f);
+      return outline(img);
+    },
+  );
+}
+
+function wreck(img: IndexedImage, w: number, h: number, seed: number): void {
+  const x0 = 2;
+  const y0 = Math.floor(h / 3);
+  fillRect(img, x0, y0, w - 4, h - y0 - 3, P.night);
+  fillRect(img, x0 + 1, y0, w - 6, 2, P.slate);
+  for (let k = 0; k < (w * h) / 12; k++) {
+    const x = hash2(k, 1, seed) % w;
+    const y = y0 + (hash2(k, 2, seed) % (h - y0 - 2));
+    if (getPx(img, x, y) === CLEAR) setPx(img, x, y, k % 3 === 0 ? P.rust : P.charcoal);
+    else setPx(img, x, y, k % 2 ? P.lavGrey : P.rust);
+  }
+  line(img, x0 + 2, y0 + 1, w - 4, y0 - 2, P.lavGrey); // bent barrel
+}
+
+function pickupSheets(): SpriteSheet[] {
+  return [
+    pickup('pickup/wreck_small', 16, 14, 1, (img) => wreck(img, 16, 14, 5)),
+    pickup('pickup/wreck_large', 24, 20, 1, (img) => wreck(img, 24, 20, 9)),
+    pickup('pickup/loot', 12, 12, 2, (img, f) => {
+      fillRect(img, 2, 4, 8, 6, P.sandDark);
+      fillRect(img, 2, 4, 8, 2, P.sand);
+      strokeRect(img, 2, 4, 8, 6, P.rust);
+      line(img, 6, 4, 6, 9, P.rust);
+      setPx(img, 6, 6, P.yellow);
+      if (f === 1) {
+        setPx(img, 9, 2, P.white);
+        setPx(img, 9, 1, P.paleYellow);
+        setPx(img, 8, 2, P.paleYellow);
+        setPx(img, 10, 2, P.paleYellow);
+      }
+    }),
+    pickup(
+      'pickup/cache_pod',
+      16,
+      20,
+      4,
+      (img, f) => {
+        // Orbital Cache pod (§13.2): capsule with fins and a blinking beacon.
+        fillRect(img, 4, 7, 8, 10, P.steel);
+        fillRect(img, 5, 5, 6, 2, P.mist);
+        fillRect(img, 4, 7, 2, 10, P.lavGrey);
+        fillRect(img, 7, 9, 2, 6, P.amber);
+        line(img, 2, 15, 4, 12, P.slate);
+        line(img, 13, 15, 11, 12, P.slate);
+        setPx(img, 8, 3, f % 2 === 0 ? P.brightRed : P.bloodDark);
+        setPx(img, 8, 4, P.lavGrey);
+        if (f === 0) for (const [x, y] of [[6, 2], [10, 2], [8, 0]] as const) setPx(img, x, y, P.red);
+      },
+      false,
+    ),
+    pickup('pickup/vault_beacon', 16, 24, 4, (img, f) => {
+      // Core Vault beacon (§13.4): pillar with a rotating light, team colored.
+      fillRect(img, 4, 18, 8, 4, P.slate);
+      fillRect(img, 6, 6, 4, 13, P.steel);
+      fillRect(img, 6, 6, 1, 13, P.mist);
+      fillRect(img, 5, 3, 6, 4, T2);
+      fillRect(img, 5, 3, 6, 1, T3);
+      const side = [5, 7, 9, 7][f];
+      setPx(img, side, 5, P.white);
+      setPx(img, side + 1, 5, T3);
+      for (let k = 1; k <= 2; k++) if (f % 2 === 0) setPx(img, 8, 2 - k + 1, T3);
+      setPx(img, 8, 19, T1);
+    }, true),
+    pickup('pickup/relic', 12, 12, 4, (img, f) => {
+      const glow = [P.violet, P.lavender, P.pinkPale, P.lavender][f];
+      for (const [x, y] of [[6, 2], [5, 3], [7, 3], [4, 4], [8, 4], [4, 5], [8, 5], [5, 6], [7, 6], [6, 7]] as const) setPx(img, x, y, glow);
+      fillRect(img, 5, 4, 3, 2, P.pinkPale);
+      setPx(img, 6, 3, P.white);
+      if (f % 2 === 0) {
+        setPx(img, 2, 2, P.lavender);
+        setPx(img, 10, 8, P.lavender);
+      }
+    }),
+    pickup('pickup/gold', 10, 8, 2, (img, f) => {
+      fillRect(img, 1, 3, 8, 3, P.amber);
+      fillRect(img, 2, 2, 6, 1, P.yellow);
+      setPx(img, 3 + f * 3, 2, P.paleYellow);
+    }),
+  ];
+}
+
+export function fxSheets(): SpriteSheet[] {
+  return [...projectileSheets(), ...effectSheets(), ...pickupSheets()];
+}

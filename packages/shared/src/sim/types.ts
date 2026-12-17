@@ -451,6 +451,25 @@ export type SimEvent =
   | { t: 'chat'; from: number; text: string; team: boolean };
 
 // ------------------------------------------------------------------------------------------ Vision
+/** A temporary vision source (sim/visibility.ts addRevealer). Positions in sub-units, radius in tiles. */
+export interface VisionRevealer {
+  id: number;
+  x: number;
+  y: number;
+  r: number;
+  detect: boolean;
+  untilTick: number;
+}
+
+/** A LOS-blocking smoke cloud (§12.3, sim/visibility.ts addSmoke). Positions in sub-units, radius in tiles. */
+export interface SmokeCloud {
+  id: number;
+  x: number;
+  y: number;
+  r: number;
+  untilTick: number;
+}
+
 export interface TeamVision {
   team: number;
   /** How many sources see each tile. */
@@ -460,7 +479,9 @@ export interface TeamVision {
   /** Detection coverage count per tile. */
   detect: Uint16Array;
   /** Last-known ghosts of enemy structures: structure id → snapshot. */
-  ghosts: Map<number, { def: string; owner: number; tx: number; ty: number; hp: number; maxHp: number; state: StructureState; tick: number }>;
+  ghosts: Map<number, { def: string; owner: number; tx: number; ty: number; hp: number; maxHp: number; state: StructureState; tick: number; w?: number; h?: number; rot?: number }>;
+  /** Temporary vision sources (flares, sweeps, cache columns) added by addRevealer (§11.8). */
+  revealers?: VisionRevealer[];
 }
 
 // ------------------------------------------------------------------------------------------ World
@@ -518,6 +539,8 @@ export interface World {
   damageSamples: { x: number; y: number; amount: number; tick: number }[];
   smokeMarkers: { x: number; y: number; untilTick: number }[];
   exposure: boolean;
+  /** LOS-blocking smoke clouds (§12.3; vision owns them via addSmoke). Absent = none. */
+  losSmoke?: SmokeCloud[];
 }
 
 export type Entity = Unit | Structure;
