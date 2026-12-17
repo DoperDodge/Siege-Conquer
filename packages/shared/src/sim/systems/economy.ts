@@ -4,7 +4,7 @@
 // (§8.3), Harvesters (harvest.ts), Exchange trades (§8.8).
 // Command handlers: exchange (and harvest, in harvest.ts).
 
-import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, ECON, MATERIAL_VALUE } from '../../data/constants';
+import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, MATERIAL_VALUE } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { MaterialId, StructureDef } from '../../data/types';
@@ -168,10 +168,12 @@ function generate(world: World, s: Structure, d: StructureDef, store: Store): nu
 }
 
 /** Demand this tick (milli-PU/s). Idle turrets draw 20% of their rating, firing turrets 100% (§8.7). */
-function demandOf(s: Structure, d: StructureDef): number {
+function demandOf(world: World, s: Structure, d: StructureDef): number {
   if (!d.powerUse || !s.on || s.state !== 'active') return 0;
   let pu = d.powerUse;
   if ((d.turret || d.flags?.includes('pointDefense')) && !s.targetId) pu *= ECON.idleTurretPowerFrac;
+  // Shield Projector: +20 PU/s while absorbing (combat sets fx.absorbUntil).
+  if (d.shield && (s.fx.absorbUntil ?? 0) > world.tick) pu += DEFENSES.shieldAbsorbExtraPU;
   return Math.round(pu * MILLI);
 }
 
@@ -197,7 +199,7 @@ function power(world: World): void {
     for (const s of g.members) {
       const d = structureDef(s.def);
       gen += generate(world, s, d, store);
-      demand += demandOf(s, d);
+      demand += demandOf(world, s, d);
       if (d.batteryPU) {
         const c = d.batteryPU * MILLI;
         if (s.batteryStored > c) s.batteryStored = c;

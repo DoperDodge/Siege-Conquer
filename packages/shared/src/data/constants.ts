@@ -189,6 +189,26 @@ export const PRODUCTION = {
   maxSpeedMult: 2.5,
 };
 
+// ---------------------------------------------------------------- Defenses (§10.1, §10.2)
+export const DEFENSES = {
+  /** Shield Projector draws +20 PU/s while absorbing; 12 s reboot when broken. */
+  shieldAbsorbExtraPU: 20,
+  shieldRebootSec: 12,
+  /** Ticks after the last absorbed hit that still count as "absorbing" for power. */
+  shieldAbsorbHoldTicks: 20,
+  menderRadius: 6,
+  menderHealPct: 8,
+  menderIntervalSec: 3,
+  landmineDamage: 300,
+  landmineMax: 30,
+  pointDefenseRange: 6,
+  pointDefenseDropPodPct: 25,
+  energyBarrierMaxGap: 6,
+  energyBarrierPairPU: 8,
+  energyBarrierMinSatPct: 50,
+  coolantFireRatePct: 130,
+};
+
 // ---------------------------------------------------------------- Guardians (§10.3)
 export const GUARDIAN = {
   tetherRange: 10,
