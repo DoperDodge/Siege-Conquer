@@ -10,10 +10,24 @@
 
 import { CORE_RADIUS_TIER_MULT, NO_BUILD_NEAR_ENEMY_CORE } from '../data/constants';
 import { hasStructureDef, structureDef } from '../data/registry';
-import { ORE_MATERIAL, Ore, TERRAIN } from '../data/terrain';
 import type { StructureDef } from '../data/types';
 import type { PlanSpec } from '../sim/commands';
+import {
+  TILE_BLOCKED,
+  TILE_SPECIAL,
+  adjacentRubberTrees,
+  footprintOf,
+  isFieldWork,
+  needsGrid,
+  needsRubberTree,
+  nodeReaches,
+  rectsTouch,
+  specialRequirement,
+  tileRule,
+} from '../sim/placerules';
 import { SF, type MatchInfo, type ViewSnapshot } from './view';
+
+export { footprintOf, isFieldWork, needsGrid };
 
 export const PLACE_OK = 0;
 export const PLACE_BLOCKED = 1;
@@ -42,43 +56,6 @@ export interface PreviewOptions {
   pending?: readonly PlanSpec[];
   /** Reuse this object (and its tiles buffer when large enough) to avoid per-frame allocations. */
   out?: PlacementPreview;
-}
-
-/** Rotated footprint (rot 1/3 swap w and h), same rule as sim/world.ts footprint(). */
-export function footprintOf(def: StructureDef, rot: number): [number, number] {
-  const [w, h] = def.size;
-  return rot % 2 === 1 ? [h, w] : [w, h];
-}
-
-/** Does this structure need a Grid connection to work (power, extraction, crafting, storage)? */
-export function needsGrid(d: StructureDef): boolean {
-  return !!(d.powerUse || d.extractor || d.crafter || d.storage || d.powerGen || d.batteryPU || d.waterStorage || d.produces);
-}
-
-/** Field works ignore the Build Area (§9.1 "Other placement rules"). */
-export function isFieldWork(d: StructureDef): boolean {
-  return !!d.flags?.includes('fieldWork');
-}
-
-const ORE_BY_MATERIAL: Record<string, number> = {};
-for (let o = 1; o < ORE_MATERIAL.length; o++) ORE_BY_MATERIAL[ORE_MATERIAL[o]] = o;
-
-/** Can an extractor with these outputs work on this tile (ore overlay, or sandy terrain for sand)? */
-function extractorTile(info: MatchInfo, d: StructureDef, i: number): boolean {
-  const outs = d.extractor!.outputs;
-  const ore = info.ore[i];
-  if (ore !== Ore.None && info.oreAmount[i] > 0) {
-    for (const o of outs) if (ORE_BY_MATERIAL[o] === ore) return true;
-  }
-  if (outs.includes('sand') && TERRAIN[info.terrain[i]]?.sandy) return true;
-  return false;
-}
-
-/** Extractors that must sit on ore (drills); pumps/water extractors/latex tappers are excluded. */
-function isOreDrill(d: StructureDef): boolean {
-  if (!d.extractor || d.placeOn) return false;
-  for (const o of d.extractor.outputs) if (ORE_BY_MATERIAL[o] !== undefined || o === 'sand') return true;
-  return false;
 }
 
 /**
@@ -128,28 +105,13 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
         continue;
       }
       const i = gy * W + gx;
-      const ter = TERRAIN[info.terrain[i]];
       if (view.fog && view.fog[i] === 0) {
         block(k, 'Unexplored');
         continue;
       }
-      switch (d.placeOn) {
-        case 'water':
-          if (!ter?.water) block(k, 'Must be placed on water');
-          else onSpecial = true;
-          break;
-        case 'vent':
-          if (ter?.vent) onSpecial = true;
-          else if (!ter?.buildable) block(k, 'Blocked terrain');
-          break;
-        case 'aetherite':
-          if (info.ore[i] === Ore.Aetherite) onSpecial = true;
-          if (!ter?.buildable && info.ore[i] !== Ore.Aetherite) block(k, 'Blocked terrain');
-          break;
-        default:
-          if (!ter?.buildable) block(k, 'Blocked terrain');
-          else if (isOreDrill(d) && extractorTile(info, d, i)) onSpecial = true;
-      }
+      const rule = tileRule(d, w, h, info.terrain[i], info.ore[i], info.oreAmount[i] > 0);
+      if (rule === TILE_BLOCKED) block(k, d.placeOn === 'water' ? 'Must be placed on water' : 'Blocked terrain');
+      else if (rule === TILE_SPECIAL) onSpecial = true;
       if (tiles[k] !== PLACE_OK || field) continue;
       // Build Area (§9.1): inside the linked area and not Severed.
       if (you.severed && you.severed[i]) block(k, 'Territory severed');
@@ -164,9 +126,10 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
       }
     }
   }
-  if ((d.placeOn === 'vent' || d.placeOn === 'aetherite' || isOreDrill(d)) && !onSpecial) {
-    const why = d.placeOn === 'vent' ? 'Must be placed on a vent' : d.placeOn === 'aetherite' ? 'Must be placed on Aetherite' : 'No ore here';
-    for (let k = 0; k < n; k++) block(k, why);
+  const needSpecial = specialRequirement(d);
+  if (needSpecial && !onSpecial) for (let k = 0; k < n; k++) block(k, needSpecial);
+  if (needsRubberTree(d) && adjacentRubberTrees(info.terrain, W, H, tx, ty, w, h) === 0) {
+    for (let k = 0; k < n; k++) block(k, 'Must touch a rubber tree');
   }
 
   // ---- overlap with known structures, plans and ghosts ----------------------------------------
@@ -267,27 +230,15 @@ function radiusBlock(out: PlacementPreview, cx: number, cy: number, r: number, w
  */
 function connectedToGrid(view: ViewSnapshot, me: number, d: StructureDef, tx: number, ty: number, w: number, h: number, pending?: readonly PlanSpec[]): boolean {
   const selfRange = d.node?.range ?? 0;
-  const touches = (sx: number, sy: number, sw: number, sh: number) => {
-    // Edge-adjacent or overlapping (corner contact doesn't count): strict overlap on one axis,
-    // touching-or-overlapping on the other.
-    const ox = sx < tx + w && tx < sx + sw;
-    const oy = sy < ty + h && ty < sy + sh;
-    const oxc = sx <= tx + w && tx <= sx + sw;
-    const oyc = sy <= ty + h && ty <= sy + sh;
-    return (ox && oyc) || (oy && oxc);
-  };
-  const inRange = (sx: number, sy: number, sw: number, sh: number, range: number) => {
-    const dx = sx + sw / 2 - (tx + w / 2);
-    const dy = sy + sh / 2 - (ty + h / 2);
-    return dx * dx + dy * dy <= range * range;
-  };
+  const touches = (sx: number, sy: number, sw: number, sh: number) => rectsTouch(sx, sy, sw, sh, tx, ty, w, h);
+  const inRange = (sx: number, sy: number, sw: number, sh: number, range: number) => nodeReaches(sx, sy, sw, sh, range, tx, ty, w, h);
   for (const s of view.structures) {
     if (s.owner !== me) continue;
     if (s.flags & SF.ISOLATED) continue;
     if (touches(s.tx, s.ty, s.w, s.h)) return true;
     const sd = hasStructureDef(s.def) ? structureDef(s.def) : null;
     if (sd?.node && inRange(s.tx, s.ty, s.w, s.h, sd.node.range)) return true;
-    if (selfRange && inRange(s.tx, s.ty, s.w, s.h, selfRange)) return true;
+    if (selfRange && nodeReaches(tx, ty, w, h, selfRange, s.tx, s.ty, s.w, s.h)) return true;
   }
   for (const p of pending ?? []) {
     if (!hasStructureDef(p.def)) continue;

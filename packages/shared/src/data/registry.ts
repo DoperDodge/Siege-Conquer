@@ -113,6 +113,12 @@ export function factionStructureId(faction: FactionId, commonId: string): string
   return r && structureMap.has(r) ? r : commonId;
 }
 
+/** Resolve a common unit id to the faction's reskin (e.g. harvester → the faction's harvester). */
+export function factionUnitId(faction: FactionId, commonId: string): string {
+  const r = FACTIONS[faction].reskins[commonId];
+  return r && unitMap.has(r) ? r : commonId;
+}
+
 /** Which common role a (possibly reskinned) structure plays: e.g. 'spawning_pit' → 'barracks'. */
 export function structureRole(id: string): string {
   const d = structureMap.get(id);

@@ -57,10 +57,11 @@ export function stepWorld(world: World): void {
     applyCommands(world);
     return;
   }
-  applyCommands(world); // 1
   const playing = world.phase === 'grace' || world.phase === 'live';
+  // Derived tech/caps first, so commands this tick see structures finished last tick.
+  if (playing) updateTech(world);
+  applyCommands(world); // 1
   if (playing) {
-    updateTech(world);
     production(world); // 2a
     construction(world); // 2b
     economy(world); // 3

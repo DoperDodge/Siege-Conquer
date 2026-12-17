@@ -97,6 +97,8 @@ export const SF = {
   NEUTRAL: 1 << 15,
   /** Core upgrade in progress. */
   UPGRADING: 1 << 16,
+  /** Own plan / construction stalled (broke, Severed, blocked) — the plan blinks (§7.4). */
+  STALLED: 1 << 17,
 } as const;
 
 /** Bit index of each status effect in UnitView.status (§11.7). */
@@ -821,6 +823,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
     if (s.satisfaction < 1_000_000) flags |= SF.LOW_POWER;
     if (mainGrid !== 0 && s.gridId !== mainGrid && s.state === 'active') flags |= SF.ISOLATED;
     if (!s.linked) flags |= SF.SEVERED;
+    if (s.fx.stallTick !== undefined && tick - s.fx.stallTick < 20) flags |= SF.STALLED;
     rallyX = s.rallyX;
     rallyY = s.rallyY;
     rallyTarget = s.rallyTarget;

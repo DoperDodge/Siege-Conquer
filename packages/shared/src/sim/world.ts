@@ -18,6 +18,7 @@ import type {
 } from './types';
 import { NEUTRAL, QUEUE_CATEGORIES } from './types';
 import { generateMap } from '../mapgen/generate';
+import { modifyStat } from './traits';
 
 export interface PlayerInit {
   id: number;
@@ -258,13 +259,20 @@ export function unitSpeed(defId: string, owner: number, world: World): number {
   return tpsToSubPerTick(speed);
 }
 
-export function spawnUnit(world: World, defId: string, owner: number, x: number, y: number, facing = 256): Unit {
+/** Max HP of a unit def for an owner (commander faction stat mods, §15). */
+export function unitMaxHp(world: World, defId: string, owner: number): number {
   const d = unitDef(defId);
   let hp = d.hp;
   if (owner >= 0 && d.flags?.includes('commander')) {
     const mods = factionDef(world.players[owner].faction).commander.statMods;
     if (mods.hp) hp = Math.round(hp * mods.hp);
   }
+  return hp;
+}
+
+export function spawnUnit(world: World, defId: string, owner: number, x: number, y: number, facing = 256): Unit {
+  const d = unitDef(defId);
+  const hp = unitMaxHp(world, defId, owner);
   const u: Unit = {
     id: newId(world),
     kind: 'unit',
@@ -363,6 +371,7 @@ export function structureMaxHp(world: World, defId: string, owner: number): numb
   const d = structureDef(defId);
   let hp = d.hp;
   if (defId === 'core' && owner >= 0) hp = CORE_TIERS[world.players[owner].coreTier]!.hp;
+  if (owner >= 0) hp = Math.max(1, Math.round(modifyStat(world, world.players[owner], 'structure', d, 'hp', hp)));
   return hp;
 }
 
@@ -422,6 +431,7 @@ export function addStructure(world: World, defId: string, owner: number, tx: num
   };
   world.structures.set(s.id, s);
   if (state !== 'plan') occupy(world, s, true);
+  else indexPlan(world, s, true);
   markStructuresChanged(world, owner);
   return s;
 }
@@ -446,13 +456,16 @@ export function occupy(world: World, s: Structure, on: boolean): void {
 export function setStructureState(world: World, s: Structure, state: StructureState): void {
   const wasOcc = s.state !== 'plan' && s.state !== 'packed';
   const isOcc = state !== 'plan' && state !== 'packed';
+  if (s.state === 'plan' && state !== 'plan') indexPlan(world, s, false);
   s.state = state;
+  if (state === 'plan') indexPlan(world, s, true);
   if (wasOcc !== isOcc) occupy(world, s, isOcc);
   markStructuresChanged(world, s.owner);
 }
 
 export function removeStructure(world: World, s: Structure): void {
   if (!world.structures.has(s.id)) return;
+  if (s.state === 'plan') indexPlan(world, s, false);
   if (s.state !== 'plan' && s.state !== 'packed') occupy(world, s, false);
   world.structures.delete(s.id);
   for (const id of s.links) {
@@ -464,6 +477,51 @@ export function removeStructure(world: World, s: Structure): void {
     if (u) u.inside = 0;
   }
   markStructuresChanged(world, s.owner);
+}
+
+// ------------------------------------------------------------------------------------------ plan index
+// Plans don't occupy world.occ (D-007). Placement still has to reject overlap with your team's plans
+// (§9.1 "footprints can't overlap"), so each team keeps a tile → plan id index. Enemy plans never
+// block you (they're invisible to you; contested ground goes to whoever starts building first).
+// The index lives in world.cache (rebuilt lazily from world.structures if the cache was dropped).
+
+/** Team's plan footprint index: tile → plan structure id. */
+export function teamPlanTiles(world: World, team: number): Map<number, number> {
+  const all = planIndex(world);
+  let m = all[team];
+  if (!m) all[team] = m = new Map();
+  return m;
+}
+
+function planIndex(world: World): Map<number, number>[] {
+  let all = world.cache.planTiles as Map<number, number>[] | undefined;
+  if (!all) {
+    all = [];
+    world.cache.planTiles = all;
+    for (const s of world.structures.values()) if (s.state === 'plan' && s.owner >= 0) writePlan(world, all, s, true);
+  }
+  return all;
+}
+
+function writePlan(world: World, all: Map<number, number>[], s: Structure, on: boolean): void {
+  const team = world.players[s.owner].team;
+  let m = all[team];
+  if (!m) all[team] = m = new Map();
+  const W = world.map.width;
+  for (let y = s.ty; y < s.ty + s.h; y++) {
+    for (let x = s.tx; x < s.tx + s.w; x++) {
+      if (x < 0 || y < 0 || x >= W || y >= world.map.height) continue;
+      const i = y * W + x;
+      if (on) m.set(i, s.id);
+      else if (m.get(i) === s.id) m.delete(i);
+    }
+  }
+}
+
+/** Add/remove a plan's footprint in the team plan index (no-op until the index is first built). */
+export function indexPlan(world: World, s: Structure, on: boolean): void {
+  const all = world.cache.planTiles as Map<number, number>[] | undefined;
+  if (all && s.owner >= 0) writePlan(world, all, s, on);
 }
 
 /** Signals grids, build areas and tech to recompute for an owner. */

@@ -15,9 +15,9 @@ import {
 } from '../../data/constants';
 import { TERRAIN } from '../../data/terrain';
 import { SUB_PER_TILE, isqrt } from '../../math/fixed';
-import type { Player, World } from '../types';
+import type { Player, Structure, World } from '../types';
 import { NEUTRAL } from '../types';
-import { addStructure, emit, spawnUnit, vox, voxAll } from '../world';
+import { addStructure, emit, markStructuresChanged, removeStructure, spawnUnit, vox, voxAll } from '../world';
 import { defineCommand } from './apply';
 
 // ------------------------------------------------------------------------------------------ radii
@@ -278,12 +278,19 @@ export function eliminate(world: World, pid: number, by: number): void {
   for (const q of world.players) if (q.id !== pid) vox(world, q.id, 'Player eliminated.');
   // Units self-destruct after 10 s; structures turn Derelict (§13.4) — scheduled by royale/deaths.
   world.timers[`selfDestruct:${pid}`] = world.tick + 200;
+  // Plans and unfinished construction vanish; finished structures turn Derelict (neutral, §13.4).
+  const doomed: Structure[] = [];
+  for (const s of world.structures.values()) if (s.owner === pid && (s.state === 'plan' || s.state === 'building')) doomed.push(s);
+  for (const s of doomed) removeStructure(world, s);
+  p.coreUpgrade = null;
   for (const s of world.structures.values()) {
     if (s.owner === pid && s.def !== 'core') {
       s.owner = NEUTRAL;
       s.derelict = true;
+      s.linked = true;
     }
   }
+  markStructuresChanged(world, pid);
   checkVictory(world);
 }
 
