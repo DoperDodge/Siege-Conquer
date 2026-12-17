@@ -414,6 +414,10 @@ export interface Projectile {
   /** Bonus/flags from the shooter (vet, faction). */
   mult: number;
   onHit?: string;
+  /** Weapon lookup key ('u:<unitDef>:<index>' / 's:<structureDef>:0'); `weapon` is the display id. */
+  wkey?: string;
+  /** Force-fired (splash also hits allies). */
+  forced?: boolean;
 }
 
 export type PickupKind = 'wreck' | 'loot' | 'cache' | 'vault' | 'coins' | 'derelict_salvage';

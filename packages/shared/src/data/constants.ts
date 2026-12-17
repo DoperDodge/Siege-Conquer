@@ -207,6 +207,11 @@ export const DEFENSES = {
   energyBarrierPairPU: 8,
   energyBarrierMinSatPct: 50,
   coolantFireRatePct: 130,
+  // EXT (D-COMBAT-*): numbers the plan leaves open.
+  /** Point Defense shoots down one projectile per this many ticks (× power satisfaction). */
+  pointDefenseCooldownTicks: 10,
+  /** Coolant draws 0.5 water/s from the Grid while the turret is engaged (milli per tick). */
+  coolantWaterPerTick: 25,
 };
 
 // ---------------------------------------------------------------- Guardians (§10.3)
@@ -244,6 +249,32 @@ export const COMBAT = {
   fireVsGarrisonMult: 2,
   transportOverkillShare: 0.5,
   unitSelfDestructSec: 10,
+  // EXT (D-COMBAT-*): numbers the plan leaves open.
+  /** Chill: −15% speed per stack until it freezes. */
+  chillSlowPctPerStack: 15,
+  /** Slow without an explicit magnitude. */
+  slowDefaultPct: 30,
+  corrodeMaxStacks: 4,
+  /** Arc chains jump to the next enemy within this many tiles. */
+  chainRangeTiles: 3,
+  /** Splash damage at the edge of the radius, percent of the center. */
+  splashEdgePct: 50,
+  /** Turrets re-scan for a better target this often (staggered by id). */
+  turretScanTicks: 5,
+  /** Landmines trigger on hostile ground units within this radius (sub-units = tiles × 4096). */
+  landmineTriggerTiles: 0.75,
+  landmineSplashTiles: 1,
+  /** Railgun pierce: entities within this many tiles of the beam line are hit. */
+  pierceHalfWidthTiles: 0.6,
+  /** Aegis Drone bubble: radius, HP, regen/s, reboot after breaking. */
+  aegisRadius: 3,
+  aegisHp: 400,
+  aegisRegenPerSec: 20,
+  aegisRebootSec: 12,
+  /** Garrisoned units inside a destroyed building take this % of their max HP (§11.9). */
+  garrisonEjectDamagePct: 25,
+  /** Veterancy self-repair needs this long without damage or firing (§11.5 "out of combat"). */
+  outOfCombatSec: 5,
 };
 
 // ---------------------------------------------------------------- Fog (§12)

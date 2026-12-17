@@ -85,3 +85,12 @@ Signatures must not change (other tracks code against them); you may ADD exports
 - Coolant (§10.2): a turret with `s.coolant` takes 0.5 water/s from its Grid store (`storeOf(world, s)` from
   systems/economy.ts → `store.take('water', milli)`) and fires 30% faster while water is available.
 - Base commit for this work: afc085e (diff against it to see a track's changes).
+
+## Combat & deaths as built (M1c)
+
+- Combat aims `u.turretFacing` only. Behavior should turn the hull (`facing`) toward a target while the unit stands still.
+- Combat drops `u.targetId` (and `fx.forceTarget`) the first combat tick after the target becomes invalid, including after it dies. Behavior re-acquires on its next pass.
+- Stat-hook names: `damagePct` (percent, units and turrets) and `range` (tiles).
+- `pointDefenseInterceptsPod(world, x, y, podOwner)` (combat) rolls Point Defense against drop pods. `spawnVault`, `spawnLoot`, `spawnWreck` and `grantPickup` (pickups) are for royale and the commander.
+- `world.cache.onCoreDestroyed(world, core, killerOwner) → boolean` lets royale intercept a Core death (Exile Protocol). Returning true skips elimination.
+- `e.fx.selfDestruct = true` before setting hp to 0 means no bounty, XP, wreck or "Unit lost." VOX.

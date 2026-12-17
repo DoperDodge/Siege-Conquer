@@ -5,8 +5,9 @@ import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { Sim } from '../sim';
 import { defaultSettings, type LobbySettings } from '../settings';
-import type { Player, Structure, Unit, World } from '../types';
+import type { Player, SimEvent, Structure, Unit, World } from '../types';
 import { link } from '../systems/construction';
+import { vision } from '../systems/vision';
 import { markStructuresChanged, occupy, removeStructure } from '../world';
 
 export interface TestSimOptions {
@@ -124,4 +125,22 @@ export function rich(w: World, pid = 0): void {
   p.cash = 1_000_000_000;
   p.storageCap = 1_000_000_000;
   for (const k of Object.keys(p.materials)) p.materials[k as keyof typeof p.materials] = 100_000_000;
+}
+
+/** End grace: PvP damage allowed from now on. */
+export function weaponsFree(w: World): void {
+  w.phase = 'live';
+  w.graceEndTick = w.tick;
+}
+
+/** Recompute vision now (units placed by a test are otherwise unseen until the next even tick). */
+export function see(w: World): void {
+  vision(w);
+}
+
+/** Events matching `pred` emitted over n steps. */
+export function collect(sim: Sim, n: number, pred: (ev: SimEvent) => boolean): SimEvent[] {
+  const out: SimEvent[] = [];
+  for (let i = 0; i < n; i++) for (const ev of sim.step()) if (pred(ev)) out.push(ev);
+  return out;
 }
