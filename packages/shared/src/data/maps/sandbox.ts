@@ -31,6 +31,11 @@ export const SANDBOX: MapDef = {
     { resource: 'iron', area: rect(30, 30, 200, 200), richness: 1, patches: [6, 8] },
     { resource: 'coal', area: rect(30, 30, 200, 200), richness: 1, patches: [6, 8] },
     { resource: 'gold', area: rect(30, 30, 200, 200), richness: 1, patches: [8, 10] },
+    // A home vein within reach of each corner spawn (Core Tower range), like the lobby maps (D-AI-6).
+    { resource: 'gold', area: rect(20, 20, 20, 20), richness: 1, patches: [1, 1] },
+    { resource: 'gold', area: rect(216, 20, 20, 20), richness: 1, patches: [1, 1] },
+    { resource: 'gold', area: rect(20, 216, 20, 20), richness: 1, patches: [1, 1] },
+    { resource: 'gold', area: rect(216, 216, 20, 20), richness: 1, patches: [1, 1] },
     { resource: 'titanium', area: rect(112, 112, 32, 32), richness: 0.8, patches: [2, 3] },
     { resource: 'scrap', area: rect(60, 60, 140, 140), richness: 0.6, patches: [4, 6] },
     { resource: 'rubber_tree', area: rect(20, 150, 30, 25), richness: 0.5, patches: [2, 3] },

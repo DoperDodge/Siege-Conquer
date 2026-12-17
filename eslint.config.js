@@ -47,6 +47,7 @@ export default tseslint.config(
       'packages/shared/src/sim/**/*.ts',
       'packages/shared/src/math/**/*.ts',
       'packages/shared/src/mapgen/**/*.ts',
+      'packages/shared/src/ai/**/*.ts', // bots think inside the sim's tick (determinism test, §25.1)
     ],
     ignores: ['**/*.test.ts', 'packages/shared/src/math/tables.gen.ts'],
     rules: DETERMINISM_BANS,

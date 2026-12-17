@@ -105,3 +105,11 @@ Signatures must not change (other tracks code against them); you may ADD exports
 - Claims: units channel `pk.claim = { by, progress, total }`; the commander does the same for vaults and caches. `grantPickup` resolves the contents, and royale must resolve cache rolls inside it (M3).
 - `repairStep` never heals a structure at 0 HP.
 - Test helpers: `benchCommander(w, pid)` removes a commander without respawn; mark hand-aimed test units with `u.fx.scripted = true`.
+
+## AI as built (M1e)
+
+- `Sim.onTick(fn)` runs `fn(world, sim)` at the start of every `step()`, before commands are applied, and returns an unsubscribe function. Commands queued from a hook land that same tick.
+- `attachBots(sim, only?)` (`packages/shared/src/ai/runner.ts`) creates one `Bot` per `isBot` player, or only for the listed ids, and returns `{ bots, detach }`. The client (`apps/client/src/net/bots.ts`) and, in M2, the server call it the same way.
+- Bot tuning, build orders and army mixes live in `data/ai.ts` (`BOT_LEVELS`, `AI`, `BUILD_ORDERS`, `ARMY_MIX`, `ARMY_COUNTERS`). Ids there are common ids, mapped to the faction's reskins at use.
+- `Bot.debug` exposes `{ mode, wave, step, goldKnown, enemyBase, actions }` for the balance lab and tests.
+- Tests: `ai/__tests__/bot.test.ts` (runner, APM caps, reaction delay, fog fairness, base layout, waves, defense), `ai/__tests__/match.test.ts` (the M1 end-to-end bot match on the real sandbox) and `ai/__tests__/determinism.test.ts` (a 20-minute 4-bot match run twice in lockstep, checksums every 100 ticks). The 500-unit pathing benchmark stays in `sim/__tests__/nav.perf.test.ts`.

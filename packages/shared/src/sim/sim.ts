@@ -25,8 +25,12 @@ import { MATERIALS } from '../data/constants';
 
 export const CHECKSUM_EVERY = 100;
 
+/** Called at the start of every step, before commands are applied (bots, scripted scenarios). */
+export type TickHook = (world: World, sim: Sim) => void;
+
 export class Sim {
   readonly world: World;
+  private hooks: TickHook[] = [];
 
   constructor(init: MatchInit) {
     this.world = createWorld(init);
@@ -38,8 +42,20 @@ export class Sim {
     this.world.pending.push([player, cmd]);
   }
 
+  /**
+   * Run `fn` at the start of every step, before this tick's commands are applied. Whatever it queues
+   * with command() lands this tick. Hooks run in registration order. Returns an unsubscribe function.
+   */
+  onTick(fn: TickHook): () => void {
+    this.hooks = [...this.hooks, fn];
+    return () => {
+      this.hooks = this.hooks.filter((h) => h !== fn);
+    };
+  }
+
   /** Advance one tick (50 ms of game time). Returns the events emitted this tick. */
   step(): SimEvent[] {
+    for (const h of this.hooks) h(this.world, this);
     stepWorld(this.world);
     return this.world.events;
   }
