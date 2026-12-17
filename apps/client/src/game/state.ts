@@ -136,6 +136,12 @@ export interface ClientState {
   killFeed: KillFeedEntry[];
   chat: ChatLine[];
   markers: MarkerEntry[];
+  /** Box-select (or phone deconstruct rectangle) being dragged, world px; input writes, renderer draws. */
+  dragBox: { x0: number; y0: number; x1: number; y1: number } | null;
+  /** Floating virtual joystick (touch, Settings.touchFlight 'joystick'), screen px; input writes, HUD draws. */
+  joystick: { cx: number; cy: number; x: number; y: number } | null;
+  /** Info card from a long-press on a unit/structure (id) or cameo (defId), anchored at screen px; HUD draws. */
+  infoCard: { id?: number; defId?: string; sx: number; sy: number } | null;
   sidebar: { tab: SidebarTab; scroll: number };
   /** Commander fly input, each axis −1..1 (desktop WASD / joystick); boost = Shift while flying. */
   commanderFly: { x: number; y: number; boost: boolean };
@@ -183,6 +189,9 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     killFeed: [],
     chat: [],
     markers: [],
+    dragBox: null,
+    joystick: null,
+    infoCard: null,
     sidebar: { tab: 'CMD', scroll: 0 },
     commanderFly: { x: 0, y: 0, boost: false },
     shipLocked: false,

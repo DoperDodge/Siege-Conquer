@@ -101,6 +101,11 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   const offView = client.onView(centre);
   centre();
 
+  // Debug/test hook for browser checks (dev builds or ?debug=1): window.__fp = { client, state, renderer, hud }.
+  const debug = import.meta.env.DEV || new URLSearchParams(location.search).has('debug');
+  const g = globalThis as { __fp?: unknown };
+  if (debug) g.__fp = { client, state: st, renderer, hud, app };
+
   // ---- resize ----
   const applySize = (entry?: ResizeObserverEntry) => {
     const s = measure(host, entry);
@@ -185,6 +190,7 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
       window.removeEventListener('resize', onWinResize);
       document.removeEventListener('visibilitychange', onVisibility);
       offView();
+      if (debug) delete g.__fp;
       input.destroy();
       controller.destroy();
       hud.destroy();
