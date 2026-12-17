@@ -7,7 +7,7 @@ import { placeBuilt } from '../systems/construction';
 import { findTarget } from '../targeting';
 import type { SimEvent, Unit, World } from '../types';
 import { spawnUnit } from '../world';
-import { collect, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from './helpers';
+import { benchCommander, collect, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from './helpers';
 
 /** An open field far from both cores (P0 core at 60,60; P1 at 190,190). */
 const FX = 120;
@@ -16,6 +16,7 @@ const FY = 120;
 function unitAt(w: World, def: string, owner: number, tx: number, ty: number): Unit {
   const u = spawnUnit(w, def, owner, 0, 0);
   placeUnit(u, tx, ty);
+  u.fx.scripted = true; // these tests aim by hand: keep behavior's acquisition and chasing out of the way
   return u;
 }
 
@@ -265,6 +266,7 @@ describe('combat: turrets & defenses (§10.2)', () => {
 
   it('Mender heals own damaged structures 8% every 3 s', () => {
     const { sim, w } = setup();
+    benchCommander(w); // its auto-repair would heal the wall too
     const c = w.structures.get(player(sim).coreId)!;
     wire(w, placeBuilt(w, 'mender', 0, c.tx + 4, c.ty));
     const wall = placeBuilt(w, 'copper_wall', 0, c.tx + 6, c.ty);

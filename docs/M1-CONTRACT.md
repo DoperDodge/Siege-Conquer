@@ -94,3 +94,14 @@ Signatures must not change (other tracks code against them); you may ADD exports
 - `pointDefenseInterceptsPod(world, x, y, podOwner)` (combat) rolls Point Defense against drop pods. `spawnVault`, `spawnLoot`, `spawnWreck` and `grantPickup` (pickups) are for royale and the commander.
 - `world.cache.onCoreDestroyed(world, core, killerOwner) → boolean` lets royale intercept a Core death (Exile Protocol). Returning true skips elimination.
 - `e.fx.selfDestruct = true` before setting hp to 0 means no bounty, XP, wreck or "Unit lost." VOX.
+
+## Behavior & commander as built (M1d)
+
+- Unit orders live in `u.order` / `u.queue` (types.ts `Order`). Systems that hand a unit an order directly (production rally, harvest, AI) set `u.order` and issue the first move. Behavior picks it up from there and starts the next queued order when one finishes.
+- Behavior skips commanders, units on `harvest` or `build` orders, units that can't act, and `u.fx.scripted` units. Units inside a transport are skipped; garrisoned units only pick targets (Hold rules).
+- Idle units guard `u.fx.anchor`, set when they go idle. Stances are applied only while idle; explicit orders override them.
+- Guardians (`tethered` flag): move goals are clamped to the tether. Outside it they get Tether lost and a `return_home` order. Repair Drones (`repairer`) beam with `u.buildTarget`.
+- Engineer capture: `canCaptureStructure(world, pid, s)` (exported) is the rule. Capturing changes `s.owner` and calls `markStructuresChanged` for both sides. The Engineer is removed with `removeUnit`; it's consumed, not killed.
+- Claims: units channel `pk.claim = { by, progress, total }`; the commander does the same for vaults and caches. `grantPickup` resolves the contents, and royale must resolve cache rolls inside it (M3).
+- `repairStep` never heals a structure at 0 HP.
+- Test helpers: `benchCommander(w, pid)` removes a commander without respawn; mark hand-aimed test units with `u.fx.scripted = true`.

@@ -204,7 +204,7 @@ export interface Player {
 export type Stance = 'aggressive' | 'guard' | 'hold' | 'hold_fire';
 
 export type Order =
-  | { k: 'move'; x: number; y: number; attackMove?: boolean; force?: boolean }
+  | { k: 'move'; x: number; y: number; attackMove?: boolean; force?: boolean; /** Formation speed cap (sub/tick). */ cap?: number }
   | { k: 'attack'; target: number; force?: boolean }
   | { k: 'attack_ground'; x: number; y: number }
   | { k: 'guard'; target: number }

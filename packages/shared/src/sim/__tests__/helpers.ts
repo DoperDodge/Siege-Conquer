@@ -8,7 +8,7 @@ import { defaultSettings, type LobbySettings } from '../settings';
 import type { Player, SimEvent, Structure, Unit, World } from '../types';
 import { link } from '../systems/construction';
 import { vision } from '../systems/vision';
-import { markStructuresChanged, occupy, removeStructure } from '../world';
+import { markStructuresChanged, occupy, removeStructure, removeUnit } from '../world';
 
 export interface TestSimOptions {
   factions?: FactionId[];
@@ -143,4 +143,13 @@ export function collect(sim: Sim, n: number, pred: (ev: SimEvent) => boolean): S
   const out: SimEvent[] = [];
   for (let i = 0; i < n; i++) for (const ev of sim.step()) if (pred(ev)) out.push(ev);
   return out;
+}
+
+/** Take a player's commander off the field (no respawn) so its auto-repair / auto-shoot stay out of a test. */
+export function benchCommander(w: World, pid = 0): void {
+  const p = w.players[pid];
+  const u = w.units.get(p.commanderId);
+  if (u) removeUnit(w, u);
+  p.commanderId = 0;
+  p.commanderRespawnTick = -1;
 }

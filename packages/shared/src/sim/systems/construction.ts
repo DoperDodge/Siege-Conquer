@@ -32,7 +32,7 @@ export const DRONE_BUILD_RANGE = 2;
 /** How far from a plan a Repair Drone converts Rebuild Ghosts into plans (its tether, §10.3). */
 export const REPAIR_DRONE_GHOST_RANGE = 10;
 /** Structure self-repair (§18.3 Repair mode): 2% max HP/s, 25% of the cost per full repair (§7.2). */
-const REPAIR_EVERY = 10; // ticks: 1% per half second
+export const REPAIR_EVERY = 10; // ticks: 1% per half second
 const ACTIVE_STATES = new Set(['plan', 'building']);
 
 // ------------------------------------------------------------------------------------------ builders
@@ -467,9 +467,18 @@ export function upgradeBlocked(world: World, p: Player, id: UpgradeId, at?: Stru
 
 // ------------------------------------------------------------------------------------------ repair mode
 function tickRepair(world: World, s: Structure): void {
-  if (s.state !== 'active' || s.hp >= s.maxHp || s.owner < 0) {
+  repairStep(world, s);
+}
+
+/**
+ * Heal 1% of max HP, paying pro rata 25% of the structure's cost per full repair (repair mode every 0.5 s,
+ * the commander's auto-repair, §7.2). Returns false when nothing was healed (full, not active, broke).
+ */
+export function repairStep(world: World, s: Structure): boolean {
+  // hp ≤ 0: it died this tick (deaths resolves it after construction/commander); no healing it back.
+  if (s.state !== 'active' || s.hp >= s.maxHp || s.hp <= 0 || s.owner < 0) {
     if (s.hp >= s.maxHp) s.repairing = false;
-    return;
+    return false;
   }
   const p = world.players[s.owner];
   const heal = Math.max(1, Math.min(s.maxHp - s.hp, Math.ceil(s.maxHp / 100)));
@@ -484,7 +493,7 @@ function tickRepair(world: World, s: Structure): void {
   const c = { cash, mats };
   if (!canAfford(p, c)) {
     vox(world, p.id, cash > p.cash ? 'Insufficient funds.' : 'Insufficient materials.', BUILD.brokeVoxCooldownSec);
-    return;
+    return false;
   }
   spend(p, c);
   s.hp += heal;
@@ -492,6 +501,7 @@ function tickRepair(world: World, s: Structure): void {
     s.hp = s.maxHp;
     s.repairing = false;
   }
+  return true;
 }
 
 // ------------------------------------------------------------------------------------------ drones

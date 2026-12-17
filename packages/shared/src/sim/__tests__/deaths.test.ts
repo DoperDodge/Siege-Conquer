@@ -6,7 +6,7 @@ import { grantPickup } from '../pickups';
 import { placeBuilt } from '../systems/construction';
 import type { Entity, Unit, World } from '../types';
 import { spawnUnit } from '../world';
-import { collect, commander, core, placeUnit, player, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
+import { benchCommander, collect, commander, core, placeUnit, player, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
 
 const FX = 120;
 const FY = 120;
@@ -14,6 +14,7 @@ const FY = 120;
 function unitAt(w: World, def: string, owner: number, tx: number, ty: number): Unit {
   const u = spawnUnit(w, def, owner, 0, 0);
   placeUnit(u, tx, ty);
+  u.fx.scripted = true; // these tests aim by hand: keep behavior's acquisition and chasing out of the way
   return u;
 }
 
@@ -108,6 +109,7 @@ describe('deaths: bounties, XP, wrecks (§8.2, §8.9, §11.5)', () => {
 
   it('enemy fire on a structure warns "Base under attack." at most every 20 s', () => {
     const { sim, w } = setup();
+    benchCommander(w); // it would shoot the rifleman and repair the Core
     const c = core(sim);
     const foe = unitAt(w, 'rifleman', 1, c.tx + 6, c.ty + 1);
     see(w);

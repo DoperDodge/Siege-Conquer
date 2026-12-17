@@ -223,6 +223,41 @@ export const GUARDIAN = {
   killPayFrac: 0.2,
 };
 
+// ---------------------------------------------------------------- Unit behavior (§11.6) — EXT numbers (D-BEHAV-*)
+export const BEHAVIOR = {
+  /** Units without a target look for one this often (staggered by unit id). */
+  acquireTicks: 5,
+  /** A chase re-issues its move at most this often (also the re-path cadence for escorts and approaches). */
+  chaseRepathTicks: 10,
+  /** Guard stance, attack-move and patrol give up a chase this far (tiles) past their guard radius / start. */
+  leashExtraTiles: 4,
+  /** Guard stance: walk back to the post when pushed or lured farther than this (tiles). */
+  anchorSlackTiles: 1.5,
+  /** Guard order on a unit (escort): stay within this many tiles of it. */
+  escortTiles: 2,
+  /** Formation moves keep offsets up to this radius from the group center (tiles). */
+  formationMaxTiles: 6,
+  /** Plain group moves pack the group's layout into about this many tiles per √units. */
+  packTilesPerSqrt: 0.6,
+  /** Units interact with a structure (capture, garrison) within this many tiles of its footprint. */
+  interactTiles: 1.5,
+  /** Units board a transport within this many tiles of it. */
+  boardTiles: 1.5,
+  /** Waypoint queue length cap per unit. */
+  maxQueue: 16,
+  /** Repair Drone (§10.3): beam range, heal rate, search radius around its post (tiles). */
+  repairDroneRangeTiles: 3,
+  repairDroneHpPerSec: 25,
+  repairDroneScanTiles: 12,
+  /** Armed neutral units within this many tiles of a site block an Engineer capture ("clear any guards first", §13.1). */
+  captureGuardTiles: 8,
+  /** Capture channel by structure (Ancient Spire 20 s, §16); every other capture is instant (C&C). */
+  captureSec: { ancient_spire: 20 } as Record<string, number>,
+  /** Guardians re-check their tether this often; clamped move orders stop this far from a powered structure (tiles). */
+  tetherCheckTicks: 5,
+  tetherClampTiles: 9.5,
+};
+
 // ---------------------------------------------------------------- Combat (§11)
 export const COMBAT = {
   infantryPerTile: 5,
