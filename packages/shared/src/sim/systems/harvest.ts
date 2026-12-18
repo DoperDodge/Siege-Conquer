@@ -45,8 +45,8 @@ export function isHarvesterUnit(u: Unit): boolean {
   return !!unitDef(u.def).flags?.includes('harvester');
 }
 
-/** Gold tiles of the map (cached until the map changes). */
-function goldTiles(world: World): number[] {
+/** Every gold ore tile on the map (cached until the map changes; amounts are not checked). */
+export function goldTiles(world: World): number[] {
   const c = world.cache;
   if (!c.goldTiles || c.goldTilesVersion !== world.map.version) {
     const out: number[] = [];

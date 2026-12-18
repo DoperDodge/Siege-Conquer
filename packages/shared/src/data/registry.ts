@@ -81,7 +81,8 @@ export const GUARDIAN_ROSTER = ['spark_drone', 'warden_mech', 'repair_drone', 'l
 export function rosterFor(faction: FactionId): string[] {
   const f = FACTIONS[faction];
   const own = f.roster.length > 0 ? f.roster : GENERIC_ROSTER;
-  const common = COMMON_ROSTER.map((id) => f.reskins[id] ?? id).filter((id) => unitMap.has(id));
+  // A reskin whose def isn't written yet falls back to the common unit (D-016), like factionUnitId.
+  const common = COMMON_ROSTER.map((id) => factionUnitId(faction, id)).filter((id) => unitMap.has(id));
   const out = [...common, ...own, ...GUARDIAN_ROSTER];
   // Faction-specific exclusions (e.g. Deepcore: no aircraft; Bulwark: no combat aircraft) are applied by traits.
   const excluded = new Set<string>((f.drawbacks.find((d) => d.id === 'roster_exclude')?.params.ids as string | undefined)?.split(',') ?? []);
@@ -95,9 +96,9 @@ export function structuresFor(faction: FactionId): string[] {
   const out: string[] = [];
   for (const s of COMMON_STRUCTURES) {
     if (s.hidden) continue;
-    if (replaced.has(s.id)) {
-      const r = f.reskins[s.id];
-      if (structureMap.has(r)) out.push(r);
+    // A reskin whose def isn't written yet falls back to the common structure (D-016), like factionStructureId.
+    if (replaced.has(s.id) && structureMap.has(f.reskins[s.id])) {
+      out.push(f.reskins[s.id]);
       continue;
     }
     out.push(s.id);

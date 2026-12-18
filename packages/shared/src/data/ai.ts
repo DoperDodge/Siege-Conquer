@@ -21,7 +21,7 @@ export interface BotLevelDef {
   queueDepth: number;
   /** Structure plans outstanding at once (each is paid as it is built). */
   maxPlans: number;
-  /** Micro: pull badly damaged units out of fights, focus fire the weakest target in range. */
+  /** Micro: pull badly damaged units out of fights (focus fire comes with M4 micro, D-AI-10). */
   micro: boolean;
 }
 
@@ -115,6 +115,47 @@ export const AI = {
   pullBackPct: 25,
   /** Waves stop growing after this many attacks. */
   maxWaves: 12,
+  /** Threat sensing runs every this many ticks, so the defend switch lands exactly `reactionSec` after a threat appears. */
+  threatScanTicks: 1,
+  /** Explored gold is re-read this often; in-area copper/iron ore this often (seconds). */
+  goldRescanSec: 5,
+  oreRescanSec: 10,
+  /** Gold within this many tiles of the Core is the bot's own find: it ends the commander's trip and the Refinery's wait. */
+  homeGoldTiles: 48,
+  /** Combustion generators only while the coal stock (units) is above this. */
+  combustionMinCoal: 40,
+  /** Drills stop being added once this much of their material (units) is stocked. */
+  drillStop: { copper: 400, iron: 200 } as Record<string, number>,
+  /** Drill placement searches this many tiles around the chosen ore tile. */
+  drillSearchTiles: 6,
+  /** Commander rest point: this many tiles short of the nearest plan (or below the Core). */
+  cmdrStandOffTiles: 4,
+  /** Commander stick: re-sent when an axis changes by at least this much (of ±1024), and at least every `steerResendSec`. */
+  steerDeadband: 96,
+  steerResendSec: 2,
+  /** Placement radius around the Core: Build Area radius minus this inset, but at least `minPlaceTiles`. */
+  placeInsetTiles: 1,
+  minPlaceTiles: 4,
+  /** A formation wave counts as arrived within this many tiles; a unit already heading within `onGoalTiles` of the goal keeps its order. */
+  groupSlackTiles: 3,
+  onGoalTiles: 6,
+  /** A sweep point is reached within this many tiles; stale-sweep corners sit this many tiles in from the map edge. */
+  sweepArriveTiles: 8,
+  edgeMarginTiles: 8,
+  /** A structure skipped after `placeFailLimit` failed searches is tried again after this long (seconds). */
+  skipRetrySec: 60,
+  /** Exchange buys come in lots of at least this many units (or the whole shortfall when smaller). */
+  exchangeMinLot: 20,
+  /** Without an Exchange, the commander mines the missing material; the stock it keeps for nodes/drills after the opening (units). */
+  mineFloorCopper: 40,
+  /** Opening structures in these roles keep their cash reserve even while the army is below `minDefenseValue`. */
+  economyRoles: ['refinery', 'wind_turbine', 'combustion_generator', 'exchange', 'power_node', 'mechanical_drill', 'core_tower'] as readonly string[],
+  /** Own plans that stay outside the Build Area this long (its Core Tower died) are cancelled (seconds). */
+  stuckPlanSec: 5,
+  /** Seconds between attempts to re-link own structures the Grid no longer reaches. */
+  relinkRetrySec: 15,
+  /** Seconds a rejected plan's tiles stay off-limits to the bot's placement search (then it may try again). */
+  blockedForgetSec: 120,
 } as const;
 
 /** One step of an opening build order. Structure and unit steps mean "own at least n (plans/queued count)". */

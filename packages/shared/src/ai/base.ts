@@ -2,6 +2,10 @@
 // humans (validatePlacement); this only chooses candidates. Every structure keeps a one-tile margin so
 // units can always walk through the base, and anything that needs the Grid must be in reach of a node
 // that still has link slots (otherwise the bot extends its node chain first).
+//
+// Fog fairness (§24, D-AI-13): structures the bot's team can't see (undetected Landmines, anything in fog
+// it never saw) are treated as absent, exactly as a human's placement preview does. A plan the sim then
+// rejects teaches the bot those tiles are taken (SpotQuery.blocked).
 import { AI } from '../data/ai';
 import { CORE_SIZE } from '../data/constants';
 import { structureDef } from '../data/registry';
@@ -10,7 +14,8 @@ import { SUB_PER_TILE } from '../math/fixed';
 import { inBuildArea, PLACE_NO_GRID, touchesGrid, validatePlacement } from '../sim/buildarea';
 import { needsGrid, nodeReaches, isOreDrill } from '../sim/placerules';
 import type { Structure, World } from '../sim/types';
-import { teamPlanTiles } from '../sim/world';
+import { teamSeesStructure } from '../sim/vision/query';
+import { areEnemies, teamPlanTiles } from '../sim/world';
 
 export interface Spot {
   tx: number;
@@ -29,9 +34,16 @@ export interface SpotQuery {
   minOre?: number;
   /** Extra filter (tile coords of the footprint's top-left and its size). */
   accept?: (tx: number, ty: number, w: number, h: number) => boolean;
+  /** Tiles the bot learned are taken (its plans there were rejected): no footprint may cover one. */
+  blocked?: TileSet;
 }
 
 export type SpotResult = { spot: Spot } | { spot: null; why: 'grid' | 'none' };
+
+/** Anything that answers "is this tile in the set" (a Set, or a Map of tile → expiry). */
+export interface TileSet {
+  has(tile: number): boolean;
+}
 
 /** Core rectangle of a player (tiles), or null. */
 export function coreRect(world: World, pid: number): { tx: number; ty: number; w: number; h: number } | null {
@@ -56,7 +68,32 @@ function gridReady(world: World, pid: number, nodes: Structure[], tx: number, ty
   return false;
 }
 
-function footprintClear(world: World, plans: Map<number, number>, tx: number, ty: number, w: number, h: number, margin: number): boolean {
+/**
+ * Does the bot's team know about the structure occupying a tile? Own and allied structures always; others only
+ * while seen or remembered as a ghost. Unknown ones are invisible to the bot's planning, as to a human's.
+ */
+function knownOccupant(world: World, pid: number, id: number): boolean {
+  const s = world.structures.get(id);
+  if (!s) return true;
+  if (s.owner >= 0 && !areEnemies(world, pid, s.owner)) return true;
+  const team = world.players[pid].team;
+  return world.vision[team].ghosts.has(id) || teamSeesStructure(world, team, s);
+}
+
+/** Ids of structures in the footprint that the bot's team can't know about (validated as absent). */
+function hiddenIn(world: World, pid: number, tx: number, ty: number, w: number, h: number): Set<number> | undefined {
+  let out: Set<number> | undefined;
+  const W = world.map.width;
+  for (let y = ty; y < ty + h; y++) {
+    for (let x = tx; x < tx + w; x++) {
+      const id = world.occ[y * W + x];
+      if (id && !knownOccupant(world, pid, id)) (out ??= new Set()).add(id);
+    }
+  }
+  return out;
+}
+
+function footprintClear(world: World, pid: number, plans: Map<number, number>, tx: number, ty: number, w: number, h: number, margin: number, blocked?: TileSet): boolean {
   const W = world.map.width;
   const H = world.map.height;
   for (let y = ty - margin; y < ty + h + margin; y++) {
@@ -70,7 +107,10 @@ function footprintClear(world: World, plans: Map<number, number>, tx: number, ty
         return false;
       }
       const i = y * W + x;
-      if (world.occ[i] !== 0 || plans.has(i)) return false;
+      if (plans.has(i)) return false;
+      const occ = world.occ[i];
+      if (occ !== 0 && knownOccupant(world, pid, occ)) return false;
+      if (blocked && blocked.has(i) && x >= tx && x < tx + w && y >= ty && y < ty + h) return false;
     }
   }
   return true;
@@ -134,7 +174,7 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
       if (tx < 0 || ty < 0 || tx + w > W || ty + h > H) continue;
       if (!inBuildArea(world, pid, tx, ty) || !inBuildArea(world, pid, tx + w - 1, ty + h - 1)) continue;
       if (nearCore(core, tx, ty, w, h)) continue;
-      if (!footprintClear(world, plans, tx, ty, w, h, AI.marginTiles)) continue;
+      if (!footprintClear(world, pid, plans, tx, ty, w, h, AI.marginTiles, q.blocked)) continue;
       if (drill) {
         if (oreCount(world, tx, ty, w, h, q.ore!) < (q.minOre ?? 1)) continue;
       } else if (anyOre(world, tx, ty, w, h)) continue;
@@ -144,7 +184,7 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
         continue;
       }
       if (++checks > AI.placeChecks) return { spot: null, why: gridBlocked ? 'grid' : 'none' };
-      const v = validatePlacement(world, pid, defId, tx, ty, 0);
+      const v = validatePlacement(world, pid, defId, tx, ty, 0, hiddenIn(world, pid, tx, ty, w, h));
       if (!v.ok) continue;
       if (grid && v.tiles && v.tiles[0] === PLACE_NO_GRID) {
         gridBlocked = true;
@@ -160,7 +200,7 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
  * Next power node toward (ax, ay): a valid node spot on the Grid, at least `nodeSpacing` from other own
  * nodes, as close to the anchor as possible. Null when the chain can't grow.
  */
-export function nodeSpotToward(world: World, pid: number, nodeDef: string, ax: number, ay: number, maxR: number): Spot | null {
+export function nodeSpotToward(world: World, pid: number, nodeDef: string, ax: number, ay: number, maxR: number, blocked?: TileSet): Spot | null {
   const nodes = ownNodes(world, pid);
   if (nodes.length >= AI.maxNodes) return null;
   const nd = structureDef(nodeDef);
@@ -171,6 +211,7 @@ export function nodeSpotToward(world: World, pid: number, nodeDef: string, ax: n
     ax,
     ay,
     maxR,
+    blocked,
     accept: (tx, ty) => {
       for (const n of nodes) {
         const dx = n.tx - tx;
