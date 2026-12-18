@@ -430,6 +430,8 @@ export interface ViewerState {
   buildable: Uint8Array | null;
   severed: Uint8Array | null;
   buildableVersion: number;
+  /** Set by resyncViewer: the next view carries the whole fog and Build Area (FULL_SYNC). */
+  resync: boolean;
   /** Footprint last seen per structure id (w | h << 8 | rot << 16), used for ghosts. */
   ghostDims: Map<number, number>;
   rateTick: Int32Array;
@@ -461,6 +463,7 @@ export function createViewerState(world: World, pid: number): ViewerState {
     buildable: null,
     severed: null,
     buildableVersion: 0,
+    resync: false,
     ghostDims: new Map(),
     rateTick: new Int32Array(RATE_RING),
     rateCash: new Float64Array(RATE_RING),
@@ -479,8 +482,8 @@ export function coreRadiusFor(mapId: string): number {
   return d.isWorldscar ? CORE_RADIUS_WORLDSCAR : CORE_RADIUS[d.sizeClass];
 }
 
-/** MATCH_INIT for one viewer. The map's initial state is public (derivable from map id + seed). */
-export function buildMatchInfo(world: World, pid: number): MatchInfo {
+/** MatchInfo without the tile layers (the remote MATCH_INIT regenerates them, net/matchinit.ts). */
+export function publicMatchInfo(world: World, pid: number): Omit<MatchInfo, 'terrain' | 'elevation' | 'ore' | 'oreAmount'> {
   const p = world.players[pid];
   if (!p) throw new Error(`No such player: ${pid}`);
   const settings: LobbySettings = { ...world.settings };
@@ -496,12 +499,19 @@ export function buildMatchInfo(world: World, pid: number): MatchInfo {
     team: p.team,
     mapW: world.map.width,
     mapH: world.map.height,
+    coreRadius: coreRadiusFor(world.mapDef.id),
+    tick: world.tick,
+  };
+}
+
+/** MATCH_INIT for one viewer. The map's initial state is public (derivable from map id + seed). */
+export function buildMatchInfo(world: World, pid: number): MatchInfo {
+  return {
+    ...publicMatchInfo(world, pid),
     terrain: world.map.terrain.slice(),
     elevation: world.map.elevation.slice(),
     ore: world.map.ore.slice(),
     oreAmount: oreBuckets(world),
-    coreRadius: coreRadiusFor(world.mapDef.id),
-    tick: world.tick,
   };
 }
 
@@ -539,7 +549,7 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   const n = W * world.map.height;
   const scratch = state.scratch;
   const prevFog = state.fog;
-  let fogChanged = state.fogVersion === 0;
+  let fogChanged = state.fogVersion === 0 || state.resync;
   let patches: number[] | null = null;
   const { terrain, ore, oreAmount, oreCap } = world.map;
   for (let i = 0; i < n; i++) {
@@ -654,7 +664,7 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     });
   }
 
-  return {
+  const view: ViewSnapshot = {
     tick,
     phase: world.phase,
     matchSec: matchSec(world),
@@ -674,6 +684,16 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     events: filterEvents(world, pid, team, world.events),
     you: privateState(world, p, state, power),
   };
+  state.resync = false;
+  return view;
+}
+
+/**
+ * Make the next buildView for this viewer a complete one (whole fog and Build Area), for a FULL_SYNC
+ * after a reconnect. Everything else in a view is complete anyway; tile knowledge travels in MATCH_INIT.
+ */
+export function resyncViewer(state: ViewerState): void {
+  state.resync = true;
 }
 
 // ------------------------------------------------------------------------------------------ helpers
@@ -993,7 +1013,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
   // Build Area bitsets: only when changed.
   let buildable: Uint8Array | null = null;
   let severed: Uint8Array | null = null;
-  if (state.buildableVersion === 0 || !sameBytes(p.buildable, state.buildable) || !sameBytes(p.severed, state.severed)) {
+  if (state.buildableVersion === 0 || state.resync || !sameBytes(p.buildable, state.buildable) || !sameBytes(p.severed, state.severed)) {
     state.buildable = p.buildable ? p.buildable.slice() : null;
     state.severed = p.severed ? p.severed.slice() : null;
     state.buildableVersion++;
