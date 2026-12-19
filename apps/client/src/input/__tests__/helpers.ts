@@ -100,7 +100,7 @@ function view(tick: number): ViewSnapshot {
     ],
   } as unknown as PrivateState;
   return {
-    tick, phase: 'live', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, players: [],
+    tick, phase: 'live', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false, players: [],
     units: [
       unit(COMMANDER, 0, 'commander_t1', 10, 10, UF.COMMANDER | UF.AIR),
       unit(RIFLE_A, 0, 'rifleman', 12, 10, UF.IDLE),

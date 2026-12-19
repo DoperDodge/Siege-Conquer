@@ -1,16 +1,17 @@
 // Pickups: wrecks (§8.9), loot piles (§7.3), Core Vaults (§13.4) and their collection.
 // Used by deaths (spawning), Salvagers (here), commander (hover-to-collect, §8.9 "commanders hover 2 s") and
 // royale (vault claims, caches).
-import { ECON } from '../data/constants';
+import { CACHES, ECON } from '../data/constants';
 import { structureDef } from '../data/registry';
 import type { MaterialId } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { satisfactionOf } from './grid';
 import { addCash, addMaterial } from './resources';
 import { storeOf } from './systems/economy';
+import { forUnitsInRadius } from './spatial';
 import { canAct } from './status';
 import type { Pickup, PickupKind, Structure, World } from './types';
-import { emit, newId } from './world';
+import { emit, newId, teamOf } from './world';
 
 /** Loot piles (dropped commander cargo) last this long (D-DEATHS-6). */
 export const LOOT_PILE_SEC = 120;
@@ -34,6 +35,10 @@ function clean(mats: Partial<Record<MaterialId, number>>): Partial<Record<Materi
 
 function spawn(world: World, kind: PickupKind, x: number, y: number, cash: number, mats: Partial<Record<MaterialId, number>>, ticks: number, from: number, beaconTicks = 0): Pickup | null {
   if (!nonEmpty(cash, mats)) return null;
+  return make(world, kind, x, y, cash, mats, ticks, from, beaconTicks);
+}
+
+function make(world: World, kind: PickupKind, x: number, y: number, cash: number, mats: Partial<Record<MaterialId, number>>, ticks: number, from: number, beaconTicks: number): Pickup {
   const pk: Pickup = {
     id: newId(world),
     kind,
@@ -66,13 +71,62 @@ export function spawnVault(world: World, x: number, y: number, cash: number, mat
   return spawn(world, 'vault', x, y, cash, mats, 0, from, VAULT_BEACON_SEC * 20);
 }
 
+/**
+ * Resolves what a cache or a ground relic gives (royale registers it, §13.2): may fill pk.cash / pk.materials,
+ * hand out a relic, units or pings. Returns false when the pickup must stay where it is (no room for a relic).
+ */
+export type PickupResolver = (world: World, pk: Pickup, pid: number) => boolean;
+const resolvers: Partial<Record<PickupKind, PickupResolver>> = {};
+
+export function setPickupResolver(kind: PickupKind, fn: PickupResolver): void {
+  resolvers[kind] = fn;
+}
+
+/** Orbital Caches, ground Relics and Core Vaults are claimed by channeling (§13.2, §13.4). */
+export function isChannelPickup(kind: PickupKind): boolean {
+  return kind === 'cache' || kind === 'vault' || kind === 'relic';
+}
+
+/** Is an enemy of `owner` (a living unit or commander) within claim range? The claim timer pauses (§13.2). */
+export function claimContested(world: World, pk: Pickup, owner: number): boolean {
+  let c = false;
+  const team = teamOf(world, owner);
+  forUnitsInRadius(world, pk.x, pk.y, CACHES.claimRange * SUB_PER_TILE, (o) => {
+    if (!c && o.hp > 0 && o.owner >= 0 && !o.inside && teamOf(world, o.owner) !== team) c = true;
+  });
+  return c;
+}
+
+/**
+ * An Orbital Cache (§13.2) announced now, landing at `landTick`. Its contents are the `roll`, resolved on claim.
+ * The beacon (exact marker + light column) stays up for everyone until it is claimed.
+ */
+export function spawnCache(world: World, x: number, y: number, roll: string, landTick: number): Pickup {
+  const pk = make(world, 'cache', x, y, 0, {}, 0, -1, Number.MAX_SAFE_INTEGER - world.tick);
+  pk.roll = roll;
+  pk.landTick = landTick;
+  return pk;
+}
+
+/** A Relic on the ground (D-BR-6): any unit or commander claims it like a cache. */
+export function spawnRelicPickup(world: World, x: number, y: number, relic: string, from: number): Pickup {
+  const pk = make(world, 'relic', x, y, 0, {}, 0, from, 0);
+  pk.relic = relic;
+  return pk;
+}
+
 /** Give a pickup's contents to player `pid` (Bank, clamped to storage) and remove it. */
 export function grantPickup(world: World, pk: Pickup, pid: number): void {
   if (!world.pickups.has(pk.id)) return;
-  world.pickups.delete(pk.id);
   const p = world.players[pid];
+  const resolve = resolvers[pk.kind];
+  if (p && resolve && !resolve(world, pk, pid)) {
+    pk.claim = null;
+    return;
+  }
+  world.pickups.delete(pk.id);
   if (!p) return;
-  const source = pk.kind === 'vault' ? 'vault' : pk.kind === 'loot' ? 'loot' : pk.kind === 'cache' ? 'cache' : 'salvage';
+  const source = pk.kind === 'vault' ? 'vault' : pk.kind === 'loot' ? 'loot' : pk.kind === 'cache' || pk.kind === 'relic' ? 'cache' : 'salvage';
   addCash(world, p, pk.cash, source);
   for (const [m, v] of Object.entries(pk.materials)) addMaterial(world, p, m as MaterialId, v ?? 0, source);
   emit(world, { t: 'fx', id: 'pickup', x: pk.x, y: pk.y, owner: pid });

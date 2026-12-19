@@ -28,10 +28,11 @@ import { missingRequirement } from '../sim/tech';
 import type { Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { QUEUE_CATEGORIES } from '../sim/types';
 import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
+import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 1;
+export const VIEW_VERSION = 2;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -277,6 +278,8 @@ export interface PlayerStatus {
   alive: boolean;
   placement: number;
   connected: boolean;
+  /** Most Wanted right now (§13.6): +50% bounty on their units and structures. */
+  wanted: boolean;
 }
 
 /** A fogged sound, heard but not seen: coarse position only (§21.5). */
@@ -388,6 +391,12 @@ export interface PrivateState {
   /** Your Locator pings only (§21.5). */
   pings: { target: number; x: number; y: number; r: number; tick: number; army?: string; kind?: string }[];
   locatorNextTick: number;
+  /** The Locator countdown is holding (low power, switched off, scrambled, §6.2). */
+  locatorPaused: boolean;
+  /** Comms Array Sweep ready at this tick (0 = ready, §9.2). */
+  sweepReadyTick: number;
+  /** Battle Smoke markers everyone sees (§13.7), fuzzed positions in sub-units. */
+  smoke: { x: number; y: number; untilTick: number }[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
   stats: { kills: number; unitsLost: number; structuresKilled: number; structuresLost: number; cashEarned: number };
 }
@@ -401,6 +410,8 @@ export interface ViewSnapshot {
   graceEndTick: number;
   night: boolean;
   winnerTeam: number;
+  /** Exposure (§13.1): every surviving core is revealed to everyone. */
+  exposure: boolean;
   players: PlayerStatus[];
   units: UnitView[];
   structures: StructureView[];
@@ -654,7 +665,8 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   const pickups: PickupView[] = [];
   for (const pk of world.pickups.values()) {
     const beacon = pk.beaconUntil > tick;
-    if (!beacon && !subVisible(world, team, pk.x, pk.y)) continue;
+    const seen = subVisible(world, team, pk.x, pk.y);
+    if (!beacon && !seen) continue;
     pickups.push({
       id: pk.id,
       kind: pk.kind,
@@ -662,7 +674,8 @@ export function buildView(world: World, pid: number, state: ViewerState = create
       y: pk.y,
       beacon,
       relic: !!pk.relic,
-      claim: pk.claim && pk.claim.total > 0 ? Math.floor((pk.claim.progress * 1000) / pk.claim.total) : 0,
+      // A beacon shows where a cache or Vault is, not who is claiming it: progress only where the team sees.
+      claim: seen && pk.claim && pk.claim.total > 0 ? Math.floor((pk.claim.progress * 1000) / pk.claim.total) : 0,
       landTick: pk.landTick,
     });
   }
@@ -675,7 +688,8 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     graceEndTick: world.graceEndTick,
     night: world.night,
     winnerTeam: world.winnerTeam,
-    players: world.players.map((q) => ({ id: q.id, alive: q.alive, placement: q.placement, connected: q.connected })),
+    exposure: world.exposure,
+    players: world.players.map((q) => ({ id: q.id, alive: q.alive, placement: q.placement, connected: q.connected, wanted: q.mostWantedUntil > tick })),
     units,
     structures,
     ghosts,
@@ -1020,6 +1034,13 @@ function remaining(readyTick: number | undefined, tick: number): number {
   return readyTick !== undefined && readyTick > tick ? readyTick - tick : 0;
 }
 
+/** Is the player's Locator countdown holding right now? */
+function locatorStalled(world: World, p: Player): boolean {
+  if (p.locatorNextTick < 0) return false;
+  const loc = locatorOf(world, p.id);
+  return !!loc && locatorPaused(world, p, loc);
+}
+
 function privateState(world: World, p: Player, state: ViewerState, power: PowerView): PrivateState {
   const tick = world.tick;
 
@@ -1102,6 +1123,9 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     relics: p.relics.slice(),
     pings: p.pings.map((g) => ({ target: g.target, x: g.x, y: g.y, r: g.r, tick: g.tick, army: g.army, kind: g.kind })),
     locatorNextTick: p.locatorNextTick,
+    locatorPaused: locatorStalled(world, p),
+    sweepReadyTick: p.abilityReady.sweep ?? 0,
+    smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     stats: { kills: p.stats.kills, unitsLost: p.stats.unitsLost, structuresKilled: p.stats.structuresKilled, structuresLost: p.stats.structuresLost, cashEarned: p.stats.cashEarned },
   };

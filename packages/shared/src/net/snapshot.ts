@@ -53,10 +53,10 @@ const PICKUP = schema(
   [['claim', N], ['x', N], ['y', N], ['beacon', B], ['relic', B], ['landTick', N], ['kind', S]],
   { id: 0, kind: '', x: 0, y: 0, beacon: false, relic: false, claim: 0, landTick: 0 },
 );
-const PLAYER = schema([['alive', B], ['placement', N], ['connected', B]], { id: 0, alive: false, placement: 0, connected: false });
+const PLAYER = schema([['alive', B], ['placement', N], ['connected', B], ['wanted', B]], { id: 0, alive: false, placement: 0, connected: false, wanted: false });
 const HEADER = schema(
-  [['tick', N], ['matchSec', N], ['phase', S], ['night', B], ['fogVersion', N], ['winnerTeam', N], ['touchdownTick', N], ['graceEndTick', N]],
-  { tick: 0, phase: '', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, fogVersion: 0 },
+  [['tick', N], ['matchSec', N], ['phase', S], ['night', B], ['fogVersion', N], ['winnerTeam', N], ['touchdownTick', N], ['graceEndTick', N], ['exposure', B]],
+  { tick: 0, phase: '', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, fogVersion: 0, exposure: false },
 );
 
 const LISTS: [keyof ViewSnapshot & string, Schema][] = [

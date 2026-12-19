@@ -49,6 +49,7 @@ function view(structures: StructureView[], opts: { buildable?: Uint8Array | null
     graceEndTick: 0,
     night: false,
     winnerTeam: -1,
+    exposure: false,
     players: [],
     units: [],
     structures,

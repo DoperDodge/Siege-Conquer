@@ -73,7 +73,7 @@ describe('MatchCore interest management', () => {
         }
       }
       expect(v.you.cash).toBe(w.players[pid].cash);
-      for (const p of v.players) expect(Object.keys(p).sort()).toEqual(['alive', 'connected', 'id', 'placement']);
+      for (const p of v.players) expect(Object.keys(p).sort()).toEqual(['alive', 'connected', 'id', 'placement', 'wanted']);
     };
 
     const h = new Harness(check).start(humanMatchInit(4242), [0, 1]);

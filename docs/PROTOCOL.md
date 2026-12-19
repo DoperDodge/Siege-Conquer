@@ -116,8 +116,8 @@ Sections, each prefixed by a presence bitmask:
 
 | Section | Encoding |
 |---|---|
-| header | tick (varuint delta), ack seq, phase, clocks, night, winner, changed top-level scalars only |
-| players | changed rows only (alive, placement, connected) |
+| header | tick (varuint delta), ack seq, phase, clocks, night, winner, exposure, changed top-level scalars only |
+| players | changed rows only (alive, placement, connected, wanted) |
 | units, structures, ghosts, pickups | `leave` ids, then `enter` records (all fields), then `update` records: id + field bitmask + changed fields. Positions are zigzag deltas from the previous value. |
 | projectiles | full set each frame (they are short-lived): enter/leave + position deltas |
 | fog | when it changed: run-length list over tiles whose state changed (skip, run, 2-bit states) |
@@ -221,3 +221,14 @@ The plan's message table (§22.2) maps onto these frames: every client game mess
 `CMD` frame, and the server's `EVENTS`, `LOCATOR_PULSE`, `CACHE_ANNOUNCE`, `EXPOSURE`, `ELIMINATED`,
 `DROP_PHASE` and `DROP_RESULT` ride inside each `SNAPSHOT` (events, phase and private state). The
 client's `ACK` isn't needed (D-NET-2).
+
+The battle-royale messages map like this (view version 2):
+
+| Plan message | Where it travels |
+|---|---|
+| `LOCATOR_PULSE` | `you.pings` (your pings only: target, center, radius, tick, kind, Deep Scan bucket), `you.locatorNextTick`, `you.locatorPaused`; the pinged player gets a `locator` alert and the VOX line |
+| `CACHE_ANNOUNCE` | the cache pickups themselves (`beacon` = visible to everyone through fog, `landTick` = touchdown), a `cache` alert per player and the VOX line |
+| `EXPOSURE` | header `exposure`, the `EXPOSURE` banner and the `exposure` fx; the 60 s warning is an `exposure` alert |
+| Most Wanted | `players[].wanted` (3 min bounty window), the `MOST WANTED` banner and a `most_wanted` kill-feed entry; the 15 s reveal arrives as ordinary vision of the core |
+| Battle Smoke | `you.smoke` (`{x, y, untilTick}`, the same list for every player) |
+| Sweep | `you.sweepReadyTick`; the reveal itself is ordinary vision |

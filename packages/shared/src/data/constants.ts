@@ -63,6 +63,15 @@ export const LOCATOR = {
     { max: 70, label: 'Large' },
     { max: Infinity, label: 'Huge' },
   ],
+  /** Error multipliers by the pinged faction (§6.3): Fog Disciples ×2, Plunder ×0.5. */
+  factionErrorMult: { fog_disciples: 2, plunder: 0.5 } as Partial<Record<string, number>>,
+  /** Pings on these factions show where their Core was this many seconds ago (§6.3, Iron Caravan). */
+  stalePingSec: { iron_caravan: 60 } as Partial<Record<string, number>>,
+  /** Core positions are sampled this often for stale pings (D-BR-2). */
+  trailSampleSec: 5,
+  /** Intel (cache roll, §13.2): pings the 2 nearest enemy cores at E ×0.5. */
+  intelTargets: 2,
+  intelErrorMult: 0.5,
 };
 
 // ---------------------------------------------------------------- Commander (§7)
@@ -359,6 +368,25 @@ export const CACHES = {
   ],
   cashMin: 1500,
   cashMax: 4000,
+  /** Cash and crates scale linearly from the first wave to this match time, then stay at max (D-BR-4). */
+  scaleEndSec: 1800,
+  /** Material crate at the first wave (≈ $1,500 at base value), scaled like cash up to ×cashMax/cashMin (D-BR-4). */
+  materialCrate: { steel: 100, silicon: 75, circuits: 40, titanium: 50 } as Partial<Record<MaterialId, number>>,
+  /** Reinforcements: this many units of rank 1 (Veteran) from the T2 roster (T1 without a Tech Lab). */
+  reinforcements: 3,
+  reinforcementRank: 1,
+  /** Lobby setting Orbital Caches (§14.2): interval % and extra caches per wave (D-BR-3). */
+  frequency: {
+    low: { intervalPct: 150, extra: 0 },
+    normal: { intervalPct: 100, extra: 0 },
+    high: { intervalPct: 75, extra: 1 },
+  } as Record<'low' | 'normal' | 'high', { intervalPct: number; extra: number }>,
+  /** Landing spot search (D-BR-5): valid candidates per cache, tiles kept clear of the map edge, spacing in a wave. */
+  spotCandidates: 12,
+  spotTries: 96,
+  edgeMargin: 4,
+  waveSpacing: 20,
+  impactRadius: 1.5,
   starfallBonus: 1.25,
   starfallEarlySec: 30,
 };
@@ -368,7 +396,9 @@ export const VAULT = { cashFrac: 0.5, materialFrac: 0.5, beaconSec: 30, claimSec
 export const DERELICT = { salvageSec: 4, salvageFrac: 0.3 };
 export const EXILE = { durationSec: 90, channelSec: 10, rebootCash: 1500, materialFrac: 0.3, salvageSec: 20, salvageReward: { steel: 300, circuits: 100 } };
 export const MOST_WANTED = { startSec: 720, intervalSec: 480, minAlive: 4, revealSec: 15, bountyMult: 1.5, bountyDurationSec: 180 };
-export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8, fuzzTiles: 5, markerSec: 20 };
+export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8, fuzzTiles: 5, markerSec: 20, checkEveryTicks: 10 };
+/** Post-match stats sampling (§3.3): income/army history and map control every 10 s. */
+export const STATS = { sampleSec: 10 };
 export const RELAUNCH = { availableSec: 600, cost: { cash: 2500, materials: { steel: 150 } }, prepSec: 20, flightSec: 10, minDistFromEnemyCore: 30, impactDamage: 500, cooldownSec: 600 };
 export const SUPERWEAPON = { firstChargeSec: 480, rechargeSec: 420, launchWarnSec: 5, detectPingError: 16 };
 

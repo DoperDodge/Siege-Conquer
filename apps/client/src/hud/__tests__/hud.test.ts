@@ -120,13 +120,13 @@ function view(tick: number): ViewSnapshot {
     queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
     buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
     buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
-    relics: [], pings: [], locatorNextTick: -1, superweapon: null, stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 },
+    relics: [], pings: [], locatorNextTick: -1, locatorPaused: false, sweepReadyTick: 0, smoke: [], superweapon: null, stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 },
   } as unknown as PrivateState;
   return {
-    tick, phase: 'grace', matchSec: 12, touchdownTick: 0, graceEndTick: 20 * 300, night: false, winnerTeam: -1,
+    tick, phase: 'grace', matchSec: 12, touchdownTick: 0, graceEndTick: 20 * 300, night: false, winnerTeam: -1, exposure: false,
     players: [
-      { id: 0, alive: true, placement: 0, connected: true },
-      { id: 1, alive: true, placement: 0, connected: true },
+      { id: 0, alive: true, placement: 0, connected: true, wanted: false },
+      { id: 1, alive: true, placement: 0, connected: true, wanted: false },
     ],
     units: [unit(1, 0, 'commander_t1', 10, 10, UF.COMMANDER | UF.AIR), unit(2, 0, 'rifleman', 12, 10), unit(3, 0, 'rifleman', 13, 10), unit(9, 1, 'rifleman', 30, 30)],
     structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 0, 'barracks', 20, 4, 2, 3)],

@@ -24,7 +24,7 @@ import { atan2Int, turnToward } from '../../math/trig';
 import { abilityCooldownLeft, castAbility } from '../abilities';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
-import { grantPickup } from '../pickups';
+import { claimContested, grantPickup } from '../pickups';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
@@ -661,21 +661,13 @@ function claimSecFor(u: Unit, pk: Pickup): number {
   return flagged(d, 'fastClaim') ? base / 2 : base;
 }
 
-/** Orbital Caches: any unit. Core Vaults: Harvesters (and units flagged 'claimsVaults', e.g. Magpie). */
+/** Orbital Caches and ground Relics: any unit. Core Vaults: Harvesters (and units flagged 'claimsVaults', e.g. Magpie). */
 export function canClaim(u: Unit, pk: Pickup): boolean {
   if (u.owner < 0) return false;
   const d = unitDef(u.def);
-  if (pk.kind === 'cache') return true;
+  if (pk.kind === 'cache' || pk.kind === 'relic') return true;
   if (pk.kind === 'vault') return flagged(d, 'harvester') || flagged(d, 'claimsVaults');
   return flagged(d, 'claimsVaults');
-}
-
-function contested(world: World, pk: Pickup, owner: number): boolean {
-  let c = false;
-  forUnitsInRadius(world, pk.x, pk.y, tiles(CACHES.claimRange), (o) => {
-    if (!c && o.hp > 0 && o.owner >= 0 && teamOf(world, o.owner) !== teamOf(world, owner)) c = true;
-  });
-  return c;
 }
 
 function claimTick(world: World, u: Unit, target: number): void {
@@ -701,7 +693,7 @@ function claimTick(world: World, u: Unit, target: number): void {
     cl.progress = 0; // taking damage interrupts
     return;
   }
-  if (contested(world, pk, u.owner)) return; // the timer pauses while teams contest it
+  if (claimContested(world, pk, u.owner)) return; // the timer pauses while teams contest it
   if (++cl.progress >= cl.total) {
     grantPickup(world, pk, u.owner);
     finishOrder(world, u);

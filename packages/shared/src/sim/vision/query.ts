@@ -154,7 +154,7 @@ export function structureStealthed(s: Structure): boolean {
 export function teamSeesStructure(world: World, team: number, s: Structure): boolean {
   if (s.statuses.length && hasStatusId(s.statuses, 'revealed')) return true;
   // Exposure / Most Wanted reveal cores to everyone (§13.1, §13.6).
-  if (isPlayerCore(world, s) && (world.exposure || world.players[s.owner].mostWantedUntil > world.tick)) return true;
+  if (isPlayerCore(world, s) && (world.exposure || world.players[s.owner].coreRevealUntil > world.tick)) return true;
   if (!anyFootprintTile(world, team, s.tx, s.ty, s.w, s.h, false)) return false;
   if (structureStealthed(s)) return anyFootprintTile(world, team, s.tx, s.ty, s.w, s.h, true);
   return true;

@@ -167,7 +167,7 @@ describe('formatting', () => {
   });
 
   it('timers and counters', () => {
-    expect(aliveCount([{ id: 0, alive: true, placement: 0, connected: true }, { id: 1, alive: false, placement: 2, connected: true }])).toBe(1);
+    expect(aliveCount([{ id: 0, alive: true, placement: 0, connected: true, wanted: false }, { id: 1, alive: false, placement: 2, connected: true, wanted: false }])).toBe(1);
     expect(secondsUntil(-1, 100)).toBe(-1);
     expect(secondsUntil(100, 100, 20)).toBe(0);
     expect(secondsUntil(141, 100, 20)).toBe(3);

@@ -194,7 +194,10 @@ export interface Player {
   relaunchReadyTick: number;
   exile: { untilTick: number; channel: number; siteId: number } | null;
   exileUsed: boolean;
+  /** Most Wanted (§13.6): +50% bounty on this player's units and structures until this tick. */
   mostWantedUntil: number;
+  /** Exact Core reveal to everyone until this tick (Most Wanted's 15 s, §13.6). */
+  coreRevealUntil: number;
   superweapon: { id: number; readyTick: number; charge: number } | null;
 
   stats: PlayerStats;
@@ -422,7 +425,8 @@ export interface Projectile {
   forced?: boolean;
 }
 
-export type PickupKind = 'wreck' | 'loot' | 'cache' | 'vault' | 'coins' | 'derelict_salvage';
+/** 'relic': a Relic waiting on the ground (a cache relic nobody had room for, a cleared Relic Site, D-BR-6). */
+export type PickupKind = 'wreck' | 'loot' | 'cache' | 'vault' | 'coins' | 'derelict_salvage' | 'relic';
 
 export interface Pickup {
   id: number;
@@ -547,7 +551,8 @@ export interface World {
 
   /** Recent big damage samples for Battle Smoke (§13.7). */
   damageSamples: { x: number; y: number; amount: number; tick: number }[];
-  smokeMarkers: { x: number; y: number; untilTick: number }[];
+  /** Battle Smoke markers (§13.7): x, y fuzzed (what players see), cx, cy the fight's true center. */
+  smokeMarkers: { x: number; y: number; cx: number; cy: number; untilTick: number }[];
   exposure: boolean;
   /** LOS-blocking smoke clouds (§12.3; vision owns them via addSmoke). Absent = none. */
   losSmoke?: SmokeCloud[];

@@ -4,6 +4,7 @@ import '../../index';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
+import { spawnCache } from '../../sim/pickups';
 import { addStructure, spawnUnit } from '../../sim/world';
 import { FOG_SHROUD, FOG_VISIBLE, UF, buildMatchInfo, buildView, createViewerState, filterEvents } from '../view';
 
@@ -131,5 +132,28 @@ describe('buildView', () => {
     expect(seen!.orderX).toBe(0);
     expect(seen!.cargo).toBeNull();
     expect(json(v3)).not.toContain(String(SECRET_CASH));
+  });
+
+  it('a cache beacon shows the spot through fog, but not its contents or who is claiming it', () => {
+    const sim = makeSim();
+    const w = sim.world;
+    for (let i = 0; i < 4; i++) sim.step();
+    const core1 = w.structures.get(w.players[1].coreId)!;
+    // Next to player 1's core: player 1 sees it, player 0 only has the beacon.
+    const pk = spawnCache(w, core1.x + 4 * SUB_PER_TILE, core1.y, 'relic', w.tick);
+    pk.claim = { by: 1, progress: 40, total: 80 };
+    for (let i = 0; i < 2; i++) sim.step();
+    pk.claim = { by: 1, progress: 40, total: 80 };
+    const v0 = buildView(w, 0, createViewerState(w, 0));
+    const v1 = buildView(w, 1, createViewerState(w, 1));
+    const p0 = v0.pickups.find((x) => x.id === pk.id)!;
+    const p1 = v1.pickups.find((x) => x.id === pk.id)!;
+    expect(p0.beacon && p1.beacon).toBe(true);
+    expect(p0.x).toBe(pk.x);
+    expect(p0.claim).toBe(0);
+    expect(p1.claim).toBe(500);
+    // The roll is server-side only.
+    expect(p0.relic || p1.relic).toBe(false);
+    expect(json(v0)).not.toContain('"roll"');
   });
 });

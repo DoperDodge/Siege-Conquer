@@ -13,7 +13,7 @@ import { HALF_TILE, isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { castAbility } from '../abilities';
 import { footprintInArea } from '../buildarea';
 import { isMoving, issueMove, stopMoving } from '../nav';
-import { grantPickup } from '../pickups';
+import { claimContested, grantPickup, isChannelPickup } from '../pickups';
 import { addCash, addMaterial } from '../resources';
 import { canAct } from '../status';
 import { findTarget, inWeaponRange, isValidTarget, primaryWeapon, weaponCanHit, weaponRangeSub } from '../targeting';
@@ -171,11 +171,11 @@ function deposit(world: World, p: Player, u: Unit): void {
 }
 
 // ------------------------------------------------------------------------------------------ pickups
-const HOVER_KINDS = new Set(['wreck', 'loot', 'vault', 'coins', 'cache']);
+const HOVER_KINDS = new Set(['wreck', 'loot', 'vault', 'coins', 'cache', 'relic']);
 
 /**
- * Hover over a wreck/loot pile for 2 s to collect it (§8.9). Core Vaults (5 s, §13.4) and landed Orbital Caches
- * (4 s, §13.2) are channels that taking damage restarts.
+ * Hover over a wreck/loot pile for 2 s to collect it (§8.9). Core Vaults (5 s, §13.4), landed Orbital Caches and
+ * ground Relics (4 s, §13.2) are channels: taking damage restarts them, an enemy in claim range pauses them.
  */
 function hoverPickups(world: World, p: Player, u: Unit): void {
   if (!world.pickups.size) {
@@ -203,13 +203,15 @@ function hoverPickups(world: World, p: Player, u: Unit): void {
     delete u.fx.hover;
     return;
   }
-  const channel = best.kind === 'vault' || best.kind === 'cache';
-  const need = (best.kind === 'vault' ? VAULT.claimSec : best.kind === 'cache' ? CACHES.claimSec : COMMANDER.wreckHoverSec) * T;
+  const channel = isChannelPickup(best.kind);
+  const need = (best.kind === 'vault' ? VAULT.claimSec : channel ? CACHES.claimSec : COMMANDER.wreckHoverSec) * T;
   if (!h || h.id !== best.id || (channel && u.lastDamagedTick > h.start)) {
     u.fx.hover = { id: best.id, start: world.tick };
     if (channel) best.claim = { by: u.id, progress: 0, total: need };
     return;
   }
+  // Contested: the channel holds (its start moves with the clock) until the enemy leaves or dies.
+  if (channel && claimContested(world, best, p.id)) h.start++;
   const done = world.tick - h.start;
   if (channel && best.claim) best.claim.progress = done;
   if (done < need) return;

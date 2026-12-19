@@ -12,6 +12,7 @@ import { pickupsTick, spawnLoot, spawnVault, spawnWreck, vehicleWreckScrap } fro
 import { addCash } from '../resources';
 import type { Entity, Player, Structure, Unit, World } from '../types';
 import { awardXp, costValueMilli, unitValueMilli, veterancySelfRepair } from '../veterancy';
+import { bountyPct } from '../royale/wanted';
 import { areEnemies, emit, removeStructure, removeUnit, vox } from '../world';
 import { addRebuildGhost } from './construction';
 import { eliminate } from './matchflow';
@@ -95,7 +96,8 @@ function shareXp(world: World, victim: Entity, valueMilli: number): void {
 function payBounty(world: World, credit: Credit, victimOwner: number, milli: number): void {
   if (credit.owner < 0 || milli <= 0 || !areEnemies(world, credit.owner, victimOwner)) return;
   const kp = world.players[credit.owner];
-  if (kp) addCash(world, kp, milli, 'bounty');
+  // Most Wanted (§13.6): +50% on the hunted player's units and structures.
+  if (kp) addCash(world, kp, Math.floor((milli * bountyPct(world, victimOwner)) / 100), 'bounty');
 }
 
 function creditKill(world: World, credit: Credit, victim: Entity): void {

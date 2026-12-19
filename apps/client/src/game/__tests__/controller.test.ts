@@ -73,7 +73,7 @@ function view(tick: number): ViewSnapshot {
     ],
   } as unknown as PrivateState;
   return {
-    tick, phase: 'live', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, players: [],
+    tick, phase: 'live', matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false, players: [],
     units: [unit(1, 0, 'commander_t1', 10, 10, UF.COMMANDER | UF.AIR), unit(2, 0, 'rifleman', 12, 10, UF.IDLE), unit(3, 0, 'rifleman', 13, 10), unit(4, 0, 'harvester', 14, 12), unit(9, 1, 'rifleman', 30, 30)],
     structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 1, 'barracks', 40, 40, 2, 3)],
     ghosts: [], projectiles: [], pickups: [], fogVersion: tick, fog: new Uint8Array(n).fill(FOG_VISIBLE), tilePatches: null, events: [], you,
