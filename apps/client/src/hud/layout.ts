@@ -303,6 +303,8 @@ export interface FeedAnchor {
   y: number;
   align: 'left' | 'right';
   maxLines: number;
+  /** Widest line (HUD px); longer lines are cut. */
+  w?: number;
 }
 
 export interface AlertAnchor {
@@ -325,6 +327,8 @@ export interface DesktopLayout {
   controls: ControlRects;
   /** Kill feed: anchored at its right edge (§13.10: top-right of the game view). */
   feed: FeedAnchor;
+  /** Chat lines: `y` is the newest (bottom) line, older lines stack above it. */
+  chat: FeedAnchor;
   alerts: AlertAnchor;
   banner: { cx: number; y: number };
   selection: Rect;
@@ -368,6 +372,7 @@ export interface PhoneLayout {
   /** Compact command card (§17.4: appears when units are selected / in command mode). */
   command: Rect;
   feed: FeedAnchor;
+  chat: FeedAnchor;
   alerts: AlertAnchor;
   banner: { cx: number; y: number };
   popupArea: Rect;
@@ -446,6 +451,7 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     topBar: { x: 2, y: 2, h: 13 },
     controls,
     feed: { x: viewW - 3, y: controls.menu.y + controls.menu.h + 4, align: 'right', maxLines: 6 },
+    chat: { x: 3, y: groups[0].y - 4 - 7, align: 'left', maxLines: 6, w: Math.min(300, viewW - 8) },
     alerts: { x: 2, y: 19, w: 132, itemH: touch ? 16 : 12, maxItems: 4, align: 'left' },
     banner: { cx: Math.floor(viewW / 2), y: Math.floor(H * 0.24) },
     selection,
@@ -543,6 +549,8 @@ export function phoneLayout(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     power: m(power),
     command: m(command),
     feed: mirrored ? { x: minimap.w + 6, y: 24, align: 'left', maxLines: 4 } : { x: minimap.x - 4, y: 24, align: 'right', maxLines: 4 },
+    // Chat under the alerts list (3 alerts × 16 px from y 24), newest line lowest.
+    chat: mirrored ? { x: W - 3, y: 24 + 3 * 16 + 4 + 3 * 9, align: 'right', maxLines: 4, w: Math.min(220, Math.floor(W / 2)) } : { x: 3, y: 24 + 3 * 16 + 4 + 3 * 9, align: 'left', maxLines: 4, w: Math.min(220, Math.floor(W / 2)) },
     alerts: mirrored ? { x: W - 2 - 132, y: 24, w: 132, itemH: 16, maxItems: 3, align: 'right' } : { x: 2, y: 24, w: 132, itemH: 16, maxItems: 3, align: 'left' },
     banner: { cx: Math.floor(W / 2), y: Math.floor(H * 0.3) },
     popupArea: rect(8, 24, W - 16, H - 48),

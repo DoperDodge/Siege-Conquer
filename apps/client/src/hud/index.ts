@@ -20,7 +20,7 @@ import type { GameClient } from '../game/client';
 import type { Hud } from '../game/contracts';
 import type { Layout } from '../game/settings';
 import { HudCtx } from './context';
-import { AlertList, Banner, KillFeed } from './feed';
+import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
 import { computeLayout, toHud, type DesktopLayout, type HudLayout, type PhoneLayout, type Rect } from './layout';
 import { PhoneHud } from './phone';
 import { HudPointer } from './pointer';
@@ -44,6 +44,7 @@ interface DesktopParts {
 /** Components shared by every layout. */
 interface CommonParts {
   feed: KillFeed;
+  chat: ChatFeed;
   banner: Banner;
   alerts: AlertList;
   tooltip: Tooltip;
@@ -134,6 +135,7 @@ export class HudImpl implements Hud {
     else this.layoutDesktop(l);
     const c = this.common!;
     c.feed.layout(l.feed);
+    c.chat.layout(l.chat);
     c.banner.layout(l.banner);
     c.alerts.layout(l.alerts);
     c.scoreboard.layout(l.popupArea);
@@ -155,6 +157,7 @@ export class HudImpl implements Hud {
     }
     this.common = {
       feed: new KillFeed(ctx),
+      chat: new ChatFeed(ctx),
       banner: new Banner(ctx),
       alerts: new AlertList(ctx),
       scoreboard: new Scoreboard(ctx),
@@ -221,6 +224,7 @@ export class HudImpl implements Hud {
     this.phone?.update(now);
     const c = this.common!;
     c.feed.update(now);
+    c.chat.update(now);
     c.banner.update(now);
     c.alerts.update(now);
     c.scoreboard.update(now);

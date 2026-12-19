@@ -41,6 +41,10 @@ export type DeviceKind = 'desktop' | 'tablet' | 'phone';
 
 export type LobbyFaction = FactionId | 'random';
 
+/** Quick Play queues (§22.3, §18.8). */
+export const QUICK_MODES = ['royale', 'classic', 'duel'] as const;
+export type QuickMode = (typeof QUICK_MODES)[number];
+
 export type HostAction =
   | { action: 'kick'; slot: number }
   | { action: 'add_bot'; slot: number; level: BotLevel }
@@ -62,6 +66,8 @@ export type ClientMsg =
   | { t: 'LOBBY_LIST' }
   | { t: 'LOBBY_CREATE'; name: string; settings?: Partial<LobbySettings>; password?: string }
   | { t: 'LOBBY_JOIN'; code: string; password?: string }
+  /** Join the fullest Quick Play lobby of that mode, or open one (§22.3). */
+  | { t: 'QUICK_PLAY'; mode: QuickMode }
   | { t: 'LOBBY_LEAVE' }
   | { t: 'LOBBY_SLOT'; faction?: LobbyFaction; color?: number; team?: number }
   | { t: 'LOBBY_READY'; ready: boolean }
@@ -108,6 +114,8 @@ export interface LobbyState {
   /** Ms until the host may force-start (0 = now), or null when not possible. */
   forceStartInMs: number | null;
   chat: LobbyChatLine[];
+  /** Quick Play lobbies (no host tools): ms until the lobby starts with bots in the empty slots. */
+  quick?: { startsInMs: number };
 }
 
 export interface LobbyRow {
@@ -121,6 +129,8 @@ export interface LobbyRow {
   locked: boolean;
   inProgress: boolean;
   host: string;
+  /** A Quick Play lobby. */
+  quick?: boolean;
 }
 
 export interface RejoinInfo {

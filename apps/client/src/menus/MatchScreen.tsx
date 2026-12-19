@@ -1,5 +1,8 @@
 // In-match screen: hosts the Pixi canvas (game/match.ts) and the DOM overlays that sit outside the
 // pixel HUD: loading, Esc menu (resume · settings · speed · surrender · quit), chat entry, post-match.
+// Online matches (§22.4) add: the "Reconnecting..." overlay, an unstable-link note, "Continue on another
+// device" (handoff code + QR), Leave match (the base keeps running on Autopilot), and the notices for a seat
+// that moved to another device or a match that ended while away.
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { GameClient } from '../game/client';
 import { computeHudScale, resolveLayout } from '../game/layout';
@@ -7,41 +10,62 @@ import { mountMatch, type MatchHandle } from '../game/match';
 import type { Settings } from '../game/settings';
 import { createClientState } from '../game/state';
 import { createLocalTransport } from '../net/localTransport';
+import type { OnlineService } from '../net/online';
+import { useOnline } from '../net/onlineClient';
 import type { LocalMatchConfig } from '../net/protocol';
+import { RemoteTransport } from '../net/remoteTransport';
+import type { MatchTransport, NetStatus } from '../net/transport';
+import { handoffLink } from './lobbyText';
+import { OutdatedPanel, useTicker } from './onlineWidgets';
 import { Button, C, Panel, PixelText } from './pixel';
+import { QrCode } from './Qr';
 import { SettingsScreen } from './SettingsScreen';
 
+export type MatchSource =
+  | {
+      kind: 'local';
+      config: LocalMatchConfig;
+      /** ?bench=N: renderer benchmark scene. */
+      bench?: number;
+      /** Run the sim on the main thread instead of a worker. */
+      noWorker?: boolean;
+      speed?: 1 | 2 | 4;
+    }
+  | { kind: 'remote'; svc: OnlineService; matchId: string };
+
 export interface MatchScreenProps {
-  config: LocalMatchConfig;
+  source: MatchSource;
   settings: Settings;
   onSettingsChange: (s: Settings) => void;
   onQuit: () => void;
-  /** ?bench=N: renderer benchmark scene. */
-  bench?: number;
-  /** Run the sim on the main thread instead of a worker. */
-  noWorker?: boolean;
-  speed?: 1 | 2 | 4;
 }
 
 const fmt = (n: number) => Math.floor(n / 1000).toLocaleString('en-US');
 
-export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench = 0, noWorker, speed = 1 }: MatchScreenProps) {
+function createTransport(source: MatchSource): MatchTransport {
+  if (source.kind === 'remote') return new RemoteTransport(source.svc, { matchId: source.matchId });
+  return createLocalTransport({ ...source.config, speed: source.speed ?? 1 }, { forceMainThread: source.noWorker });
+}
+
+export function MatchScreen({ source, settings, onSettingsChange, onQuit }: MatchScreenProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<GameClient | null>(null);
   const [, rerender] = useReducer((x: number) => x + 1, 0);
   const [showSettings, setShowSettings] = useState(false);
+  const [showHandoff, setShowHandoff] = useState(false);
   const [confirmSurrender, setConfirmSurrender] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
+  const remote = source.kind === 'remote' ? source : null;
 
   // ---- create transport + client + canvas (once per match) ----
   useEffect(() => {
     const host = hostRef.current!;
     let handle: MatchHandle | null = null;
     let cancelled = false;
-    const transport = createLocalTransport({ ...config, speed }, { forceMainThread: noWorker });
+    const transport = createTransport(source);
     const screen = { w: 1, h: 1, cssW: 1, cssH: 1, dpr: window.devicePixelRatio || 1 };
     const state = createClientState(settings, resolveLayout(settings), screen, 1, 1);
-    state.bench = bench;
+    state.bench = source.kind === 'local' ? (source.bench ?? 0) : 0;
     const client = new GameClient({ transport, state });
     clientRef.current = client;
     (window as unknown as { __fallpoint?: unknown }).__fallpoint = client; // debugging / e2e hooks
@@ -62,11 +86,11 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
       cancelled = true;
       offUi();
       handle?.destroy();
-      client.destroy();
+      client.destroy(); // closes the transport
       clientRef.current = null;
     };
     // Deliberately keyed on the match only: settings changes are applied below without remounting.
-  }, [config, bench, noWorker]);
+  }, [source]);
 
   // ---- live settings changes ----
   useEffect(() => {
@@ -82,6 +106,7 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
   const client = clientRef.current;
   const st = client?.state;
   const view = client?.view;
+  const net = client?.status?.net ?? null;
   const ended = view?.phase === 'ended';
   const error = mountError ?? client?.status?.error ?? null;
   const me = client?.info?.players[client.info.you];
@@ -89,8 +114,19 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
 
   const resume = () => {
     setShowSettings(false);
+    setShowHandoff(false);
     setConfirmSurrender(false);
     client?.intents.emit({ t: 'Menu', open: false });
+  };
+  /** Post-match / match gone: this seat is done. */
+  const finish = () => {
+    remote?.svc.forgetMatch();
+    onQuit();
+  };
+  /** Leave a running online match: the base stays on Autopilot; the banner can bring the player back. */
+  const leave = () => {
+    remote?.svc.leaveMatch();
+    onQuit();
   };
 
   // The menu can also close from the keyboard (Esc → Menu intent): the next open starts at the main menu again.
@@ -98,16 +134,20 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
   useEffect(() => {
     if (!menuOpen) {
       setShowSettings(false);
+      setShowHandoff(false);
       setConfirmSurrender(false);
     }
   }, [menuOpen]);
 
+  // Seat-level notices (match closed, outdated build, kicked, playing elsewhere) replace the menu and its panels.
+  const blocked = !!net && (net.gone !== null || net.link === 'outdated' || net.link === 'kicked' || net.link === 'replaced');
+
   return (
     <div className="fp-match">
       <div ref={hostRef} className="fp-canvas-host" />
-      {!client?.ready && !error && (
+      {!client?.ready && !error && !blocked && (
         <div className="fp-overlay fp-center fp-passive">
-          <PixelText text="Deploying..." font="header" color={C.accent} />
+          <PixelText text={remote ? 'Joining the match...' : 'Deploying...'} font="header" color={C.accent} />
         </div>
       )}
       {error && (
@@ -115,10 +155,11 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
           <Panel className="fp-menu">
             <PixelText text="Match error" font="header" color={C.red} />
             <PixelText text={error.split('\n')[0].slice(0, 80)} color={C.text} />
-            <Button label="Quit to menu" onClick={onQuit} wide />
+            <Button label="Quit to menu" onClick={remote ? leave : onQuit} wide />
           </Panel>
         </div>
       )}
+      {remote && net && client?.ready && !ended && <NetOverlay net={net} svc={remote.svc} onMenu={finish} onLeave={leave} />}
       {st?.chatOpen && client && (
         <form
           className="fp-chat"
@@ -132,10 +173,10 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
           <input name="msg" autoFocus maxLength={200} onKeyDown={(e) => e.key === 'Escape' && client.intents.emit({ t: 'Cancel' })} />
         </form>
       )}
-      {st?.menuOpen && !showSettings && !ended && client && (
+      {st?.menuOpen && !showSettings && !showHandoff && !ended && !blocked && client && (
         <div className="fp-overlay fp-center">
           <Panel className="fp-menu">
-            <PixelText text="Paused" font="header" color={C.accent} className="fp-heading" />
+            <PixelText text={remote ? 'Menu' : 'Paused'} font="header" color={C.accent} className="fp-heading" />
             <Button label="Resume" onClick={resume} primary wide autoFocus />
             <Button label="Settings" onClick={() => setShowSettings(true)} wide />
             {client.transport.kind === 'local' && (
@@ -147,6 +188,16 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
                   </button>
                 ))}
               </div>
+            )}
+            {remote && (
+              <Button
+                label="Continue on another device"
+                onClick={() => {
+                  remote.svc.createHandoff();
+                  setShowHandoff(true);
+                }}
+                wide
+              />
             )}
             {confirmSurrender ? (
               <Button
@@ -161,11 +212,12 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
             ) : (
               <Button label="Surrender" onClick={() => setConfirmSurrender(true)} wide />
             )}
-            <Button label="Quit to menu" onClick={onQuit} wide />
+            {remote ? <Button label="Leave match" note="Your base runs on Autopilot" onClick={leave} wide /> : <Button label="Quit to menu" onClick={onQuit} wide />}
           </Panel>
         </div>
       )}
-      {st?.menuOpen && showSettings && <SettingsScreen settings={settings} onChange={onSettingsChange} onBack={() => setShowSettings(false)} overlay />}
+      {st?.menuOpen && showSettings && !blocked && <SettingsScreen settings={settings} onChange={onSettingsChange} onBack={() => setShowSettings(false)} overlay />}
+      {st?.menuOpen && showHandoff && !blocked && remote && <HandoffPanel svc={remote.svc} onBack={() => setShowHandoff(false)} />}
       {ended && view && client && (
         <div className="fp-overlay fp-center">
           <Panel className="fp-menu">
@@ -173,10 +225,115 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
             <PixelText text={`${me?.name ?? 'You'}  #${view.you.placement || 1} of ${view.players.length}`} color={C.text} />
             <PixelText text={`Kills ${view.you.stats.kills}  Lost ${view.you.stats.unitsLost}  Structures destroyed ${view.you.stats.structuresKilled}`} color={C.dim} />
             <PixelText text={`Cash earned $${fmt(view.you.stats.cashEarned)}  Time ${Math.floor(view.matchSec / 60)}:${String(view.matchSec % 60).padStart(2, '0')}`} color={C.dim} />
-            <Button label="Return to menu" onClick={onQuit} primary wide autoFocus />
+            <Button label="Return to menu" onClick={remote ? finish : onQuit} primary wide autoFocus />
           </Panel>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Online link state over the match (§22.4): reconnect overlay, unstable link, seat moved, match gone. */
+function NetOverlay({ net, svc, onMenu, onLeave }: { net: NetStatus; svc: OnlineService; onMenu: () => void; onLeave: () => void }) {
+  const now = useTicker(net.link === 'reconnecting', 500);
+  if (net.link === 'outdated') {
+    return (
+      <div className="fp-overlay fp-center">
+        <OutdatedPanel />
+      </div>
+    );
+  }
+  if (net.gone === 'replaced' || net.link === 'replaced') {
+    return (
+      <div className="fp-overlay fp-center">
+        <Panel className="fp-menu">
+          <PixelText text="Playing elsewhere" font="header" color={C.accent} className="fp-heading" />
+          <PixelText text="This match continues on another tab or device." color={C.text} />
+          <Button
+            label="Take it back here"
+            onClick={() => {
+              const seat = svc.storedSeat();
+              if (seat) svc.rejoin(seat);
+              else svc.connect();
+            }}
+            primary
+            wide
+          />
+          <Button label="Main menu" onClick={onMenu} wide />
+        </Panel>
+      </div>
+    );
+  }
+  if (net.gone === 'over') {
+    return (
+      <div className="fp-overlay fp-center">
+        <Panel className="fp-menu">
+          <PixelText text="Match closed" font="header" color={C.accent} className="fp-heading" />
+          <PixelText text="This match is over or no longer has your seat." color={C.text} />
+          <Button label="Return to menu" onClick={onMenu} primary wide autoFocus />
+        </Panel>
+      </div>
+    );
+  }
+  if (net.link === 'kicked') {
+    return (
+      <div className="fp-overlay fp-center">
+        <Panel className="fp-menu">
+          <PixelText text="Disconnected" font="header" color={C.red} className="fp-heading" />
+          <Button label="Reconnect" onClick={() => svc.connect()} primary wide />
+          <Button label="Leave match" onClick={onLeave} wide />
+        </Panel>
+      </div>
+    );
+  }
+  if (net.link !== 'online' || net.syncing) {
+    const wait = net.retryAt ? Math.max(0, Math.ceil((net.retryAt - now) / 1000)) : 0;
+    const title = net.moving ? 'Server restarting' : net.link === 'online' ? 'Catching up' : 'Reconnecting';
+    const sub = net.link === 'online' ? 'Getting the latest state...' : wait > 0 ? `Next try in ${wait} s (attempt ${net.attempts})` : 'Trying now...';
+    return (
+      <div className="fp-overlay fp-center fp-passive">
+        <Panel className="fp-netpanel">
+          <PixelText text={`${title}...`} font="header" color={C.accent} />
+          <PixelText text={sub} color={C.text} />
+          <PixelText text="Your base keeps running on Autopilot" color={C.dim} />
+        </Panel>
+      </div>
+    );
+  }
+  if (net.stalled) {
+    return (
+      <div className="fp-netnote fp-passive">
+        <PixelText text="Link unstable..." color={C.orange} />
+      </div>
+    );
+  }
+  return null;
+}
+
+/** "Continue on another device" (§22.4): a 6-character code, valid 2 minutes, and a QR of the claim link. */
+function HandoffPanel({ svc, onBack }: { svc: OnlineService; onBack: () => void }) {
+  const st = useOnline(svc);
+  const now = useTicker(true, 500);
+  const h = st.handoff;
+  const left = h ? Math.max(0, Math.ceil((h.expiresAt - now) / 1000)) : 0;
+  return (
+    <div className="fp-overlay fp-center">
+      <Panel className="fp-menu fp-handoff">
+        <PixelText text="Continue on another device" font="header" color={C.accent} className="fp-heading" />
+        {h && left > 0 ? (
+          <>
+            <PixelText text={h.code} font="header" mul={2} color={C.white} />
+            <QrCode text={handoffLink(location.origin, h.code)} label={`QR code for handoff code ${h.code}`} />
+            <PixelText text="Scan it, or enter the code there:" color={C.text} />
+            <PixelText text="Play online, Join by code, Handoff code" color={C.dim} />
+            <PixelText text={`Valid for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}. This device leaves the match.`} color={C.dim} />
+          </>
+        ) : (
+          <PixelText text={st.error?.msg ?? (h ? 'The code expired' : 'Getting a code...')} color={C.text} />
+        )}
+        {(!h || left === 0) && <Button label="New code" onClick={() => svc.createHandoff()} wide />}
+        <Button label="Back" onClick={onBack} wide autoFocus />
+      </Panel>
     </div>
   );
 }

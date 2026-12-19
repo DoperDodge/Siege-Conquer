@@ -91,6 +91,8 @@ export interface KillFeedEntry {
   big: boolean;
   eliminated?: boolean;
   placement?: number;
+  /** A connection change of `victim` (§22.4: LINK LOST / back / Caretaker / Abandoned) instead of a kill. */
+  presence?: 'online' | 'offline' | 'caretaker' | 'abandoned';
   time: number;
 }
 

@@ -5,7 +5,10 @@ import { FACTION_IDS } from '@fallpoint/shared';
 import type { LobbyState, ServerMsg } from '@fallpoint/shared/net/protocol';
 import { silentLog } from '../../log';
 import { keys, MemoryStore } from '../../persist/store';
+import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
+import { defaultSettings, type LobbySettings } from '@fallpoint/shared/sim/settings';
 import { buildMatch, LobbyManager, type StartRequest } from '../lobbies';
+import { sanitizeSettings } from '../settings';
 
 class Rig {
   t = 1_000_000;
@@ -367,4 +370,94 @@ describe('lobbies', () => {
     await b.adopt();
     expect(b.lobbyOf('dee')?.slots.find((s) => s.session === 'dee')?.color).toBe(7);
   });
+
+  it('Quick Play fills one lobby per mode, starts when full, or after a minute with bots', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    expect(await m.quickPlay('ann', 'ann', 'royale')).toEqual({ ok: true });
+    const royale = rig.state('ann');
+    expect(royale).toMatchObject({ name: 'Quick Play Royale', quick: { startsInMs: 60_000 }, forceStartInMs: null });
+    expect(royale.settings).toMatchObject({ mode: 'royale', mapId: 'random', fillBots: 'normal', visibility: 'public' });
+    expect(await m.quickPlay('bo', 'bo', 'royale')).toEqual({ ok: true });
+    expect(rig.state('bo').id).toBe(royale.id);
+    expect(await m.quickPlay('bo', 'bo', 'royale')).toEqual({ ok: true }); // already there: stays
+    expect(rig.state('bo').slots.filter((x) => x.kind === 'human')).toHaveLength(2);
+    // Another mode is another queue; an unknown one is Royale.
+    expect(await m.quickPlay('cy', 'cy', 'duel')).toEqual({ ok: true });
+    const duel = rig.state('cy');
+    expect(duel.id).not.toBe(royale.id);
+    expect(duel.settings).toMatchObject({ mode: 'duel', maxPlayers: 2 });
+    expect(await m.quickPlay('dee', 'dee', 'chess')).toEqual({ ok: true });
+    expect(rig.state('dee').id).toBe(royale.id);
+    // No host tools; the browser marks it.
+    expect(await m.hostAction('ann', { action: 'add_bot', slot: 3, level: 'hard' })).toMatchObject({ ok: false, code: 'not_host' });
+    const rows = await m.list();
+    expect(rows.find((r) => r.id === royale.id)).toMatchObject({ quick: true, host: '', players: 3 });
+
+    // The duel fills: a 5 s countdown, no ready check.
+    expect(await m.quickPlay('eve', 'eve', 'duel')).toEqual({ ok: true });
+    expect(rig.state('cy').countdownMs).toBe(5000);
+    m.disconnected('eve'); // a dropped player doesn't count as there
+    expect(rig.state('cy').countdownMs).toBeNull();
+    m.connected('eve');
+    expect(rig.state('cy').countdownMs).toBe(5000);
+    rig.t += 5000;
+    m.tick();
+    await flush();
+    expect(rig.starts.map((r) => r.init.players.map((p) => p.name))).toEqual([['cy', 'eve']]);
+
+    // The Royale lobby waits a minute, then starts with Normal bots in the empty seats.
+    rig.t += 54_999;
+    m.tick();
+    await flush();
+    expect(rig.starts).toHaveLength(1);
+    rig.t += 1;
+    m.tick();
+    await flush();
+    expect(rig.starts).toHaveLength(2);
+    const players = rig.starts[1].init.players;
+    expect(players.length).toBe(royale.settings.maxPlayers);
+    expect(players.filter((p) => !p.isBot).map((p) => p.name)).toEqual(['ann', 'bo', 'dee']);
+    expect(players.filter((p) => p.isBot).every((p) => p.botLevel === 'normal')).toBe(true);
+  });
+
+  it('Quick Play starts early when every human is ready, and never without a connected human', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    await m.quickPlay('ann', 'ann', 'classic');
+    m.ready('ann', true); // bots fill the rest, so one ready player is enough
+    expect(rig.state('ann').countdownMs).toBe(5000);
+    m.ready('ann', false);
+    rig.t += 40_000;
+    m.disconnected('ann');
+    rig.t += 20_000; // the minute is up, within Ann's 30 s grace
+    m.tick();
+    await flush();
+    expect(rig.starts).toHaveLength(0); // nobody connected: it waits
+    m.connected('ann');
+    m.tick();
+    await flush();
+    expect(rig.starts).toHaveLength(1);
+    expect(rig.starts[0].init.settings.mode).toBe('classic');
+  });
 });
+
+describe('lobby settings', () => {
+  it('accepts every option the lobby screen offers (shared lists, §14.2)', () => {
+    const base = defaultSettings({ skipDrop: true });
+    const offered: [keyof LobbySettings, readonly unknown[]][] = [
+      ...(Object.entries(LOBBY_OPTIONS) as [keyof LobbySettings, readonly unknown[]][]),
+      ['graceSec', GRACE_STEPS_SEC],
+      ['locatorIntervalSec', [LOCATOR_RANGE[0], 120, 150, 180, 210, LOCATOR_RANGE[1]]],
+      ['pausesPerPlayer', [PAUSES_RANGE[0], 1, 2, PAUSES_RANGE[1]]],
+      ...(['exposure', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'uniqueFactions', 'spectators'] as const).map((k): [keyof LobbySettings, readonly unknown[]] => [k, [false, true]]),
+    ];
+    for (const [key, values] of offered) {
+      for (const v of values) {
+        const out = sanitizeSettings({ [key]: v }, { ...base, mode: 'custom' }, true);
+        expect(out[key], `${key}=${String(v)}`).toBe(v);
+      }
+    }
+  });
+});
+

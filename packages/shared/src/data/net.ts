@@ -73,6 +73,11 @@ export const NET = {
   readyCountdownMs: 5000,
   forceStartAfterMs: 30_000,
   forceStartMinReady: 2,
+  /**
+   * Quick Play (§22.3): a queue per mode fills one lobby to its target size; this long after it opened the lobby
+   * starts anyway, with Normal bots in the empty slots.
+   */
+  quickPlayFillMs: 60_000,
   /** Lobby names and player nicknames (characters). */
   maxLobbyNameChars: 32,
   maxNameChars: 16,

@@ -29,11 +29,16 @@ client as static files, answers `/healthz`, and hosts matches over WebSocket at 
 | `MATCH_SNAPSHOT_INTERVAL_S` | no | `15` | How often each match writes a snapshot to Redis. |
 | `MAX_MATCHES_PER_INSTANCE` | no | `6` | Start with 1 XL, 3 Large or 6 Small per vCPU, then measure. |
 | `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` | **yes** | `60` | Time between SIGTERM and SIGKILL. |
-| `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` | **yes** | `30` | Keeps the old deployment alive while traffic moves to the new one. |
+| `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS` | **yes** | `0` | How long the old deployment keeps running after the new one is live. Keep it at 0 (D-NET-24). |
 
 **Draining and overlap timing.** Railway captures the draining and overlap values when it *creates* a
 deployment. Set them before the deploy that needs them. They are also in `railway.json` (D-013). Setting
 the env vars as well protects you if Railway's config-as-code keys change.
+
+**Why the overlap is 0.** The old instance holds a lease on every match and lobby it runs until it gets
+SIGTERM. During an overlap, a player whose socket drops (or who reloads) reaches the new instance, which
+can't take the match yet: they wait on "Reconnecting…" until the overlap ends. With 0, SIGTERM comes as
+soon as the new deployment is live, and everyone moves within the usual 2–5 s blip.
 
 ## 3. What happens on a redeploy
 

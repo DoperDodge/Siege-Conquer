@@ -100,6 +100,10 @@ export class RemoteTransport implements MatchTransport {
   private tick = 0;
   private lastFrameAt = 0;
   private closed = false;
+  /** Frames flow from the service only once init and view listeners exist (see attachIfListening). */
+  private attached = false;
+  private hasInitFn = false;
+  private hasViewFn = false;
   private readonly unsubs: (() => void)[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   // ---- sending ----
@@ -135,20 +139,36 @@ export class RemoteTransport implements MatchTransport {
     this.bytesMark = net.bytesIn;
     this.bytesMarkAt = t;
     this.lastFrameAt = t;
-    this.unsubs.push(
-      net.attachFrames((bytes) => this.onFrame(bytes)),
-      net.subscribe(() => this.emitStatus()),
-    );
+    this.unsubs.push(net.subscribe(() => this.emitStatus()));
     this.timer = setInterval(() => this.housekeeping(), 250);
     this.emitStatus();
   }
 
+  /**
+   * Start taking match frames once someone listens for both inits and views. The service replays the frames it
+   * buffered (MATCH_INIT, FULL_SYNC, deltas) synchronously on attach: taken in the constructor, the FULL_SYNC (the
+   * only frame sure to carry the whole fog and Build Area) would reach no listener, and a seat whose fog then
+   * stays the same (a handoff during grace) would show a black world.
+   */
+  private attachIfListening(): void {
+    if (this.attached || this.closed || !this.hasInitFn || !this.hasViewFn) return;
+    this.attached = true;
+    this.lastFrameAt = this.now();
+    this.unsubs.push(this.net.attachFrames((bytes) => this.onFrame(bytes)));
+  }
+
   // ------------------------------------------------------------------------------------------ MatchTransport
   onInit(cb: (info: MatchInfo, extras?: InitExtras) => void): () => void {
-    return this.inits.add((m) => cb(m.info, m.extras));
+    const off = this.inits.add((m) => cb(m.info, m.extras));
+    this.hasInitFn = true;
+    this.attachIfListening();
+    return off;
   }
   onView(cb: (view: ViewSnapshot, ack?: number) => void): () => void {
-    return this.views.add((m) => cb(m.view, m.ack));
+    const off = this.views.add((m) => cb(m.view, m.ack));
+    this.hasViewFn = true;
+    this.attachIfListening();
+    return off;
   }
   onStatus(cb: (s: TransportStatus) => void): () => void {
     return this.statuses.add(cb);

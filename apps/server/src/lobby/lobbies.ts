@@ -6,13 +6,13 @@
 import { FACTION_IDS, mapDef, type FactionId, type MatchInit, type PlayerInit } from '@fallpoint/shared';
 import { BOT_LEVELS, type BotLevel } from '@fallpoint/shared/data/ai';
 import { NET } from '@fallpoint/shared/data/net';
-import type { ErrorCode, HostAction, LobbyChatLine, LobbyFaction, LobbyRow, LobbySlot, LobbyState, ServerMsg } from '@fallpoint/shared/net/protocol';
+import { QUICK_MODES, type ErrorCode, type HostAction, type LobbyChatLine, type LobbyFaction, type LobbyRow, type LobbySlot, type LobbyState, type QuickMode, type ServerMsg } from '@fallpoint/shared/net/protocol';
 import { cleanChat } from '@fallpoint/shared/net/sanitize';
 import type { LobbySettings } from '@fallpoint/shared/sim/settings';
 import type { LogFn } from '../log';
 import { keys, type Store } from '../persist/store';
 import { hashToken, newCode, newId, newSeed, normalizeCode } from '../tokens';
-import { cleanLobbyName, initialSettings, lobbyMaps, sanitizeSettings } from './settings';
+import { cleanLobbyName, initialSettings, lobbyMaps, quickSettings, sanitizeSettings } from './settings';
 
 export interface SlotRec {
   kind: 'open' | 'closed' | 'human' | 'bot';
@@ -46,6 +46,8 @@ export interface LobbyRec {
   kicked: string[];
   /** No humans since this time (the lobby closes after NET.emptyLobbyTtlMs). */
   emptySince: number | null;
+  /** Quick Play lobby (§22.3): no host tools; starts when full, or at `startAt` with bots in the empty slots. */
+  quick?: { startAt: number };
 }
 
 interface Live {
@@ -59,6 +61,7 @@ export interface LobbyTiming {
   forceStartAfterMs: number;
   memberGraceMs: number;
   emptyTtlMs: number;
+  quickFillMs: number;
 }
 
 export interface StartRequest {
@@ -118,6 +121,7 @@ export class LobbyManager {
       forceStartAfterMs: NET.forceStartAfterMs,
       memberGraceMs: NET.lobbyMemberGraceMs,
       emptyTtlMs: NET.emptyLobbyTtlMs,
+      quickFillMs: NET.quickPlayFillMs,
       ...d.timing,
     };
   }
@@ -147,6 +151,38 @@ export class LobbyManager {
   // ------------------------------------------------------------------------------------------ members
   async create(session: string, name: string, rawName: unknown, rawSettings: unknown, password: unknown): Promise<LobbyResult> {
     if (this.draining) return fail('unavailable', 'This server is restarting');
+    const settings = initialSettings(rawSettings, this.d.production);
+    const pw = typeof password === 'string' && password.length > 0 ? password.slice(0, 64) : null;
+    return this.open(session, name, cleanLobbyName(rawName) ?? `${name}'s lobby`, settings, pw, false);
+  }
+
+  /**
+   * Quick Play (§22.3): join the fullest open Quick Play lobby of the mode on this instance, or open one. It starts
+   * when full (5 s countdown), when every human is ready, or NET.quickPlayFillMs after it opened, with bots in
+   * the empty slots.
+   */
+  async quickPlay(session: string, name: string, rawMode: unknown): Promise<LobbyResult> {
+    if (this.draining) return fail('unavailable', 'This server is restarting');
+    const mode: QuickMode = (QUICK_MODES as readonly unknown[]).includes(rawMode) ? (rawMode as QuickMode) : 'royale';
+    const mine = this.member(session);
+    if (mine && mine[0].rec.quick && mine[0].rec.settings.mode === mode) {
+      this.sendState(mine[0], session);
+      return OK;
+    }
+    let best: Live | null = null;
+    for (const l of this.live.values()) {
+      const r = l.rec;
+      if (!r.quick || l.starting || r.settings.mode !== mode || r.kicked.includes(session) || r.id === mine?.[0].rec.id) continue;
+      if (!r.slots.some((x) => x.kind === 'open')) continue;
+      if (!best || r.slots.filter(isTaken).length > best.rec.slots.filter(isTaken).length) best = l;
+    }
+    if (best) return this.join(session, name, best.rec.code, undefined);
+    const settings = quickSettings(mode, this.d.production);
+    const label = mode === 'royale' ? 'Royale' : mode === 'classic' ? 'Classic' : 'Duel';
+    return this.open(session, name, `Quick Play ${label}`, settings, null, true);
+  }
+
+  private async open(session: string, name: string, lobbyName: string, settings: LobbySettings, pw: string | null, quick: boolean): Promise<LobbyResult> {
     const left = this.leave(session, 'left');
     if (!left.ok) return left;
     const now = this.now();
@@ -158,13 +194,15 @@ export class LobbyManager {
     }
     if (!code) return fail('unavailable', 'Could not allocate a lobby code');
     if (!(await this.d.store.acquire(keys.lobbyLease(id), this.d.instanceId, NET.leaseTtlMs))) return fail('unavailable', 'Lobby id taken');
-    const settings = initialSettings(rawSettings, this.d.production);
-    const pw = typeof password === 'string' && password.length > 0 ? password.slice(0, 64) : null;
+    if (this.draining) {
+      await this.d.store.release(keys.lobbyLease(id), this.d.instanceId).catch(() => {});
+      return fail('unavailable', 'This server is restarting');
+    }
     const rec: LobbyRec = {
       v: 1,
       id,
       code,
-      name: cleanLobbyName(rawName) ?? `${name}'s lobby`,
+      name: lobbyName,
       createdAt: now,
       settings,
       passwordHash: pw ? hashPassword(id, pw) : null,
@@ -173,6 +211,7 @@ export class LobbyManager {
       chat: [],
       kicked: [],
       emptySince: null,
+      ...(quick ? { quick: { startAt: now + this.t.quickFillMs } } : {}),
     };
     rec.slots[0] = { ...openSlot(0), kind: 'human', session, name };
     const l: Live = { rec, countdownEndsAt: null, starting: false };
@@ -180,7 +219,7 @@ export class LobbyManager {
     this.byCode.set(code, id);
     this.memberOf.set(session, id);
     this.d.setLobby(session, id);
-    this.d.log('lobby_create', { lobbyId: id, code, mode: settings.mode, map: settings.mapId });
+    this.d.log('lobby_create', { lobbyId: id, code, mode: settings.mode, map: settings.mapId, quick });
     this.changed(l);
     return OK;
   }
@@ -216,7 +255,7 @@ export class LobbyManager {
     this.memberOf.set(session, r.id);
     this.d.setLobby(session, r.id);
     this.system(l, `${name} joined`);
-    l.countdownEndsAt = null;
+    this.updateCountdown(l);
     this.changed(l);
     return OK;
   }
@@ -319,6 +358,7 @@ export class LobbyManager {
     if (!found) return fail('not_in_lobby', 'You are not in a lobby');
     const [l, me] = found;
     const r = l.rec;
+    if (r.quick) return fail('not_host', 'Quick Play lobbies start on their own');
     if (r.host !== me) return fail('not_host', 'Only the host can do that');
     if (l.starting) return fail('in_match', 'The match is starting');
     const at = (slot: unknown): SlotRec | null => (typeof slot === 'number' && Number.isInteger(slot) && slot >= 0 && slot < r.slots.length ? r.slots[slot] : null);
@@ -391,6 +431,7 @@ export class LobbyManager {
     const [l, i] = found;
     if (l.rec.slots[i].dropAt !== null) {
       l.rec.slots[i].dropAt = null;
+      this.updateCountdown(l);
       this.changed(l);
     } else this.sendState(l, session);
   }
@@ -439,6 +480,7 @@ export class LobbyManager {
         continue;
       }
       if (l.countdownEndsAt !== null && now >= l.countdownEndsAt) void this.startLobby(l);
+      else if (r.quick && now >= r.quick.startAt && r.slots.some((s) => s.kind === 'human' && s.dropAt === null)) void this.startLobby(l);
     }
   }
 
@@ -631,11 +673,16 @@ export class LobbyManager {
   }
 
   /** All humans ready and at least two players: the countdown runs; anything else stops it. */
+  /**
+   * All humans ready and at least two players: the countdown runs; anything else stops it. A Quick Play lobby
+   * also counts down as soon as every slot holds a connected player.
+   */
   private updateCountdown(l: Live): void {
     const r = l.rec;
     const humans = r.slots.filter((s) => s.kind === 'human');
     const allReady = humans.length > 0 && humans.every((s) => s.ready && s.dropAt === null);
-    if (allReady && playerCount(r) >= 2) l.countdownEndsAt ??= this.now() + this.t.countdownMs;
+    const full = !!r.quick && humans.length > 0 && r.slots.every((s) => s.kind === 'bot' || (s.kind === 'human' && s.dropAt === null));
+    if ((allReady && playerCount(r) >= 2) || full) l.countdownEndsAt ??= this.now() + this.t.countdownMs;
     else l.countdownEndsAt = null;
   }
 
@@ -726,8 +773,9 @@ export class LobbyManager {
       slots,
       you,
       countdownMs: l.countdownEndsAt === null ? null : Math.max(0, l.countdownEndsAt - now),
-      forceStartInMs: you === r.host ? this.forceStartIn(l) : null,
+      forceStartInMs: you === r.host && !r.quick ? this.forceStartIn(l) : null,
       chat: r.chat,
+      ...(r.quick ? { quick: { startsInMs: Math.max(0, r.quick.startAt - now) } } : {}),
     };
   }
 
@@ -782,7 +830,8 @@ function pushRow(rows: LobbyRow[], r: LobbyRec): void {
     maxPlayers: r.slots.filter((s) => s.kind !== 'closed').length,
     locked: r.passwordHash !== null,
     inProgress: false,
-    host: r.slots[r.host]?.name ?? '',
+    host: r.quick ? '' : (r.slots[r.host]?.name ?? ''),
+    ...(r.quick ? { quick: true } : {}),
   });
 }
 

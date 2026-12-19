@@ -317,16 +317,23 @@ export interface FeedSegment {
   player: number;
 }
 
+const PRESENCE_TEXT = { online: ' RECONNECTED', offline: ' LINK LOST', caretaker: ': CARETAKER AI', abandoned: ' ABANDONED' } as const;
+
 /**
  * Kill feed line (§13.10) as coloured segments: "KILLER → VICTIM'S THING", eliminations as
  * "VICTIM ELIMINATED #5" (by KILLER). `nameOf` resolves player ids; `thing` resolves def ids.
  */
 export function killFeedSegments(
-  e: { killer: number; victim: number; what: string; eliminated?: boolean; placement?: number },
+  e: { killer: number; victim: number; what: string; eliminated?: boolean; placement?: number; presence?: 'online' | 'offline' | 'caretaker' | 'abandoned' },
   nameOf: (pid: number) => string,
   thing: (def: string) => string,
 ): FeedSegment[] {
   const out: FeedSegment[] = [];
+  if (e.presence) {
+    out.push({ text: nameOf(e.victim), player: e.victim });
+    out.push({ text: PRESENCE_TEXT[e.presence], player: -1 });
+    return out;
+  }
   if (e.eliminated) {
     out.push({ text: nameOf(e.victim), player: e.victim });
     out.push({ text: ` ELIMINATED${e.placement ? ` #${e.placement}` : ''}`, player: -1 });

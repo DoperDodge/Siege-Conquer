@@ -1,4 +1,5 @@
-// Top bar (§18.5): match clock, phase label (GRACE m:ss → WEAPONS FREE), players alive, Locator
+// Top bar (§18.5): match clock, phase label (GRACE m:ss → WEAPONS FREE), players alive, online round trip
+// (or LINK LOST while reconnecting, §22.4/§22.6), Locator
 // countdown and the own superweapon timer (§18.2 timers row, own only: the view never carries enemy
 // superweapon state, §21.5). Local skirmish adds PAUSED / speed, plus small pause and 1×/2×/4× buttons
 // (Pause / Speed intents) and a MENU button (Menu intent) — desktop/tablet at the top-right of the game
@@ -19,8 +20,8 @@ const PHASES: Phase[] = ['drop', 'landing', 'grace', 'live', 'ended'];
 /** Top-bar text as coloured segments; rebuilt only when one of its numbers changes. */
 export class TopText {
   readonly text: PixelText;
-  private readonly vals = new Float64Array(9).fill(NaN);
-  private readonly next = new Float64Array(9);
+  private readonly vals = new Float64Array(11).fill(NaN);
+  private readonly next = new Float64Array(11);
   private readonly segs: TextSegment[] = [];
 
   private readonly twoLines: boolean;
@@ -54,6 +55,10 @@ export class TopText {
     next[6] = sw;
     next[7] = local && st.paused ? 1 : 0;
     next[8] = local ? st.speed : 1;
+    // Online (§22.6): the round trip in ms (it changes once per 2 s PING at most), and whether the link is up.
+    const net = c.status?.net;
+    next[9] = net ? Math.round(net.rtt) : -1;
+    next[10] = net ? (net.link === 'online' ? 1 : 0) : -1;
     let changed = false;
     for (let i = 0; i < next.length; i++) {
       if (this.vals[i] !== next[i]) {
@@ -83,6 +88,8 @@ export class TopText {
     segs.push({ text: `  ${aliveCount(v.players)} ALIVE`, color: INK.text });
     if (local && st.paused) segs.push({ text: '  PAUSED', color: INK.warn });
     else if (local && st.speed > 1) segs.push({ text: `  ${st.speed}\u00d7`, color: INK.warn });
+    if (net && net.link !== 'online') segs.push({ text: '  LINK LOST', color: INK.bad });
+    else if (net && net.rtt > 0) segs.push({ text: `  ${next[9]}MS`, color: net.rtt < 120 ? INK.good : net.rtt < 250 ? INK.warn : INK.bad });
     // Timers: same line on desktop, a second line on phones (the top row is shared with RELIC).
     let sep = this.twoLines ? '\n' : '  ';
     if (loc >= 0) {

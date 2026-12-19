@@ -104,18 +104,21 @@ interface Watch {
   resyncs: number;
   views: number;
   view: ViewSnapshot | null;
+  /** Did the first view carry the fog map? Only the FULL_SYNC is sure to (deltas carry it when it changed). */
+  firstHadFog: boolean | null;
   ack: number;
   status: TransportStatus | null;
 }
 
 function watch(svc: OnlineService, matchId: string): Watch {
   const t = new RemoteTransport(svc, { matchId });
-  const w: Watch = { t, inits: 0, resyncs: 0, views: 0, view: null, ack: 0, status: null };
+  const w: Watch = { t, inits: 0, resyncs: 0, views: 0, view: null, firstHadFog: null, ack: 0, status: null };
   t.onInit((_info, extras) => {
     w.inits++;
     if (extras?.resync) w.resyncs++;
   });
   t.onView((view, ack) => {
+    if (w.firstHadFog === null) w.firstHadFog = view.fog !== null;
     w.views++;
     w.view = view;
     w.ack = ack ?? 0;
@@ -169,6 +172,7 @@ describe('online client', () => {
     const { matchId, a, b } = await startMatch(ann, bo);
     expect(a.inits).toBe(1);
     expect(b.view!.you.pid).toBe(1);
+    expect(a.firstHadFog && b.firstHadFog).toBe(true);
 
     // Commands go out as CMD frames and come back acked in the snapshots.
     b.t.send(stick(1024));
@@ -196,6 +200,7 @@ describe('online client', () => {
     const b2 = watch(bo2, matchId);
     await until('Bo rejoined after the reload', () => b2.t.inSync && b2.views > 0);
     expect(b2.view!.you.pid).toBe(1);
+    expect(b2.firstHadFog).toBe(true);
 
     // Ann continues on her iPad with a handoff code; the PC is told it was replaced.
     ann.createHandoff();
@@ -205,9 +210,13 @@ describe('online client', () => {
     await until('iPad online', () => ipad.connected);
     ipad.claimHandoff(ann.state.handoff!.code);
     await until('iPad seated', () => ipad.state.match?.matchId === matchId);
+    // The match screen mounts a moment later: MATCH_INIT, FULL_SYNC and some deltas wait in the service's buffer.
+    await new Promise((r) => setTimeout(r, 300));
     const i = watch(ipad, matchId);
     await until('iPad in sync', () => i.t.inSync && i.views > 0);
     expect(i.view!.you.pid).toBe(0);
+    // The buffered FULL_SYNC reached the new device: it knows the fog (a lost one left a black world, fixed).
+    expect(i.firstHadFog).toBe(true);
     await until('PC replaced', () => ann.state.link === 'replaced');
     expect(a.status?.net?.gone).toBe('replaced');
   });

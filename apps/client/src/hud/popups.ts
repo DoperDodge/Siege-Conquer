@@ -357,7 +357,7 @@ export class Scoreboard {
       row.name.setText(`${you ? '> ' : ''}${p.name.toUpperCase()}${bot}`.slice(0, 22), this.ctx.teamInk(p.id));
       row.faction.setText(factionDef(p.faction)?.name.toUpperCase().slice(0, 14) ?? p.faction, INK.text);
       row.team.setText(String(p.team + 1));
-      const status = !ps ? '?' : !ps.connected ? 'DISCONNECTED' : ps.alive ? 'ALIVE' : ps.placement > 0 ? `OUT #${ps.placement}` : 'OUT';
+      const status = !ps ? '?' : !ps.connected ? 'LINK LOST' : ps.alive ? 'ALIVE' : ps.placement > 0 ? `OUT #${ps.placement}` : 'OUT';
       row.status.setText(status, !ps ? INK.dim : !ps.connected ? INK.warn : ps.alive ? INK.good : INK.bad);
       row.name.position.set(x0 + COLS[0], y);
       row.faction.position.set(x0 + COLS[1], y);

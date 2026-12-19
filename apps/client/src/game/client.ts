@@ -433,6 +433,12 @@ export class GameClient {
         st.chat.push({ from: e.from, text: e.text, team: e.team, time: now });
         if (st.chat.length > CHAT_MAX) st.chat.shift();
         break;
+      case 'presence':
+        // §22.4: everyone sees who lost their link (and who is back, on Caretaker or Abandoned).
+        if (e.player === this.me) break;
+        st.killFeed.push({ killer: -1, victim: e.player, what: 'presence', big: e.state === 'abandoned', presence: e.state, time: now });
+        if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
+        break;
       default:
         break;
     }

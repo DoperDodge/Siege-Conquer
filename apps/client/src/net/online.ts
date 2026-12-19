@@ -24,6 +24,7 @@ import {
   type LobbyFaction,
   type LobbyRow,
   type LobbyState,
+  type QuickMode,
   type RejoinInfo,
   type ServerMsg,
 } from '@fallpoint/shared/net/protocol';
@@ -595,7 +596,7 @@ export class OnlineService {
 
   /** Leave the running match (the base keeps going on Autopilot): the banner may still offer Rejoin. */
   leaveMatch(): void {
-    if (this.st.match) this.send({ t: 'LEAVE_MATCH' });
+    this.send({ t: 'LEAVE_MATCH' });
     const stored = loadStoredMatch(this.store);
     if (stored) saveStoredMatch({ ...stored, left: true, savedAt: this.now() }, this.store);
     this.want = null;
@@ -605,7 +606,7 @@ export class OnlineService {
 
   /** Forget a seat for good (match over, "Forget" on the banner). */
   forgetMatch(): void {
-    if (this.st.match) this.send({ t: 'LEAVE_MATCH' });
+    this.send({ t: 'LEAVE_MATCH' });
     clearStoredMatch(this.store);
     this.want = null;
     this.frameBuf = [];
@@ -647,6 +648,11 @@ export class OnlineService {
 
   createLobby(name: string, settings?: Partial<LobbySettings>, password?: string): boolean {
     return this.send({ t: 'LOBBY_CREATE', name, ...(settings ? { settings } : {}), ...(password ? { password } : {}) });
+  }
+
+  /** Quick Play (§22.3): the server seats us in a filling lobby of that mode (LOBBY_STATE follows). */
+  quickPlay(mode: QuickMode): boolean {
+    return this.send({ t: 'QUICK_PLAY', mode });
   }
 
   joinLobby(code: string, password?: string): boolean {

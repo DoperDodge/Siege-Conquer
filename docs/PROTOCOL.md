@@ -39,9 +39,10 @@ messages); **binary frames** carry the hot path: `[u8 type][payload]`.
    sits in and the seat it holds. The client keeps the key in localStorage and sends it in every HELLO.
    `rejoin` offers the session's running match. One live connection per session: a newer HELLO with the
    same key closes the older socket with 4001.
-4. Heartbeat: the server sends `PING {n, rtt}` every 2 s (`rtt` = the last measured round trip); the client
-   answers `PONG {n}`. No PONG for 6 s = disconnected. RTT feeds the ping display and the client's
-   interpolation delay.
+4. Heartbeat: the server sends `PING {n, rtt}` every 2 s; the client answers `PONG {n}`. No PONG for 6 s =
+   disconnected. `rtt` is the smallest of the last 3 round trips, and 0 (unknown) until there are 2: the
+   first PONG after a join usually waits for the page to build its renderer, which isn't network delay.
+   RTT feeds the HUD's ms readout and the commander prediction.
 5. Limits (D-NET-12): orders 30/s (burst 60); commander stick and camera 20/s (burst 40, excess dropped
    quietly); chat and pings 1/s (burst 3); join-by-code and handoff claims 10/min. Invalid input earns
    strikes: `WARNING` at 10, close 4002 at 30, one forgiven every 5 s. Frames are at most 16 KB (8 KB for
@@ -51,7 +52,7 @@ messages); **binary frames** carry the hot path: `[u8 type][payload]`.
 
 `LOBBY_CREATE {name, settings}` → a lobby with a 6-character code from `ABCDEFGHJKMNPQRSTUVWXYZ23456789`
 (no 0/O/1/I/L) and a share link `/join/<code>`. `LOBBY_LIST` returns the browser rows (name, mode, map,
-players x/y, password lock, in progress). `LOBBY_JOIN {code, password?}`, `LOBBY_LEAVE`,
+players x/y, password lock, in progress, `quick`). `LOBBY_JOIN {code, password?}`, `QUICK_PLAY {mode}`, `LOBBY_LEAVE`,
 `LOBBY_SLOT {faction?, color?, team?}`, `LOBBY_READY {ready}`, `LOBBY_CHAT {text}`,
 `LOBBY_HOST {action: kick|add_bot|remove_bot|lock|unlock|transfer|settings|force_start, ...}`.
 The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBBY_CHAT`.
@@ -65,6 +66,12 @@ The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBB
   TTL refreshed every 20 s, `fp:code:<code>`, the `fp:lobbies` set) under a lease, so the browser lists
   every instance's lobbies and a redeploy keeps them (D-NET-17). Details: D-NET-11.
 - No joining a running match (it's a battle royale); spectators are M3+.
+- **Quick Play** (`QUICK_PLAY {mode: royale|classic|duel}`, D-NET-21) puts the player in the fullest open
+  Quick Play lobby of that mode on this instance, or opens one (public, Random map, Normal fill bots,
+  up to 8 players, Duel 2). It starts when full or when every human in it is ready (5 s countdown), or
+  60 s after it opened with bots in the empty slots, provided a human is connected. Quick Play lobbies
+  have no host: `LOBBY_HOST` answers `not_host`. Their `LOBBY_STATE` carries `quick: {startsInMs}` and no
+  force-start time; their browser rows carry `quick: true` and no host name.
 
 ## 4. Match start
 
@@ -144,9 +151,17 @@ the team has seen).
   ms on a local network). `ERROR {code: 'unavailable'}` means the match is moving between instances:
   retry with the backoff. `MATCH_GONE {matchId}` means it is over (or the player abandoned it): back to
   the menu, forget the token.
-- Reopening the site shows a **Rejoin match** banner while a stored token is under 10 minutes old.
+- Reopening the site shows a **Rejoin match** banner while a stored token is under 10 minutes old, and
+  rejoins by itself unless the player left on purpose.
+- `LEAVE_MATCH` (Menu → Leave match) detaches the seat, which carries on under Autopilot, and the
+  session stops offering it in `WELCOME.rejoin`. The client keeps its token, so the main menu's banner
+  can still take the seat back until the match ends or the player is abandoned.
 - **Handoff:** `HANDOFF_CREATE` returns a 6-character code valid for 2 minutes; `HANDOFF_CLAIM {code}` on
-  another device takes the seat and closes the old socket (code 4001).
+  another device takes the seat and closes the old socket (code 4001). The client shows the code with a
+  QR code of `/?handoff=<code>`; opening that link claims the seat.
+- The client buffers the frames that arrive before its match screen exists (from the last
+  `MATCH_INIT`) and replays them once the screen listens, so the `FULL_SYNC`, the only frame sure to
+  carry the whole fog, is never skipped.
 
 ## 8. Persistence and redeploys (§22.4, §22.5)
 
@@ -179,7 +194,7 @@ JSON (text frames):
 | Client → server | Server → client |
 |---|---|
 | `HELLO`, `PONG`, `SET_NAME` | `WELCOME`, `VERSION_MISMATCH`, `PING`, `ERROR {code, msg}`, `WARNING {msg}` |
-| `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT {reason}` |
+| `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `QUICK_PLAY`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT {reason}` |
 | `REJOIN`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE` |
 
 The match result itself travels in snapshots (phase `ended`, `winnerTeam`, placements); `MATCH_GONE` is

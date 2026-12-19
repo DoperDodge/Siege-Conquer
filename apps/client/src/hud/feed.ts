@@ -1,6 +1,8 @@
 // Feeds over the game view (§18.5, §13.10):
 //  - kill feed (top-right of the game view): state.killFeed lines in team colours, newest first, each
-//    shown for FEED_TTL_MS; shadowed text, not a panel, so it never blocks clicks on the world;
+//    shown for FEED_TTL_MS; shadowed text, not a panel, so it never blocks clicks on the world. Connection
+//    changes (LINK LOST / RECONNECTED / CARETAKER AI / ABANDONED, §22.4) appear there too;
+//  - chat (bottom-left on desktop, under the alerts on phones): the last lines, newest lowest;
 //  - centre banners (state.banners: WEAPONS FREE, eliminations, placement...) in the 7×9 header font;
 //  - alerts list (state.alerts, newest first): tap / click jumps the camera there (PanTo; Backspace is
 //    the keyboard JumpAlert). Fresh alerts flash for a moment (unless Settings.reduceFlashing).
@@ -67,6 +69,65 @@ export class KillFeed {
       line++;
     }
     for (let i = line; i < this.lines.length; i++) this.lines[i].visible = false;
+  }
+}
+
+/** Chat lines fade out after this long (all of the last ones stay while the chat entry is open). */
+export const CHAT_TTL_MS = 12_000;
+
+/**
+ * Chat (§13.10): the last lines over the game view, newest at the bottom, "[TEAM] NAME: TEXT" with the name in
+ * the sender's team colour. Not interactive (never blocks clicks on the world).
+ */
+export class ChatFeed {
+  readonly view = new Container();
+  private readonly lines: PixelText[] = [];
+  private anchor: FeedAnchor = { x: 0, y: 0, align: 'left', maxLines: 0 };
+  private shown = '';
+  private readonly segs: TextSegment[] = [];
+
+  constructor(private readonly ctx: HudCtx) {
+    this.view.eventMode = 'none';
+    ctx.layers.base.addChild(this.view);
+  }
+
+  layout(a: FeedAnchor): void {
+    this.anchor = a;
+    while (this.lines.length < a.maxLines) {
+      const t = new PixelText({ shadow: P.ink });
+      this.lines.push(t);
+      this.view.addChild(t);
+    }
+    for (const t of this.lines) t.setAlign(a.align);
+    this.shown = '';
+  }
+
+  update(now: number): void {
+    const st = this.ctx.st;
+    const chat = st.chat;
+    const a = this.anchor;
+    const typing = st.chatOpen !== null;
+    let first = chat.length;
+    while (first > 0 && chat.length - first < a.maxLines && (typing || now - chat[first - 1].time < CHAT_TTL_MS)) first--;
+    const count = chat.length - first;
+    const key = `${count}|${count ? chat[chat.length - 1].time : 0}|${a.x},${a.y}`;
+    if (key === this.shown) return;
+    this.shown = key;
+    const ctx = this.ctx;
+    for (let i = 0; i < count; i++) {
+      const line = chat[first + i];
+      const head = `${line.team ? '[TEAM] ' : ''}${ctx.nameOf(line.from)}: `;
+      const full = a.w ? fitWidth(head + line.text.toUpperCase(), a.w) : head + line.text.toUpperCase();
+      this.segs.length = 0;
+      if (line.team) this.segs.push({ text: '[TEAM] ', color: INK.info });
+      this.segs.push({ text: full.slice(line.team ? 7 : 0, head.length), color: ctx.teamInk(line.from) });
+      this.segs.push({ text: full.slice(head.length), color: INK.white });
+      const t = this.lines[i];
+      t.visible = true;
+      t.setSegments(this.segs, `${line.time}|${line.from}|${full}`);
+      t.position.set(a.x, a.y - (count - 1 - i) * 9);
+    }
+    for (let i = count; i < this.lines.length; i++) this.lines[i].visible = false;
   }
 }
 

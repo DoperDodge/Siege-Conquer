@@ -27,7 +27,11 @@ interface Conn {
   queue: Promise<void>;
   pingN: number;
   pingAt: number;
+  /** Reported round trip: the minimum of the last RTT_SAMPLES, so one late PONG from a busy client (a page
+   * building its renderer, a phone waking up) doesn't read as network latency in the HUD and the prediction.
+   * 0 (unknown: the HUD shows nothing) until two samples exist, since the first one is usually that late PONG. */
   rtt: number;
+  rtts: number[];
   lastPong: number;
   cmd: TokenBucket;
   cmdr: TokenBucket;
@@ -69,6 +73,9 @@ interface HandoffRec {
 }
 
 const DEVICES: DeviceKind[] = ['desktop', 'tablet', 'phone'];
+/** PINGs (every 2 s) whose round trips make up the reported RTT. */
+const RTT_SAMPLES = 3;
+
 /** The commander stick and camera share the stick bucket; chat and map pings the chat bucket. */
 const STICK = new Set<Command['t']>(['cmdr', 'camera']);
 const SOCIAL = new Set<Command['t']>(['chat', 'ping_mark']);
@@ -126,6 +133,7 @@ export class Gateway {
       pingN: 0,
       pingAt: now,
       rtt: 0,
+      rtts: [],
       lastPong: now,
       cmd: new TokenBucket(NET.cmdRatePerSec, NET.cmdBurst, now),
       cmdr: new TokenBucket(NET.cmdrRatePerSec, NET.cmdrBurst, now),
@@ -302,7 +310,10 @@ export class Gateway {
   private pong(c: Conn, n: unknown): void {
     const now = this.now();
     c.lastPong = now;
-    if (n === c.pingN) c.rtt = now - c.pingAt;
+    if (n !== c.pingN) return;
+    c.rtts.push(now - c.pingAt);
+    if (c.rtts.length > RTT_SAMPLES) c.rtts.shift();
+    c.rtt = c.rtts.length >= 2 ? Math.min(...c.rtts) : 0;
   }
 
   /** PING every 2 s with the last RTT; no PONG for 6 s = gone (§22.2). Connections must HELLO within 10 s. */
@@ -359,6 +370,9 @@ export class Gateway {
         if (inMatch) return this.error(c, 'in_match', 'Leave your match first');
         if (!c.codes.take(this.now())) return this.error(c, 'rate_limited', 'Too many attempts: wait a little');
         return this.reply(c, await this.lobbies.join(sid, c.session.rec.name, m.code, m.password));
+      case 'QUICK_PLAY':
+        if (inMatch) return this.error(c, 'in_match', 'Leave your match first');
+        return this.reply(c, await this.lobbies.quickPlay(sid, c.session.rec.name, m.mode));
       case 'LOBBY_LEAVE':
         return this.reply(c, this.lobbies.leave(sid, 'left'));
       case 'LOBBY_SLOT':
@@ -379,9 +393,10 @@ export class Gateway {
       case 'HANDOFF_CLAIM':
         return this.handoffClaim(c, m.code);
       case 'LEAVE_MATCH': {
-        const seat = this.d.host.seatOf(c.id);
+        // The seat stays in the match on Autopilot (§22.4); the session stops offering it (WELCOME.rejoin), so only
+        // the token the client kept can take it back.
         this.d.host.detach(c.id);
-        if (seat) this.setMatch(sid, null);
+        if (c.session?.rec.match) this.setMatch(sid, null);
         return;
       }
       default:

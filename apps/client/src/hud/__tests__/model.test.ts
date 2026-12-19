@@ -242,6 +242,13 @@ describe('kill feed lines (§13.10)', () => {
   });
   it('environment kills have no killer prefix', () => {
     expect(killFeedSegments({ killer: -1, victim: 1, what: 'harvester' }, name, thing).map((s) => s.text).join('')).toBe("FOE'S HARVESTER");
+    // Connection changes (§22.4).
+    const lost = killFeedSegments({ killer: -1, victim: 1, what: 'presence', presence: 'offline' }, name, thing);
+    expect(lost).toEqual([
+      { text: 'FOE', player: 1 },
+      { text: ' LINK LOST', player: -1 },
+    ]);
+    expect(killFeedSegments({ killer: -1, victim: 1, what: 'presence', presence: 'caretaker' }, name, thing).map((s) => s.text).join('')).toBe('FOE: CARETAKER AI');
   });
 });
 

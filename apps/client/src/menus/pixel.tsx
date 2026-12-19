@@ -150,3 +150,94 @@ export function Swatches({ colors }: { colors: readonly string[] }) {
     </span>
   );
 }
+
+export interface TextInputProps {
+  value: string;
+  onChange: (v: string) => void;
+  /** Enter key (forms submit on their own; this is for single inputs). */
+  onEnter?: () => void;
+  onBlur?: () => void;
+  placeholder?: string;
+  maxLength?: number;
+  /** Width in art pixels. */
+  width?: number;
+  type?: 'text' | 'password';
+  label: string;
+  autoFocus?: boolean;
+  /** Upper-case as you type (codes). */
+  upper?: boolean;
+  name?: string;
+}
+
+/** Native text entry (mobile keyboards need one) styled close to the pixel font: monospace capitals. */
+export function TextInput({ value, onChange, onEnter, onBlur, placeholder, maxLength = 64, width = 120, type = 'text', label, autoFocus, upper, name }: TextInputProps) {
+  const s = useScale();
+  return (
+    <input
+      className="fp-input"
+      type={type}
+      name={name}
+      value={value}
+      placeholder={placeholder}
+      maxLength={maxLength}
+      aria-label={label}
+      autoFocus={autoFocus}
+      autoComplete="off"
+      autoCapitalize={upper ? 'characters' : 'off'}
+      spellCheck={false}
+      style={{ width: width * s }}
+      onChange={(e) => onChange(upper ? e.target.value.toUpperCase() : e.target.value)}
+      onBlur={onBlur}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && onEnter) {
+          e.preventDefault();
+          onEnter();
+        }
+      }}
+    />
+  );
+}
+
+/** One colour square (slot colours). */
+export function Swatch({ color, size = 7 }: { color: string; size?: number }) {
+  const s = useScale();
+  return <span className="fp-swatch" style={{ background: color, width: size * s, height: size * s }} />;
+}
+
+/** Split text into lines of at most `max` characters, at spaces where possible. */
+export function wrapLines(text: string, max: number): string[] {
+  const out: string[] = [];
+  for (const para of text.split('\n')) {
+    let line = '';
+    for (const word of para.split(' ')) {
+      let w = word;
+      while (w.length > max) {
+        if (line) {
+          out.push(line);
+          line = '';
+        }
+        out.push(w.slice(0, max));
+        w = w.slice(max);
+      }
+      if (!line) line = w;
+      else if (line.length + 1 + w.length <= max) line += ` ${w}`;
+      else {
+        out.push(line);
+        line = w;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Wrapped bitmap text, one PixelText per line. */
+export function PixelLines({ text, max = 48, color = C.text }: { text: string; max?: number; color?: string }) {
+  return (
+    <span className="fp-lines">
+      {wrapLines(text, max).map((l, i) => (
+        <PixelText key={i} text={l || ' '} color={color} />
+      ))}
+    </span>
+  );
+}
