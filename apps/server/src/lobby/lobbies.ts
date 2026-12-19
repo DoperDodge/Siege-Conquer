@@ -78,6 +78,8 @@ export interface LobbyDeps {
   send(session: string, msg: ServerMsg): void;
   /** The session's lobby pointer (kept in its session record for reconnects). */
   setLobby(session: string, lobbyId: string | null): void;
+  /** Another instance took the session's lobby over: the member should reconnect (and find it there). */
+  moved?(session: string): void;
   /** Start the match (throws when this instance can't: full or draining). */
   start(req: StartRequest): Promise<void>;
 }
@@ -101,7 +103,12 @@ export class LobbyManager {
   private readonly t: LobbyTiming;
   private readonly now: () => number;
   private timers: ReturnType<typeof setInterval>[] = [];
+  /** SIGTERM: no new lobbies, joins or starts. */
   private draining = false;
+  /** SIGTERM, later: the lobbies were handed to the store for the next instance; nothing changes here. */
+  private released = false;
+  /** Match starts under way (the drain lets them settle before it hands lobbies over). */
+  private readonly starts = new Set<Promise<void>>();
   private listCache: { at: number; rows: LobbyRow[] } | null = null;
 
   constructor(private readonly d: LobbyDeps) {
@@ -140,7 +147,8 @@ export class LobbyManager {
   // ------------------------------------------------------------------------------------------ members
   async create(session: string, name: string, rawName: unknown, rawSettings: unknown, password: unknown): Promise<LobbyResult> {
     if (this.draining) return fail('unavailable', 'This server is restarting');
-    this.leave(session, 'left');
+    const left = this.leave(session, 'left');
+    if (!left.ok) return left;
     const now = this.now();
     const id = newId('l');
     let code = '';
@@ -200,7 +208,8 @@ export class LobbyManager {
     }
     const i = r.slots.findIndex((s) => s.kind === 'open');
     if (i < 0) return fail('full', 'The lobby is full');
-    this.leave(session, 'left');
+    const left = this.leave(session, 'left');
+    if (!left.ok) return left;
     r.slots[i] = { ...openSlot(i), kind: 'human', session, name, color: this.freeColor(r, i) };
     r.emptySince = null;
     if (r.host < 0 || r.slots[r.host]?.kind !== 'human') r.host = i;
@@ -212,18 +221,23 @@ export class LobbyManager {
     return OK;
   }
 
-  /** The session leaves its lobby (LOBBY_LEAVE, kicked, its grace ran out). */
-  leave(session: string, reason: 'left' | 'kicked', notify = true): void {
+  /**
+   * The session leaves its lobby (LOBBY_LEAVE, kicked, its grace ran out). Refused while its match starts
+   * (the match is being made with this member) and once a SIGTERM handed the lobby over.
+   */
+  leave(session: string, reason: 'left' | 'kicked', notify = true): LobbyResult {
     const id = this.memberOf.get(session);
-    if (!id) return;
+    if (!id) return OK;
+    const l = this.live.get(id);
+    if (l?.starting) return fail('in_match', 'The match is starting');
+    if (this.released) return fail('unavailable', 'This server is restarting');
     this.memberOf.delete(session);
     this.d.setLobby(session, null);
-    const l = this.live.get(id);
-    if (!l) return;
+    if (!l) return OK;
     const r = l.rec;
     const i = r.slots.findIndex((s) => s.kind === 'human' && s.session === session);
     if (notify) this.d.send(session, { t: 'LOBBY_LEFT', reason });
-    if (i < 0) return;
+    if (i < 0) return OK;
     const name = r.slots[i].name;
     r.slots[i] = openSlot(i);
     if (r.host === i) {
@@ -235,9 +249,11 @@ export class LobbyManager {
     this.system(l, reason === 'kicked' ? `${name} was removed` : `${name} left`);
     l.countdownEndsAt = null;
     this.changed(l);
+    return OK;
   }
 
   slot(session: string, o: { faction?: unknown; color?: unknown; team?: unknown }): LobbyResult {
+    if (this.released) return fail('unavailable', 'This server is restarting');
     const found = this.member(session);
     if (!found) return fail('not_in_lobby', 'You are not in a lobby');
     const [l, i] = found;
@@ -265,6 +281,7 @@ export class LobbyManager {
   }
 
   ready(session: string, ready: unknown): LobbyResult {
+    if (this.released) return fail('unavailable', 'This server is restarting');
     const found = this.member(session);
     if (!found) return fail('not_in_lobby', 'You are not in a lobby');
     const [l, i] = found;
@@ -277,6 +294,7 @@ export class LobbyManager {
   }
 
   chat(session: string, text: unknown): LobbyResult {
+    if (this.released) return fail('unavailable', 'This server is restarting');
     const found = this.member(session);
     if (!found) return fail('not_in_lobby', 'You are not in a lobby');
     const [l, i] = found;
@@ -296,6 +314,7 @@ export class LobbyManager {
   }
 
   async hostAction(session: string, a: HostAction): Promise<LobbyResult> {
+    if (this.released) return fail('unavailable', 'This server is restarting');
     const found = this.member(session);
     if (!found) return fail('not_in_lobby', 'You are not in a lobby');
     const [l, me] = found;
@@ -350,6 +369,7 @@ export class LobbyManager {
         break;
       }
       case 'force_start': {
+        if (this.draining) return fail('unavailable', 'This server is restarting');
         const wait = this.forceStartIn(l);
         if (wait === null) return fail('invalid', `Force start needs ${NET.forceStartMinReady} ready players`);
         if (wait > 0) return fail('invalid', `Force start is possible in ${Math.ceil(wait / 1000)} s`);
@@ -424,12 +444,21 @@ export class LobbyManager {
 
   /** Keep the mirror and the code alive and renew leases. */
   async refresh(): Promise<void> {
+    const { store, instanceId } = this.d;
     for (const l of [...this.live.values()]) {
-      const ok = await this.d.store.renew(keys.lobbyLease(l.rec.id), this.d.instanceId, NET.leaseTtlMs).catch(() => true);
+      const id = l.rec.id;
+      const lease = keys.lobbyLease(id);
+      // A store error keeps the lobby: the next refresh tries again.
+      let ok = await store.renew(lease, instanceId, NET.leaseTtlMs).catch(() => true);
+      // The lease ran out (the store was out of reach for a while) and nobody took it: take it again.
+      if (!ok) ok = await store.acquire(lease, instanceId, NET.leaseTtlMs).catch(() => true);
+      if (this.live.get(id) !== l) continue; // closed or started during the awaits: don't mirror it back
       if (!ok) {
-        // Another instance took it over: forget it here.
-        this.d.log('lobby_lease_lost', { lobbyId: l.rec.id });
+        // Another instance runs it now: forget it here, and send its members over there.
+        this.d.log('lobby_lease_lost', { lobbyId: id });
+        const members = l.rec.slots.flatMap((s) => (s.kind === 'human' && s.session && this.memberOf.get(s.session) === id ? [s.session] : []));
         this.forget(l);
+        for (const m of members) this.d.moved?.(m);
         continue;
       }
       this.mirror(l);
@@ -458,27 +487,41 @@ export class LobbyManager {
       if (!(await store.getString(keys.lobbyLease(id)))) await store.srem(keys.lobbies, id);
       return false;
     }
+    const lease = keys.lobbyLease(id);
     const until = this.now() + waitMs;
-    while (!(await store.acquire(keys.lobbyLease(id), instanceId, NET.leaseTtlMs))) {
+    while (!(await store.acquire(lease, instanceId, NET.leaseTtlMs))) {
       if (this.now() >= until) return false;
       await new Promise((res) => setTimeout(res, 200));
       if (this.live.has(id)) return true;
     }
     if (this.live.has(id)) return true;
-    const fresh = (await store.getString(keys.lobby(id))) ?? raw;
-    let rec: LobbyRec;
+    // Read it again under the lease: its owner may have closed it (a start, the last member left) while this
+    // instance waited, and the copy read before is stale.
+    const fresh = this.draining ? null : await store.getString(keys.lobby(id)).catch(() => null);
+    let rec: LobbyRec | null = null;
     try {
-      rec = JSON.parse(fresh) as LobbyRec;
+      rec = fresh ? (JSON.parse(fresh) as LobbyRec) : null;
     } catch {
-      await store.release(keys.lobbyLease(id), instanceId);
-      return false;
+      rec = null;
+    }
+    if (!rec || this.live.has(id)) {
+      await store.release(lease, instanceId).catch(() => false);
+      return this.live.has(id);
     }
     const now = this.now();
-    for (const s of rec.slots) {
-      if (s.kind !== 'human' || !s.session) continue;
+    rec.slots.forEach((s, i) => {
+      if (s.kind !== 'human' || !s.session) return;
+      const other = this.memberOf.get(s.session);
+      if (other !== undefined && other !== id) {
+        // They moved on to another lobby while this one had no instance: they aren't coming back to it.
+        rec.slots[i] = openSlot(i);
+        return;
+      }
       s.dropAt ??= now + this.t.memberGraceMs; // until their connection comes back here
       s.ready = false;
-    }
+    });
+    if (rec.host < 0 || rec.slots[rec.host]?.kind !== 'human') rec.host = rec.slots.findIndex((s) => s.kind === 'human');
+    if (!rec.slots.some((s) => s.kind === 'human')) rec.emptySince ??= now;
     const l: Live = { rec, countdownEndsAt: null, starting: false };
     this.live.set(id, l);
     this.byCode.set(rec.code, id);
@@ -488,11 +531,21 @@ export class LobbyManager {
     return true;
   }
 
-  /** SIGTERM: mirror every lobby and release it for the next instance. */
-  async drain(): Promise<void> {
+  /**
+   * SIGTERM, first step: no new lobbies, joins or match starts here (no countdowns, adoption or renewals
+   * either). Members can still change their slot, chat or leave until drain() hands the lobbies over.
+   */
+  freeze(): void {
     this.draining = true;
     this.stopBackground();
+  }
+
+  /** SIGTERM: let starts under way settle, then mirror every lobby and release it for the next instance. */
+  async drain(): Promise<void> {
+    this.freeze();
+    await Promise.allSettled([...this.starts]);
     const { store, instanceId } = this.d;
+    this.released = true;
     for (const l of this.live.values()) {
       try {
         await store.set(keys.lobby(l.rec.id), JSON.stringify(l.rec), LOBBY_TTL_MS);
@@ -504,8 +557,16 @@ export class LobbyManager {
   }
 
   // ------------------------------------------------------------------------------------------ start
-  private async startLobby(l: Live): Promise<void> {
-    if (l.starting) return;
+  private startLobby(l: Live): Promise<void> {
+    if (l.starting || this.draining) return Promise.resolve();
+    const p = this.runStart(l);
+    this.starts.add(p);
+    const done = () => void this.starts.delete(p);
+    p.then(done, done);
+    return p;
+  }
+
+  private async runStart(l: Live): Promise<void> {
     const r = l.rec;
     let built: Omit<StartRequest, 'lobby'>;
     try {
@@ -528,7 +589,9 @@ export class LobbyManager {
       return;
     }
     this.d.log('lobby_started', { lobbyId: r.id, players: built.init.players.length, map: built.init.mapId });
-    for (const h of built.humans) this.memberOf.delete(h.session);
+    // Members are in the match now. (Only memberships of this lobby: nobody can leave during a start, but a
+    // lease loss may have let a member move elsewhere.)
+    for (const h of built.humans) if (this.memberOf.get(h.session) === r.id) this.memberOf.delete(h.session);
     await this.close(l, null);
   }
 
@@ -669,6 +732,7 @@ export class LobbyManager {
   }
 
   private mirror(l: Live): void {
+    if (this.released) return; // the next instance owns the stored copy now
     const { store } = this.d;
     const r = l.rec;
     void Promise.all([store.set(keys.lobby(r.id), JSON.stringify(r), LOBBY_TTL_MS), store.sadd(keys.lobbies, r.id), store.set(keys.code(r.code), r.id, LOBBY_TTL_MS)]).catch((e: Error) =>

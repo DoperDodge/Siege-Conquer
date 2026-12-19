@@ -84,13 +84,23 @@ interface Running {
   resolveStopped(): void;
   isStopped: boolean;
   stopRequested: boolean;
+  /** Stopping because the match goes on elsewhere (a SIGTERM drain, or its lease went to another instance). */
+  moving: boolean;
+  /**
+   * Stopping without saving (retired, or its lease is another instance's now): log batches and snapshots
+   * that still arrive are dropped, so nothing overwrites what the new owner wrote or resurrects cleaned data.
+   */
+  discard: boolean;
   tick: number;
   stats: MatchStats | null;
   /** pid → connection id */
   seatConn: Map<number, number>;
   /** Log batches already in the store list before this runner's own (a restore leaves them there). */
   logBase: number;
-  /** Log batches trimmed from the head of the store list by this host. */
+  /** Log batches this runner posted, and the indexes of those the store never got (a failed rpush). */
+  logPosted: number;
+  logLost: number[];
+  /** Entries trimmed from the head of the store list by this host. */
   logTrimmed: number;
   lastHumanAt: number;
   lingerUntil: number;
@@ -110,6 +120,8 @@ const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 export class MatchHost {
   private readonly running = new Map<string, Running>();
   private readonly opening = new Map<string, Promise<MatchMeta | null>>();
+  /** Creates and restores under way (a drain waits for them: they may be about to hold a lease). */
+  private readonly pending = new Set<Promise<unknown>>();
   private readonly conns = new Map<number, { matchId: string; pid: number }>();
   private timers: ReturnType<typeof setInterval>[] = [];
   private draining = false;
@@ -146,18 +158,23 @@ export class MatchHost {
 
   // ------------------------------------------------------------------------------------------ lifecycle
   /** Start a new match (from a lobby). Throws HostError('unavailable') when draining or full. */
-  async create(meta: MatchMeta, setup: MatchSetup): Promise<void> {
-    if (!this.hasRoom) throw new HostError('unavailable', 'This server is full or restarting');
+  create(meta: MatchMeta, setup: MatchSetup): Promise<void> {
+    if (!this.hasRoom) return Promise.reject(new HostError('unavailable', 'This server is full or restarting'));
+    return this.track(this.doCreate(meta, setup));
+  }
+
+  private async doCreate(meta: MatchMeta, setup: MatchSetup): Promise<void> {
     const { store, instanceId } = this.d;
     const id = meta.matchId;
     if (!(await store.acquire(keys.matchLease(id), instanceId, NET.leaseTtlMs))) throw new HostError('unavailable', 'Match id taken');
     try {
       await store.set(keys.matchMeta(id), JSON.stringify(meta));
       await store.sadd(keys.matches, id);
+      if (this.draining) throw new HostError('unavailable', 'This server is restarting');
       const r = this.spawn(meta, { kind: 'new', setup }, 0);
       await r.ready;
     } catch (e) {
-      this.running.delete(id);
+      if (this.running.get(id)?.meta === meta) this.running.delete(id);
       await store.del(keys.matchMeta(id), keys.matchSnap(id), keys.matchLog(id)).catch(() => 0);
       await store.srem(keys.matches, id).catch(() => 0);
       await store.release(keys.matchLease(id), instanceId).catch(() => false);
@@ -173,15 +190,51 @@ export class MatchHost {
   async open(matchId: string): Promise<MatchMeta | null> {
     const r = this.running.get(matchId);
     if (r) {
-      await r.ready;
-      return r.stopRequested ? null : r.meta;
+      try {
+        await r.ready;
+      } catch {
+        throw new HostError('unavailable', 'The match could not start');
+      }
+      return this.usable(r);
     }
     if (this.draining) throw new HostError('unavailable', 'This server is restarting');
+    return this.restoreOnce(matchId, NET.leaseWaitMs);
+  }
+
+  /**
+   * A running match's metadata. Null when it stopped for good (over, failed); throws 'unavailable' while it
+   * moves to another instance, so the client tries again instead of giving up its seat.
+   */
+  private usable(r: Running): MatchMeta | null {
+    if (!r.stopRequested) return r.meta;
+    if (r.moving) throw new HostError('unavailable', 'The match is moving to another server');
+    return null;
+  }
+
+  /** The running match a seat operation needs, or the HostError that says why not (see usable()). */
+  private live(matchId: string): Running {
+    const r = this.running.get(matchId);
+    // Not here: maybe it is moving, maybe it is over. A retry's open() asks the store which.
+    if (!r) throw new HostError('unavailable', 'The match is not running here');
+    if (!this.usable(r)) throw new HostError('not_found', 'The match is over');
+    return r;
+  }
+
+  /** One restore per match at a time: clients' opens and the orphan scan share it. */
+  private restoreOnce(matchId: string, waitMs: number): Promise<MatchMeta | null> {
     let p = this.opening.get(matchId);
     if (!p) {
-      p = this.restore(matchId, NET.leaseWaitMs).finally(() => this.opening.delete(matchId));
+      p = this.restore(matchId, waitMs).finally(() => this.opening.delete(matchId));
       this.opening.set(matchId, p);
+      this.track(p);
     }
+    return p;
+  }
+
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.pending.add(p);
+    const done = () => void this.pending.delete(p);
+    p.then(done, done);
     return p;
   }
 
@@ -197,27 +250,58 @@ export class MatchHost {
       await sleep(200);
       if (this.draining) throw new HostError('unavailable', 'This server is restarting');
     }
-    // Read the metadata again under the lease: the previous owner may have rotated a token since.
-    const fresh = (await this.readMeta(matchId)) ?? meta;
-    const snap = await store.get(keys.matchSnap(matchId));
-    if (!snap || fresh.endedAt !== null) {
-      await store.release(leaseKey, instanceId);
-      if (!snap) this.d.log('match_lost', { matchId, reason: 'no snapshot' });
-      return null;
-    }
-    const log = await store.lrange(keys.matchLog(matchId));
+    let r: Running;
+    let logBatches: number;
     const t0 = this.now();
-    const r = this.spawn(fresh, { kind: 'restore', snap, log }, log.length);
+    try {
+      if (this.draining) throw new HostError('unavailable', 'This server is restarting');
+      // Read everything again under the lease: the previous owner may have rotated a token, or ended and
+      // retired the match, since.
+      const fresh = await this.readMeta(matchId);
+      if (!fresh || fresh.endedAt !== null) {
+        await store.release(leaseKey, instanceId);
+        return null;
+      }
+      const snap = await store.get(keys.matchSnap(matchId));
+      if (!snap) {
+        // Its owner died before the first snapshot: it can't come back, here or anywhere. Mark it over so
+        // nobody waits for it and the orphan scan stops trying.
+        await this.markLost(fresh, 'no snapshot');
+        return null;
+      }
+      const log = await store.lrange(keys.matchLog(matchId));
+      logBatches = log.length;
+      r = this.spawn(fresh, { kind: 'restore', snap, log }, log.length);
+    } catch (e) {
+      await store.release(leaseKey, instanceId).catch(() => false);
+      throw e;
+    }
     try {
       await r.ready;
     } catch (e) {
+      // The runner reports 'stopped' after its error, which retires the match: the same data would fail again.
       this.d.log('match_restore_failed', { matchId, error: (e as Error).message.split('\n')[0] });
-      this.running.delete(matchId);
-      await store.release(leaseKey, instanceId);
+      if (this.running.get(matchId) === r) this.running.delete(matchId);
+      await store.release(leaseKey, instanceId).catch(() => false);
       return null;
     }
-    this.d.log('match_restored', { matchId, tick: r.tick, logBatches: log.length, ms: this.now() - t0 });
-    return fresh;
+    this.d.log('match_restored', { matchId, tick: r.tick, logBatches, ms: this.now() - t0 });
+    return r.meta;
+  }
+
+  /** A match nobody can restore: over in the store (results kept a while), its data and lease let go. */
+  private async markLost(meta: MatchMeta, reason: string): Promise<void> {
+    const { store, instanceId } = this.d;
+    const id = meta.matchId;
+    this.d.log('match_lost', { matchId: id, reason });
+    meta.endedAt = this.now();
+    try {
+      await store.set(keys.matchMeta(id), JSON.stringify(meta), NET.endedMatchTtlSec * 1000);
+      await store.del(keys.matchSnap(id), keys.matchLog(id));
+      await store.srem(keys.matches, id);
+    } finally {
+      await store.release(keys.matchLease(id), instanceId).catch(() => false);
+    }
   }
 
   private spawn(meta: MatchMeta, boot: MatchBoot, logBase: number): Running {
@@ -241,10 +325,14 @@ export class MatchHost {
       resolveStopped,
       isStopped: false,
       stopRequested: false,
+      moving: false,
+      discard: false,
       tick: 0,
       stats: null,
       seatConn: new Map(),
       logBase,
+      logPosted: 0,
+      logLost: [],
       logTrimmed: 0,
       lastHumanAt: this.now(),
       lingerUntil: 0,
@@ -292,17 +380,27 @@ export class MatchHost {
         this.d.dropConn(m.conn, CLOSE.MATCH_GONE, 'You abandoned this match', id);
         return;
       }
-      case 'log':
-        this.write(r, store.rpush(keys.matchLog(id), m.batch));
+      case 'log': {
+        if (r.discard) return;
+        const index = r.logPosted++;
+        const p = store.rpush(keys.matchLog(id), m.batch).catch((e: unknown) => {
+          r.logLost.push(index);
+          throw e;
+        });
+        this.write(r, p);
         return;
+      }
       case 'snap': {
+        if (r.discard) return;
         // Every batch posted before this snapshot is older than it: trim them once the snapshot is stored.
-        // Redis runs one connection's commands in order, so the rpush of each of them has landed already.
-        const target = r.logBase + m.logBatches;
+        // Redis runs one connection's commands in order, so the rpush of each of them has landed (or failed)
+        // already. Only the batches the store got are in the list: trimming more would cut newer ones.
+        const covered = m.logBatches;
         const p = store.set(keys.matchSnap(id), m.blob).then(async () => {
-          const n = target - r.logTrimmed;
+          const entries = r.logBase + covered - r.logLost.filter((i) => i < covered).length;
+          const n = entries - r.logTrimmed;
           if (n <= 0) return;
-          r.logTrimmed = target;
+          r.logTrimmed = entries;
           await store.ltrimHead(keys.matchLog(id), n);
         });
         this.write(r, p);
@@ -352,8 +450,7 @@ export class MatchHost {
    * dropped with REPLACED; its id is returned.
    */
   attach(matchId: string, conn: number, pid: number): number | null {
-    const r = this.running.get(matchId);
-    if (!r || r.stopRequested) throw new HostError('not_found', 'The match is not running here');
+    const r = this.live(matchId);
     if (!r.meta.seats.some((s) => s.pid === pid)) throw new HostError('not_found', 'No such seat');
     this.detach(conn);
     const old = r.seatConn.get(pid) ?? null;
@@ -413,8 +510,7 @@ export class MatchHost {
    * another session (handoff). The old token stops working.
    */
   async rotateToken(matchId: string, pid: number, sessionKey?: string): Promise<string> {
-    const r = this.running.get(matchId);
-    if (!r) throw new HostError('not_found', 'The match is not running here');
+    const r = this.live(matchId);
     const seat = r.meta.seats.find((s) => s.pid === pid);
     if (!seat) throw new HostError('not_found', 'No such seat');
     const token = newToken();
@@ -436,6 +532,8 @@ export class MatchHost {
       // players there.
       this.d.log('match_lease_lost', { matchId: r.meta.matchId });
       r.stopRequested = true;
+      r.moving = true;
+      r.discard = true;
       r.handle.post({ t: 'stop', save: false });
       for (const [pid, conn] of r.seatConn) {
         r.seatConn.delete(pid);
@@ -462,13 +560,14 @@ export class MatchHost {
         const meta = await this.readMeta(id);
         if (!meta || meta.endedAt !== null) {
           // Over, or its metadata expired: an owner died before cleaning up.
+          if (this.running.has(id) || this.opening.has(id)) continue;
           await store.del(keys.matchSnap(id), keys.matchLog(id));
           await store.srem(keys.matches, id);
           continue;
         }
-        const p = this.restore(id, 0).finally(() => this.opening.delete(id));
-        this.opening.set(id, p);
-        await p;
+        // A client's open() may have started restoring it during the awaits above: share that one.
+        if (this.running.has(id) || !this.hasRoom) continue;
+        await this.restoreOnce(id, 0);
       } catch (e) {
         if (!(e instanceof HostError)) this.d.log('adopt_error', { matchId: id, error: (e as Error).message });
       }
@@ -495,6 +594,7 @@ export class MatchHost {
   private async retire(r: Running, reason: string): Promise<void> {
     const { store, instanceId } = this.d;
     const id = r.meta.matchId;
+    r.discard = true;
     if (!r.isStopped) {
       r.stopRequested = true;
       r.handle.post({ t: 'stop', save: false });
@@ -533,13 +633,17 @@ export class MatchHost {
     this.draining = true;
     this.stopBackground();
     const { store, instanceId } = this.d;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((res) => (timer = setTimeout(res, timeoutMs)));
+    // Creates and restores under way finish first (they give up where they still can), so every match this
+    // instance holds a lease on is in `running` below and gets its final snapshot.
+    await Promise.race([Promise.allSettled([...this.pending]), late]);
     const all = [...this.running.values()].filter((r) => !r.stopRequested);
     for (const r of all) {
       r.stopRequested = true;
+      r.moving = true;
       r.handle.post({ t: 'stop', save: true });
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<void>((res) => (timer = setTimeout(res, timeoutMs)));
     await Promise.race([Promise.all(all.map((r) => r.stopped)), late]);
     clearTimeout(timer);
     for (const r of all) {
@@ -563,6 +667,7 @@ export class MatchHost {
     this.stopBackground();
     for (const r of [...this.running.values()]) {
       r.stopRequested = true;
+      r.discard = true; // a dead process writes nothing more
       r.handle.post({ t: 'stop', save: false });
     }
     this.conns.clear();

@@ -15,8 +15,8 @@ import { SnapshotDecoder } from '@fallpoint/shared/net/snapshot';
 import { Sim } from '@fallpoint/shared/sim/sim';
 import { keys, MemoryStore } from '../../persist/store';
 import type { LogEntry } from '../core';
-import { hashToken, IDLE_MS, MatchHost, type MatchMeta } from '../host';
-import { decodeLogBatch, type RunnerClock, type RunnerConfig } from '../runner';
+import { hashToken, HostError, IDLE_MS, MatchHost, type MatchMeta } from '../host';
+import { decodeLogBatch, type RunnerClock, type RunnerConfig, type ToMatch } from '../runner';
 import { humanMatchInit } from './harness';
 
 const ID = 'm-drill';
@@ -190,6 +190,36 @@ async function waitFor(what: string, cond: () => boolean | Promise<boolean>, ms 
 
 const checksumOf = (inst: Inst) => inst.host.runnerOf(ID)!.match!.sim.checksum();
 const tickOf = (inst: Inst) => inst.host.runnerOf(ID)!.match!.tick;
+const setup = () => ({ matchId: ID, init: humanMatchInit(77), humans: HUMANS });
+
+/** The HostError code a call throws (or rejects with), null when it succeeds. */
+async function codeOf(f: () => unknown): Promise<string | null> {
+  try {
+    await f();
+    return null;
+  } catch (e) {
+    if (!(e instanceof HostError)) throw e;
+    return e.code;
+  }
+}
+
+/** Hold the runner's 'stop' message (the match stays in the state the host put it in) until released. */
+function holdStop(inst: Inst): () => void {
+  const runner = inst.host.runnerOf(ID)!;
+  const real = runner.handle.bind(runner);
+  let held: ToMatch | null = null;
+  runner.handle = (msg) => (msg.t === 'stop' ? void (held = msg) : real(msg));
+  return () => {
+    runner.handle = real;
+    if (held) real(held);
+  };
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
 
 describe('MatchHost', () => {
   it('moves a match to another instance on SIGTERM with no lost state', async () => {
@@ -356,6 +386,141 @@ describe('MatchHost', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('MatchHost edges', () => {
+  it('tells clients of a match moving to another instance to try again, and of a match that ended that it is over', async () => {
+    const w = new World2();
+    const a = w.instance('A');
+    await a.host.create(meta(), setup());
+    for (const pid of HUMANS) await w.join(a, pid);
+    w.drive(a, 20);
+    const release = holdStop(a);
+    const draining = a.host.drain();
+    await waitFor('drain under way', () => a.events.length > 0 && a.host.isDraining);
+    await new Promise((r) => setTimeout(r, 20));
+    // Still here, on its way out: a client's seat stays theirs, they retry and land on the next instance.
+    expect(await codeOf(() => a.host.open(ID))).toBe('unavailable');
+    expect(await codeOf(() => a.host.attach(ID, 555, 0))).toBe('unavailable');
+    expect(await codeOf(() => a.host.rotateToken(ID, 0))).toBe('unavailable');
+    release();
+    await draining;
+    expect(await codeOf(() => a.host.attach(ID, 555, 0))).toBe('unavailable'); // not here (any more)
+
+    const b = w.instance('B');
+    expect(await b.host.open(ID)).not.toBeNull();
+    const releaseB = holdStop(b);
+    const closing = b.host.close(ID, 'The match is over');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(await b.host.open(ID)).toBeNull(); // over: MATCH_GONE
+    expect(await codeOf(() => b.host.attach(ID, 556, 0))).toBe('not_found');
+    releaseB();
+    await closing;
+    expect(await b.host.open(ID)).toBeNull();
+  });
+
+  it('lets a match being created settle before a drain saves the rest', async () => {
+    const w = new World2();
+    const a = w.instance('A');
+    const gate = deferred();
+    const sadd = w.store.sadd.bind(w.store);
+    w.store.sadd = async (key, member) => {
+      if (key === keys.matches) await gate.promise;
+      return sadd(key, member);
+    };
+    const creating = a.host.create(meta(), setup()).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    let drained = false;
+    const draining = a.host.drain().then(() => (drained = true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(drained).toBe(false); // it holds the lease: the drain waits for it
+    gate.resolve();
+    await draining;
+    const err = await creating;
+    expect(err).toBeInstanceOf(HostError);
+    expect((err as HostError).code).toBe('unavailable'); // the lobby start fails and the lobby moves on
+    expect(a.host.count).toBe(0);
+    expect(await w.store.getString(keys.matchLease(ID))).toBeNull();
+    expect(await w.store.getString(keys.matchMeta(ID))).toBeNull();
+    expect(await w.store.smembers(keys.matches)).toEqual([]);
+  });
+
+  it('saves a new match at boot, and marks a match that never got a snapshot lost instead of retrying it', async () => {
+    const w = new World2();
+    const a = w.instance('A');
+    await a.host.create(meta(), setup());
+    expect(tickOf(a)).toBe(0);
+    await waitFor('boot snapshot', async () => (await w.store.get(keys.matchSnap(ID))) !== null, 1000);
+
+    // An instance that died right after writing a match's metadata, before its first snapshot.
+    const v = new World2();
+    await v.store.set(keys.matchMeta(ID), JSON.stringify(meta()));
+    await v.store.sadd(keys.matches, ID);
+    const b = v.instance('B');
+    await b.host.adoptOrphans();
+    await b.host.adoptOrphans();
+    expect(b.events.filter((e) => e === 'match_lost')).toHaveLength(1);
+    expect(b.host.count).toBe(0);
+    expect(await v.store.smembers(keys.matches)).toEqual([]);
+    expect(await v.store.getString(keys.matchLease(ID))).toBeNull();
+    expect((JSON.parse((await v.store.getString(keys.matchMeta(ID)))!) as MatchMeta).endedAt).not.toBeNull();
+    expect(await b.host.open(ID)).toBeNull(); // clients hear it is over
+  });
+
+  it('trims only log batches older than a snapshot when the store missed one', async () => {
+    const w = new World2();
+    const real = w.store.rpush.bind(w.store);
+    let pushes = 0;
+    w.store.rpush = async (key, value) => {
+      if (key === keys.matchLog(ID) && ++pushes === 10) throw new Error('store hiccup');
+      return real(key, value);
+    };
+    const a = w.instance('A');
+    await a.host.create(meta(), setup());
+    for (const pid of HUMANS) await w.join(a, pid);
+    await waitFor('boot snapshot', async () => (await w.store.get(keys.matchSnap(ID))) !== null);
+    // A snapshot at tick 200 (compressed while the match runs on to 230), batches every 5 ticks, one lost.
+    w.drive(a, 230);
+    await waitFor('the tick-200 trim', async () => (await w.store.lrange(keys.matchLog(ID))).length < 10);
+    const left = (await w.store.lrange(keys.matchLog(ID))).map((b) => decodeLogBatch(b).to);
+    expect(left).toEqual([205, 210, 215, 220, 225, 230]); // every batch newer than the snapshot is still there
+    expect(a.events).toContain('store_error');
+  });
+
+  it('restores a match once when a client asks for it while the orphan scan does', async () => {
+    const w = new World2();
+    const a = w.instance('A');
+    await a.host.create(meta(), setup());
+    for (const pid of HUMANS) await w.join(a, pid);
+    w.drive(a, 30);
+    await waitFor('A snapshot', async () => (await w.store.get(keys.matchSnap(ID))) !== null);
+    a.host.halt(); // A dies; its lease runs out
+    w.storeNow += 31_000;
+
+    const b = w.instance('B');
+    let acquires = 0;
+    const acquire = w.store.acquire.bind(w.store);
+    w.store.acquire = async (key, owner, ttl) => {
+      if (key === keys.matchLease(ID)) acquires++;
+      return acquire(key, owner, ttl);
+    };
+    // A client's REJOIN reaches B just as B's orphan scan has looked at the match's lease.
+    let opened: Promise<MatchMeta | null> | null = null;
+    const getString = w.store.getString.bind(w.store);
+    w.store.getString = async (key) => {
+      if (key === keys.matchLease(ID) && !opened) opened = b.host.open(ID);
+      return getString(key);
+    };
+    await b.host.adoptOrphans();
+    expect(opened).not.toBeNull();
+    expect(await opened!).not.toBeNull();
+    expect(acquires).toBe(1);
+    expect(b.events.filter((e) => e === 'match_restored')).toHaveLength(1);
+    expect(b.host.count).toBe(1);
   });
 });
 

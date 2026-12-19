@@ -360,7 +360,7 @@ export class Gateway {
         if (!c.codes.take(this.now())) return this.error(c, 'rate_limited', 'Too many attempts: wait a little');
         return this.reply(c, await this.lobbies.join(sid, c.session.rec.name, m.code, m.password));
       case 'LOBBY_LEAVE':
-        return this.lobbies.leave(sid, 'left');
+        return this.reply(c, this.lobbies.leave(sid, 'left'));
       case 'LOBBY_SLOT':
         return this.reply(c, this.lobbies.slot(sid, m));
       case 'LOBBY_READY':
@@ -450,8 +450,7 @@ export class Gateway {
       this.strike(c, 2, 'bad token');
       return this.error(c, 'bad_token', 'That seat is not yours');
     }
-    await this.seat(c, matchId, pid);
-    this.counters.rejoins++;
+    if (await this.seat(c, matchId, pid)) this.counters.rejoins++;
   }
 
   private async openMatch(c: Conn, matchId: string): Promise<MatchMeta | null> {
@@ -474,22 +473,42 @@ export class Gateway {
 
   /**
    * Put a connection in its seat: a fresh token (MATCH_START), then MATCH_INIT and FULL_SYNC from the match.
-   * A session that sits in a lobby leaves it (not when that lobby is the one starting this match).
+   * A session that sits in a lobby leaves it (not when that lobby is the one starting this match). True once
+   * the seat belongs to this session (its token rotated), even if the socket closed meanwhile.
    */
-  private async seat(c: Conn, matchId: string, pid: number, leaveLobby = true): Promise<void> {
+  private async seat(c: Conn, matchId: string, pid: number, leaveLobby = true): Promise<boolean> {
     const sid = c.session!.id;
     if (leaveLobby && this.lobbies.lobbyOf(sid)) this.lobbies.leave(sid, 'left');
-    const token = await this.d.host.rotateToken(matchId, pid, sid);
-    if (c.closed) return;
+    let token: string;
+    try {
+      token = await this.d.host.rotateToken(matchId, pid, sid);
+    } catch (e) {
+      this.seatFailed(c, matchId, e);
+      return false;
+    }
+    // Recorded before the socket check: the seat is this session's now, and a closed socket's next
+    // connection finds it in WELCOME.rejoin (the old token stopped working).
     this.setMatch(sid, { matchId, pid });
+    if (c.closed) return true;
     this.send(c, { t: 'MATCH_START', matchId, playerId: pid, token });
     try {
       this.d.host.attach(matchId, c.id, pid);
     } catch (e) {
-      if (!(e instanceof HostError)) throw e;
-      this.setMatch(sid, null);
-      this.send(c, { t: 'MATCH_GONE', matchId });
+      this.seatFailed(c, matchId, e);
     }
+    return true;
+  }
+
+  /**
+   * A seat operation failed. 'unavailable' (the match is moving between servers): ERROR, and the session
+   * keeps the seat for the retry. 'not_found' (it is over): MATCH_GONE, and the session lets go of it.
+   */
+  private seatFailed(c: Conn, matchId: string, e: unknown): void {
+    if (!(e instanceof HostError)) throw e;
+    if (e.code === 'unavailable') return this.error(c, 'unavailable', e.message);
+    const sid = c.session!.id;
+    if (c.session?.rec.match?.matchId === matchId) this.setMatch(sid, null);
+    this.send(c, { t: 'MATCH_GONE', matchId });
   }
 
   private async handoffCreate(c: Conn): Promise<void> {
@@ -511,11 +530,11 @@ export class Gateway {
     const code = normalizeCode(raw);
     const stored = code ? await this.d.store.getString(keys.handoff(code)) : null;
     if (!code || !stored) return this.error(c, 'expired', 'That code is wrong or has expired');
-    await this.d.store.del(keys.handoff(code));
     const rec = JSON.parse(stored) as HandoffRec;
+    // The code is spent once the seat moved: a match that is between servers keeps it for another try.
     const meta = await this.openMatch(c, rec.matchId);
-    if (!meta) return;
-    await this.seat(c, rec.matchId, rec.pid);
+    if (!meta || !(await this.seat(c, rec.matchId, rec.pid))) return;
+    await this.d.store.del(keys.handoff(code));
     this.counters.handoffs++;
     const sid = c.session!.id;
     if (rec.from !== sid) {
@@ -533,6 +552,12 @@ export class Gateway {
   sendToSession(session: string, msg: ServerMsg): void {
     const c = this.bySession.get(session);
     if (c) this.send(c, msg);
+  }
+
+  /** Another instance runs the session's lobby now: its connection closes so it reconnects and finds it there. */
+  lobbyMoved(session: string): void {
+    const c = this.bySession.get(session);
+    if (c && !this.d.host.seatOf(c.id)) this.close(c, CLOSE.RESTART, 'The lobby moved to another server');
   }
 
   setLobby(session: string, lobbyId: string | null): void {

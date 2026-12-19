@@ -13,7 +13,10 @@ class Rig {
   readonly sent = new Map<string, ServerMsg[]>();
   readonly lobbyOf = new Map<string, string | null>();
   readonly starts: StartRequest[] = [];
+  readonly moved: string[] = [];
   failStart: string | null = null;
+  /** While set, starts wait for it (a match being created). */
+  gate: Promise<void> | null = null;
 
   manager(instanceId = 'A'): LobbyManager {
     return new LobbyManager({
@@ -25,7 +28,9 @@ class Rig {
       timing: { countdownMs: 5000, forceStartAfterMs: 30_000, memberGraceMs: 30_000, emptyTtlMs: 60_000 },
       send: (s, m) => this.sent.set(s, [...(this.sent.get(s) ?? []), m]),
       setLobby: (s, id) => this.lobbyOf.set(s, id),
+      moved: (s) => this.moved.push(s),
       start: async (req) => {
+        if (this.gate) await this.gate;
         if (this.failStart) throw new Error(this.failStart);
         this.starts.push(req);
       },
@@ -44,6 +49,23 @@ class Rig {
   last(session: string): ServerMsg | undefined {
     return this.sent.get(session)?.at(-1);
   }
+}
+
+/** A promise and the function that settles it. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+/** Everyone ready, the countdown runs out: the start begins (and waits on rig.gate, if set). */
+async function startNow(rig: Rig, m: LobbyManager, members: string[]): Promise<void> {
+  for (const s of members) m.ready(s, true);
+  rig.t += 5000;
+  m.tick();
+  await flush();
 }
 
 async function lobbyWith(rig: Rig, m: LobbyManager, members: string[], settings: object = {}): Promise<LobbyState> {
@@ -228,5 +250,121 @@ describe('lobbies', () => {
     // Instance A had released it: joining by code on B works.
     expect(await b.join('cy', 'cy', code, undefined)).toEqual({ ok: true });
     expect(rig.state('cy').you).toBe(2);
+  });
+
+  it('holds its members while the match starts', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    await lobbyWith(rig, m, ['ann', 'bo']);
+    const gate = deferred();
+    rig.gate = gate.promise;
+    await startNow(rig, m, ['ann', 'bo']);
+    // The match is being made with Bo in it: Bo can't walk away (or into another lobby) now.
+    expect(m.leave('bo', 'left')).toMatchObject({ ok: false, code: 'in_match' });
+    expect(await m.create('bo', 'bo', 'Elsewhere', {}, undefined)).toMatchObject({ ok: false, code: 'in_match' });
+    expect(m.lobbyOf('bo')).not.toBeNull();
+    gate.resolve();
+    await flush();
+    expect(rig.starts).toHaveLength(1);
+    expect(m.lobbyOf('ann')).toBeNull();
+    expect(m.lobbyOf('bo')).toBeNull();
+    // Afterwards Bo is free to make a lobby, and keeps it.
+    expect(await m.create('bo', 'bo', 'Next', {}, undefined)).toEqual({ ok: true });
+    expect(m.lobbyOf('bo')?.name).toBe('Next');
+  });
+
+  it("adopts from the store under the lease: a lobby closed meanwhile stays closed, members who moved on stay put", async () => {
+    const rig = new Rig();
+    const a = rig.manager('A');
+    const b = rig.manager('B');
+    await lobbyWith(rig, a, ['ann', 'bo']);
+    const id = a.lobbyOf('ann')!.id;
+    const code = rig.state('ann').code;
+    // B is asked for the lobby (a member reconnected there) while A still runs it: B waits for the lease.
+    let adopted: boolean | null = null;
+    const ensuring = b.ensure(id, 60_000).then((ok) => (adopted = ok));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(adopted).toBeNull();
+    // Meanwhile A starts it: the lobby is closed and its lease let go. B must not bring back its old copy.
+    await startNow(rig, a, ['ann', 'bo']);
+    await ensuring;
+    expect(adopted).toBe(false);
+    expect(b.count).toBe(0);
+    expect(await rig.store.getString(keys.lobby(id))).toBeNull();
+    expect(await b.join('cy', 'cy', code, undefined)).toMatchObject({ ok: false, code: 'not_found' });
+
+    // Instance C dies with a lobby; meanwhile Bo makes a new lobby on B. When B adopts C's lobby, Bo's slot
+    // there is opened: Bo stays where Bo went.
+    const c = rig.manager('C');
+    await lobbyWith(rig, c, ['dee', 'bo']);
+    const orphan = c.lobbyOf('dee')!.id;
+    expect(await b.create('bo', 'bo', 'Bo room', {}, undefined)).toEqual({ ok: true });
+    const mine = b.lobbyOf('bo')!.id;
+    rig.t += 31_000; // C's lease runs out
+    await b.adopt();
+    expect(b.count).toBe(2);
+    expect(b.lobbyOf('bo')?.id).toBe(mine);
+    expect(b.lobbyOf('dee')?.id).toBe(orphan);
+    b.connected('dee');
+    expect(rig.state('dee').slots.filter((s) => s.kind === 'human').map((s) => s.name)).toEqual(['dee']);
+  });
+
+  it('takes a lapsed lease again, and sends members over when another instance holds it', async () => {
+    const rig = new Rig();
+    const a = rig.manager('A');
+    await lobbyWith(rig, a, ['ann']);
+    const id = a.lobbyOf('ann')!.id;
+    rig.t += 31_000; // the store was out of reach: A's lease lapsed, nobody took it
+    await a.refresh();
+    expect(a.count).toBe(1);
+    expect(await rig.store.getString(keys.lobbyLease(id))).toBe('A');
+    expect(rig.moved).toEqual([]);
+
+    rig.t += 31_000; // it lapses again, and this time B adopts the lobby first
+    const b = rig.manager('B');
+    await b.adopt();
+    expect(b.count).toBe(1);
+    await a.refresh();
+    expect(a.count).toBe(0);
+    expect(a.lobbyOf('ann')).toBeNull();
+    expect(rig.moved).toEqual(['ann']); // ann's connection is sent over (it reconnects to B)
+  });
+
+  it('on SIGTERM stops joins and starts first, lets a start under way finish, then hands lobbies over', async () => {
+    const rig = new Rig();
+    const a = rig.manager('A');
+    await lobbyWith(rig, a, ['ann', 'bo']);
+    await lobbyWith(rig, a, ['cy', 'dee']);
+    const starting = a.lobbyOf('ann')!.id;
+    const waiting = a.lobbyOf('cy')!;
+    const gate = deferred();
+    rig.gate = gate.promise;
+    await startNow(rig, a, ['ann', 'bo']);
+
+    a.freeze();
+    expect(await a.join('eve', 'eve', waiting.code, undefined)).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(await a.create('eve', 'eve', 'Late', {}, undefined)).toMatchObject({ ok: false, code: 'unavailable' });
+    a.ready('cy', true);
+    a.ready('dee', true);
+    rig.t += 60_000;
+    a.tick(); // no countdown starts a match now
+    expect(await a.hostAction('cy', { action: 'force_start' })).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(a.slot('dee', { color: 7 })).toEqual({ ok: true }); // members still play with their slots
+
+    let drained = false;
+    const draining = a.drain().then(() => (drained = true));
+    await flush();
+    expect(drained).toBe(false); // the start under way settles first
+    gate.resolve();
+    await draining;
+    expect(rig.starts).toHaveLength(1);
+    expect(await rig.store.smembers(keys.lobbies)).toEqual([waiting.id]); // the started one is gone
+    expect(await rig.store.getString(keys.lobby(starting))).toBeNull();
+    // Handed over: A changes nothing any more.
+    expect(a.slot('dee', { color: 3 })).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(a.leave('cy', 'left')).toMatchObject({ ok: false, code: 'unavailable' });
+    const b = rig.manager('B');
+    await b.adopt();
+    expect(b.lobbyOf('dee')?.slots.find((s) => s.session === 'dee')?.color).toBe(7);
   });
 });

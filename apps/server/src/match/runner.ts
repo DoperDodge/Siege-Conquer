@@ -1,5 +1,5 @@
 // MatchRunner: runs one MatchCore in real time (20 ticks/s) and handles its persistence cadence (§22.4):
-// the command log is flushed every 250 ms and a snapshot is written every 15 s. It speaks a small message
+// the command log is flushed every 250 ms and a snapshot is written at boot, then every 15 s. It speaks a small message
 // protocol (ToMatch / FromMatch) so the same code runs inside a worker thread (worker.ts, production) or
 // inline on the main thread (tests, tsx dev), see host.ts.
 import { serialize, deserialize } from 'node:v8';
@@ -168,8 +168,9 @@ export class MatchRunner {
     const now = this.clock.now();
     this.lastFlush = this.lastSnap = this.lastStats = now;
     this.out({ t: 'ready', tick: this.core.tick, restored: boot.kind === 'restore', humans: [...this.core.humans] });
-    // A restored match is saved at once: its replayed log then never has to be read again.
-    if (boot.kind === 'restore' && this.cfg.persist) void this.snapshot();
+    // Saved at once: a new match can then be restored from its first tick if this instance dies, and a
+    // restored match never has to replay its log again.
+    if (this.cfg.persist) void this.snapshot();
     this.anchor = now;
     this.ticks = 0;
     this.wake();
@@ -256,11 +257,9 @@ export class MatchRunner {
     this.cancelWake?.();
     this.cancelWake = null;
     const core = this.core;
-    if (core && save && this.cfg.persist) {
-      // Wait out a snapshot in flight so 'snap' messages stay in tick order.
-      while (this.snapping) await new Promise((r) => setTimeout(r, 5));
-      await this.snapshot();
-    }
+    // Wait out a snapshot in flight: nothing is posted after 'stopped', and 'snap' messages stay in tick order.
+    while (this.snapping) await new Promise((r) => setTimeout(r, 5));
+    if (core && save && this.cfg.persist) await this.snapshot();
     this.out({ t: 'stopped', tick: core?.tick ?? 0 });
   }
 

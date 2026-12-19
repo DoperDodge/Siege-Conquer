@@ -63,6 +63,7 @@ export class GameServer {
       timing: o.lobbyTiming,
       send: (session, msg) => this.gateway.sendToSession(session, msg),
       setLobby: (session, id) => this.gateway.setLobby(session, id),
+      moved: (session) => this.gateway.lobbyMoved(session),
       start: (req) => this.gateway.startMatch(req),
     });
     this.routes();
@@ -133,13 +134,16 @@ export class GameServer {
 
   /**
    * SIGTERM (§22.5): stop taking lobbies and matches → pause every match → final snapshot → release leases →
-   * SERVER_MOVING → close sockets with 1012.
+   * hand lobbies over → SERVER_MOVING → close sockets with 1012.
    */
   async shutdown(): Promise<void> {
     if (this.draining) return;
     this.draining = true;
     const t0 = Date.now();
     this.o.log('shutdown', { matches: this.host.count, lobbies: this.lobbies.count, connections: this.gateway.stats.connections });
+    // Lobbies first stop creating, joining and starting (a start would need the host being drained), then
+    // the matches are saved, then the lobbies (with any start that was under way settled) are handed over.
+    this.lobbies.freeze();
     await this.host.drain(this.o.config.drainTimeoutMs);
     await this.lobbies.drain();
     this.gateway.serverMoving();

@@ -207,6 +207,36 @@ describe('game server', () => {
     expect((await back.next('ERROR')).code).toBe('bad_token');
   });
 
+  it('a handoff claim whose socket dies mid-claim still leaves the seat with the claiming session', async () => {
+    const { url, s } = await server('S1', new MemoryStore());
+    const { a, matchId } = await startMatch(url);
+    a.send({ t: 'HANDOFF_CREATE' });
+    const { code } = await a.next('HANDOFF_CODE');
+    // The seat moves to the iPad's session (its token rotates), and the iPad's socket dies right then.
+    const host = s.host;
+    const rotate = host.rotateToken.bind(host);
+    host.rotateToken = async (...args) => {
+      const token = await rotate(...args);
+      await new Promise((r) => setTimeout(r, 200));
+      return token;
+    };
+    const ipad = await connect(url, { name: 'Ann (iPad)', device: 'tablet' });
+    ipad.send({ t: 'HANDOFF_CLAIM', code });
+    await new Promise((r) => setTimeout(r, 80));
+    ipad.cut();
+    await new Promise((r) => setTimeout(r, 300));
+    host.rotateToken = rotate;
+    // The iPad comes back: its session holds the seat (nobody else can claim it any more).
+    const back = await connect(url, { session: ipad.session! });
+    expect(back.last('WELCOME')!.rejoin).toEqual({ matchId, playerId: 0 });
+    back.send({ t: 'REJOIN', matchId, playerId: 0 });
+    expect(await back.next('MATCH_START')).toMatchObject({ matchId, playerId: 0 });
+    await back.synced();
+    const other = await connect(url);
+    other.send({ t: 'HANDOFF_CLAIM', code });
+    expect((await other.next('ERROR')).code).toBe('expired');
+  });
+
   it('survives a redeploy: everyone resumes on the new instance within 5 s', async () => {
     const store = new MemoryStore();
     const one = await server('S1', store);
