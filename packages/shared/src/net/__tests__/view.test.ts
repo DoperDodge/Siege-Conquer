@@ -188,4 +188,115 @@ describe('buildView', () => {
     expect(me.you.relaunch).toEqual({ stage: 'flight', untilTick: p0.relaunch.untilTick, tx: 110, ty: 60 });
     expect(me.you.exile).toBeNull();
   });
+
+  describe('drop phase (§4.1, §4.3, §14.2 Drop Intel)', () => {
+    function dropSim(dropIntel: 'hidden' | 'flares' | 'full') {
+      // P0 and P1 are a squad; P2 and P3 are enemies.
+      return new Sim({
+        seed: 4,
+        mapId: 'sandbox',
+        settings: defaultSettings({ mapId: 'sandbox', mode: 'skirmish', teams: '2s', dropIntel }),
+        players: [0, 1, 2, 3].map((id) => ({ id, name: `P${id}`, faction: 'bulwark' as const, team: id >> 1, color: id })),
+      });
+    }
+    function pick(sim: Sim, pid: number, x: number, y: number, lock = false) {
+      sim.command(pid, { t: 'drop_pick', x, y });
+      if (lock) sim.command(pid, { t: 'drop_lock' });
+    }
+
+    it('shows your pin and your teammates’, never enemies’ with Drop Intel hidden', () => {
+      const sim = dropSim('hidden');
+      pick(sim, 0, 60, 60, true);
+      pick(sim, 1, 80, 64);
+      pick(sim, 2, 190, 190, true);
+      pick(sim, 3, 60, 190);
+      sim.step();
+      const w = sim.world;
+      expect(w.phase).toBe('drop');
+      const d = buildView(w, 0, createViewerState(w, 0)).you.drop!;
+      expect(d.pick).toEqual({ x: 60, y: 60 });
+      expect(d.locked).toBe(true);
+      expect(d.endTick).toBe(w.timers.dropEnd);
+      expect(d.pins).toEqual([{ player: 1, x: 80, y: 64, locked: false }]);
+      expect(d.land).toBeNull();
+      const enemy = buildView(w, 2, createViewerState(w, 2));
+      expect(json(enemy)).not.toContain('"x":60,"y":60');
+      expect(enemy.you.drop!.pins).toEqual([{ player: 3, x: 60, y: 190, locked: false }]);
+    });
+
+    it('anonymous flares hide who picked where; Full names them', () => {
+      const flares = dropSim('flares');
+      pick(flares, 1, 80, 64);
+      pick(flares, 3, 60, 190, true);
+      pick(flares, 2, 190, 190);
+      flares.step();
+      const pins = buildView(flares.world, 0, createViewerState(flares.world, 0)).you.drop!.pins;
+      // Teammates first, then flares by position (P3's pick before P2's: not player order).
+      expect(pins).toEqual([
+        { player: 1, x: 80, y: 64, locked: false },
+        { player: -1, x: 60, y: 190, locked: true },
+        { player: -1, x: 190, y: 190, locked: false },
+      ]);
+      const full = dropSim('full');
+      pick(full, 2, 190, 190);
+      full.step();
+      expect(buildView(full.world, 0, createViewerState(full.world, 0)).you.drop!.pins).toEqual([{ player: 2, x: 190, y: 190, locked: false }]);
+    });
+
+    it('lands where the resolution put you and reports a reroute, then clears at touchdown', () => {
+      const sim = dropSim('hidden');
+      pick(sim, 0, 60, 60, true);
+      pick(sim, 2, 62, 62, true); // too close to P0's locked pick: rerouted
+      const w = sim.world;
+      while (w.phase === 'drop') sim.step();
+      expect(w.phase).toBe('landing');
+      const v0 = buildView(w, 0, createViewerState(w, 0)).you.drop!;
+      expect(v0.land).toEqual({ tx: 58, ty: 58, rerouted: false });
+      expect(v0.endTick).toBe(w.timers.landing);
+      expect(v0.pins).toEqual([]);
+      const v2 = buildView(w, 2, createViewerState(w, 2)).you.drop!;
+      expect(v2.land!.rerouted).toBe(true);
+      expect(Math.hypot(v2.land!.tx - 58, v2.land!.ty - 58)).toBeGreaterThan(40);
+      while (w.phase === 'landing') sim.step();
+      const after = buildView(w, 0, createViewerState(w, 0));
+      expect(after.you.drop).toBeNull();
+      const core = after.structures.find((s) => s.id === after.you.coreId)!;
+      expect([core.tx, core.ty]).toEqual([58, 58]);
+    });
+
+    it('MatchInfo lists the generated neutral sites', () => {
+      const sim = dropSim('hidden');
+      const info = buildMatchInfo(sim.world, 0);
+      expect(info.sites.map((s) => s.type)).toContain('derelict_core');
+      const rs = info.sites.find((s) => s.type === 'relic_site')!;
+      expect(rs).toMatchObject({ structure: 'relic_site', w: 3, h: 3 });
+    });
+  });
+
+  it('carries the post-match summary once the match is over, built once', () => {
+    const sim = makeSim();
+    const w = sim.world;
+    for (let i = 0; i < 4; i++) sim.step();
+    expect(buildView(w, 0, createViewerState(w, 0)).you.summary).toBeNull();
+    // Passive commands don't count toward APM; real orders do.
+    for (let i = 0; i < 30; i++) sim.command(0, { t: 'camera', x: 1000 + i, y: 1000 });
+    for (let i = 0; i < 10; i++) sim.command(0, { t: 'cmdr', fx: 1024, fy: 0, boost: false });
+    sim.command(0, { t: 'stop', units: [w.players[0].commanderId] });
+    sim.step();
+    w.players[0].stats.history.push([w.tick, 1, 2, 3]);
+    sim.command(1, { t: 'surrender' });
+    for (let i = 0; i < 3; i++) sim.step();
+    expect(w.phase).toBe('ended');
+    const v = buildView(w, 0, createViewerState(w, 0));
+    const s = v.you.summary!;
+    expect(s.winnerTeam).toBe(0);
+    expect(s.endTick).toBe(w.endedTick);
+    expect(s.players.map((p) => p.placement)).toEqual([1, 2]);
+    expect(s.players[0].apm).toBe(1);
+    expect(s.players[0].history.at(-1)).toEqual([w.tick - 3, 1, 2, 3]);
+    expect(s.players[1].survivedSec).toBe(0);
+    expect(s.timelapse.frames.length).toBeGreaterThan(0);
+    // Every viewer and later snapshot shares the one summary.
+    expect(buildView(w, 1, createViewerState(w, 1)).you.summary).toBe(s);
+  });
 });

@@ -12,7 +12,7 @@
 //
 // Ownership: the client mutates `state`; it never mutates `view` objects after materialization.
 import { SUB_PER_PX, TICK_MS, type Command } from '@fallpoint/shared';
-import { UF, type GhostView, type MatchInfo, type PickupView, type ProjectileView, type PublicPlayer, type StructureView, type UnitView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { UF, type GhostView, type MatchInfo, type MatchSummary, type PickupView, type ProjectileView, type PublicPlayer, type StructureView, type UnitView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { InitExtras, MatchTransport, TransportStatus } from '../net/transport';
 import { IntentBus } from './intents';
 import { SnapshotTimeline } from './interp';
@@ -65,6 +65,8 @@ export class GameClient {
   initialCamera: { x: number; y: number } | null = null;
   /** How many times the match stream was re-synchronized (reconnects). */
   resyncs = 0;
+  /** The post-match summary (§3.3), kept once received (a local match sends it only once). */
+  summary: MatchSummary | null = null;
 
   /** Entity lookups for the newest snapshot (id → view). Rebuilt per snapshot; don't keep references across frames. */
   readonly units = new Map<number, UnitView>();
@@ -383,6 +385,7 @@ export class GameClient {
       this.pendingEvents.push(e);
       this.applyEventToState(e, now);
     }
+    if (v.you.summary) this.summary = v.you.summary;
     const endedNow = v.phase === 'ended' && this.view?.phase !== 'ended';
     this.prevView = this.view;
     this.prevViewTime = this.viewTime;

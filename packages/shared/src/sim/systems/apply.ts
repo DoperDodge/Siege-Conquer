@@ -10,6 +10,11 @@ const handlers: Partial<Record<CommandType, Handler<any>>> = {};
 
 /** Commands a dead / eliminated player may still send (spectating, chat). */
 const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'ping_mark', 'presence']);
+/**
+ * Commands that don't count as actions for APM (§3.3): link state, camera reports, the commander stick (sent on
+ * every change while flying), control-group mirroring and chat (D-BR-23).
+ */
+const PASSIVE_COMMANDS = new Set<CommandType>(['presence', 'camera', 'cmdr', 'control_group', 'chat']);
 
 export function defineCommand<K extends CommandType>(t: K, h: Handler<K>): void {
   handlers[t] = h as Handler<any>;
@@ -28,7 +33,7 @@ export function applyCommands(world: World): void {
     if (!p.alive && !ALLOWED_WHEN_ELIMINATED.has(cmd.t)) continue; // an Exile is still alive (§13.5)
     const h = handlers[cmd.t];
     if (!h) continue;
-    if (cmd.t !== 'presence') p.stats.commands++;
+    if (!PASSIVE_COMMANDS.has(cmd.t)) p.stats.commands++;
     try {
       h(world, pid, cmd as never);
     } catch (e) {

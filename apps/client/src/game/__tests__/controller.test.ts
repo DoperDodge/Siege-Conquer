@@ -49,7 +49,7 @@ function info(): MatchInfo {
       { id: 1, name: 'Foe', faction: 'bulwark', team: 1, color: 1, isBot: true },
     ],
     you: 0, team: 0, mapW: W, mapH: H,
-    terrain: new Uint8Array(n), elevation: new Uint8Array(n), ore: new Uint8Array(n), oreAmount: new Uint8Array(n), coreRadius: 18, tick: 0,
+    terrain: new Uint8Array(n), elevation: new Uint8Array(n), ore: new Uint8Array(n), oreAmount: new Uint8Array(n), coreRadius: 18, sites: [], tick: 0,
   };
 }
 

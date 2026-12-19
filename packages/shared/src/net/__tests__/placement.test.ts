@@ -30,6 +30,7 @@ function info(): MatchInfo {
     ore: new Uint8Array(n),
     oreAmount: new Uint8Array(n),
     coreRadius: 18,
+    sites: [],
     tick: 0,
   };
 }

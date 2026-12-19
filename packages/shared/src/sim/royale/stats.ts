@@ -78,3 +78,78 @@ export function statsTick(world: World): void {
     p.stats.territory.push(territoryPermille(world, p.id));
   }
 }
+
+// ------------------------------------------------------------------------------------------ post-match summary
+/** One player's line on the post-match screen (§3.3). Money in milli-$. */
+export interface SummaryPlayer {
+  id: number;
+  placement: number;
+  kills: number;
+  unitsLost: number;
+  structuresKilled: number;
+  structuresLost: number;
+  damageDealt: number;
+  damageTaken: number;
+  cashEarned: number;
+  materialsEarned: number;
+  /** Actions per minute alive (passive commands excluded, D-BR-23). */
+  apm: number;
+  /** The unit with the most kills. */
+  mvp: { def: string; kills: number } | null;
+  /** Where the Core first landed (tile of its centre), −1 if it never did. */
+  dropX: number;
+  dropY: number;
+  /** Seconds from touchdown to elimination (or to the end for the survivors). */
+  survivedSec: number;
+  /** Every 10 s while alive: [tick, cash, material value, army value] (milli-$). */
+  history: number[][];
+  /** Map control (‰) at the same samples. */
+  territory: number[];
+}
+
+export interface MatchSummary {
+  touchdownTick: number;
+  endTick: number;
+  winnerTeam: number;
+  players: SummaryPlayer[];
+  /** Conquest timelapse (§13.1): owner per cell (player id + 1), RLE frames. */
+  timelapse: { cell: number; w: number; h: number; frames: { tick: number; rle: number[] }[] };
+}
+
+/** Everything the post-match screen shows, once the match is over (the same for every viewer). */
+export function matchSummary(world: World): MatchSummary {
+  const end = world.endedTick >= 0 ? world.endedTick : world.tick;
+  const td = world.touchdownTick;
+  const players = world.players.map((p): SummaryPlayer => {
+    const until = p.eliminatedTick >= 0 ? p.eliminatedTick : end;
+    const survivedSec = Math.max(0, Math.floor((until - td) / 20));
+    const s = p.stats;
+    return {
+      id: p.id,
+      placement: p.placement,
+      kills: s.kills,
+      unitsLost: s.unitsLost,
+      structuresKilled: s.structuresKilled,
+      structuresLost: s.structuresLost,
+      damageDealt: s.damageDealt,
+      damageTaken: s.damageTaken,
+      cashEarned: s.cashEarned,
+      materialsEarned: s.materialsEarned,
+      apm: Math.round((s.commands * 60) / Math.max(60, survivedSec)),
+      mvp: s.mvpUnit ? { def: s.mvpUnit.def, kills: s.mvpUnit.kills } : null,
+      dropX: s.dropX ?? -1,
+      dropY: s.dropY ?? -1,
+      survivedSec,
+      history: s.history.map((h) => h.slice()),
+      territory: s.territory.slice(),
+    };
+  });
+  const tl = world.timelapse;
+  return {
+    touchdownTick: td,
+    endTick: end,
+    winnerTeam: world.winnerTeam,
+    players,
+    timelapse: { cell: tl.cell, w: tl.w, h: tl.h, frames: tl.frames.map((f) => ({ tick: f.tick, rle: f.rle.slice() })) },
+  };
+}

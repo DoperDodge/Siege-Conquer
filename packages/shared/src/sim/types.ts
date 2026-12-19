@@ -187,6 +187,8 @@ export interface Player {
   cameraY: number;
 
   dropPick: { x: number; y: number; lockTick: number } | null;
+  /** Where the drop resolution put this player's Core (top-left tile), set for the landing phase (§4.3). */
+  dropLand: { tx: number; ty: number } | null;
   dropRerouted: boolean;
 
   lastVoxTick: Record<string, number>;
@@ -568,6 +570,18 @@ export interface World {
   timelapse: { cell: number; w: number; h: number; frames: { tick: number; rle: number[] }[] };
   /** LOS-blocking smoke clouds (§12.3; vision owns them via addSmoke). Absent = none. */
   losSmoke?: SmokeCloud[];
+  /** The map's neutral sites as generated, before anyone touched them (the Orbital View shows them, §4.1). */
+  sites: MapSite[];
+}
+
+/** A generated neutral site: its type, structure def and footprint (top-left tile, size). */
+export interface MapSite {
+  type: string;
+  structure: string;
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
 }
 
 export type Entity = Unit | Structure;

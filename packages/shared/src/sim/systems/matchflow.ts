@@ -219,9 +219,9 @@ export function matchflow(world: World): void {
       if (world.tick >= world.timers.dropEnd) {
         const res = resolveDrops(world);
         world.timers.landing = world.tick + DROP_RESOLVE_SEC * 20;
-        world.cache.dropResult = res;
         for (const r of res) {
           const p = world.players[r.player];
+          p.dropLand = { tx: r.tx, ty: r.ty };
           p.dropRerouted = r.rerouted;
           p.cameraX = (r.tx + 2) * SUB_PER_TILE;
           p.cameraY = (r.ty + 2) * SUB_PER_TILE;
@@ -234,9 +234,11 @@ export function matchflow(world: World): void {
       break;
     case 'landing':
       if (world.tick >= world.timers.landing) {
-        for (const r of world.cache.dropResult as { player: number; tx: number; ty: number }[]) {
-          landCore(world, world.players[r.player], r.tx, r.ty);
-          emit(world, { t: 'fx', id: 'pod_impact', x: (r.tx + 2) * SUB_PER_TILE, y: (r.ty + 2) * SUB_PER_TILE, owner: r.player });
+        for (const p of world.players) {
+          const at = p.dropLand;
+          if (!p.alive || !at) continue;
+          landCore(world, p, at.tx, at.ty);
+          emit(world, { t: 'fx', id: 'pod_impact', x: (at.tx + 2) * SUB_PER_TILE, y: (at.ty + 2) * SUB_PER_TILE, owner: p.id });
         }
         touchdown(world);
       }

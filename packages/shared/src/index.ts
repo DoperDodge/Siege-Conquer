@@ -29,3 +29,5 @@ export * from './sim/sim';
 export { defineCommand, ownedUnits } from './sim/systems/apply';
 
 export * from './mapgen/generate';
+export * from './sim/dropzone';
+export { decodeTimelapse } from './sim/royale/stats';

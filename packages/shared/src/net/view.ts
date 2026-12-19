@@ -25,15 +25,16 @@ import { atan2Int, dir16 } from '../math/trig';
 import type { LobbySettings } from '../sim/settings';
 import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
-import type { Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
+import type { MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { QUEUE_CATEGORIES } from '../sim/types';
 import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
+import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 3;
+export const VIEW_VERSION = 4;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -153,6 +154,8 @@ export interface MatchInfo {
   oreAmount: Uint8Array;
   /** Core build radius in tiles at T1 (§9.1), also the Grace Veil radius. */
   coreRadius: number;
+  /** The map's neutral sites as generated (public: the Orbital View shows them, §4.1). */
+  sites: MapSite[];
   /** World tick when this info was built. */
   tick: number;
 }
@@ -422,7 +425,28 @@ export interface PrivateState {
   chronoUntil: number;
   naniteUntil: number;
   stats: { kills: number; unitsLost: number; structuresKilled: number; structuresLost: number; cashEarned: number };
+  /** Drop phase and landing (§4.1–§4.4); null once the Cores are down. */
+  drop: DropView | null;
+  /** What the post-match screen shows (§3.3), once the match is over; null before. */
+  summary: MatchSummary | null;
 }
+
+export interface DropView {
+  /** Drop phase: the tick the picks resolve; landing: the touchdown tick. */
+  endTick: number;
+  /** Your pin: the tile your Core's centre lands on; null until you pick (no pick = farthest-point spot, §4.3). */
+  pick: { x: number; y: number } | null;
+  locked: boolean;
+  /**
+   * Drop phase: teammates' pins, plus other players' picks as the lobby's Drop Intel allows (§14.2): with 'flares'
+   * they come as player −1, ordered by position so the list can't be matched to players.
+   */
+  pins: { player: number; x: number; y: number; locked: boolean }[];
+  /** Landing: your Core's top-left tile and whether your pick was moved (§4.3 rule 4). */
+  land: { tx: number; ty: number; rerouted: boolean } | null;
+}
+
+export type { MatchSummary, SummaryPlayer } from '../sim/royale/stats';
 
 export interface ViewSnapshot {
   tick: number;
@@ -535,6 +559,7 @@ export function publicMatchInfo(world: World, pid: number): Omit<MatchInfo, 'ter
     mapW: world.map.width,
     mapH: world.map.height,
     coreRadius: coreRadiusFor(world.mapDef.id),
+    sites: world.sites.map((q) => ({ ...q })),
     tick: world.tick,
   };
 }
@@ -1163,5 +1188,42 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     chronoUntil: p.fx.chronoUntil ?? 0,
     naniteUntil: p.fx.nanite?.until ?? 0,
     stats: { kills: p.stats.kills, unitsLost: p.stats.unitsLost, structuresKilled: p.stats.structuresKilled, structuresLost: p.stats.structuresLost, cashEarned: p.stats.cashEarned },
+    drop: dropView(world, p),
+    summary: world.phase === 'ended' ? summaryOf(world) : null,
   };
+}
+
+/** The drop-phase pins and the landing spot (§4.1, §4.3). Others' picks only as Drop Intel allows (§14.2). */
+function dropView(world: World, p: Player): DropView | null {
+  if (world.phase !== 'drop' && world.phase !== 'landing') return null;
+  const pins: DropView['pins'] = [];
+  if (world.phase === 'drop') {
+    const intel = world.settings.dropIntel;
+    const flares: DropView['pins'] = [];
+    for (const q of world.players) {
+      if (q.id === p.id || !q.alive || !q.dropPick) continue;
+      const pin = { player: q.id, x: q.dropPick.x, y: q.dropPick.y, locked: q.dropPick.lockTick >= 0 };
+      if (q.team === p.team || intel === 'full') pins.push(pin);
+      else if (intel === 'flares') flares.push({ ...pin, player: -1 });
+    }
+    flares.sort((a, b) => a.y - b.y || a.x - b.x || Number(a.locked) - Number(b.locked));
+    pins.push(...flares);
+  }
+  const land = world.phase === 'landing' && p.dropLand ? { tx: p.dropLand.tx, ty: p.dropLand.ty, rerouted: p.dropRerouted } : null;
+  return {
+    endTick: (world.phase === 'drop' ? world.timers.dropEnd : world.timers.landing) ?? world.tick,
+    pick: p.dropPick ? { x: p.dropPick.x, y: p.dropPick.y } : null,
+    locked: !!p.dropPick && p.dropPick.lockTick >= 0,
+    pins,
+    land,
+  };
+}
+
+/** The post-match summary, built once when the match ends and shared by every viewer's snapshots. */
+function summaryOf(world: World): MatchSummary {
+  const cached = world.cache.summary as MatchSummary | undefined;
+  if (cached && cached.endTick === world.endedTick) return cached;
+  const s = matchSummary(world);
+  world.cache.summary = s;
+  return s;
 }

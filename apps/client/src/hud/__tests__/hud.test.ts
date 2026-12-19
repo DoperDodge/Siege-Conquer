@@ -122,7 +122,7 @@ function view(tick: number): ViewSnapshot {
     buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
     relics: [], pings: [], locatorNextTick: -1, locatorPaused: false, sweepReadyTick: 0, smoke: [], superweapon: null,
     relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, exileUsed: false, salvage: null, chronoUntil: 0, naniteUntil: 0,
-    stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 },
+    stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 }, drop: null, summary: null,
   } as unknown as PrivateState;
   return {
     tick, phase: 'grace', matchSec: 12, touchdownTick: 0, graceEndTick: 20 * 300, night: false, winnerTeam: -1, exposure: false,

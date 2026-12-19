@@ -44,6 +44,7 @@ export class LocalMatchRunner {
   private stopped = false;
   private started = false;
   private error: string | undefined;
+  private summarySent = false;
 
   constructor(
     readonly config: LocalMatchConfig,
@@ -132,6 +133,11 @@ export class LocalMatchRunner {
   private emitView(carried: ViewEvent[]): void {
     const view = buildView(this.sim.world, this.config.you, this.viewer);
     if (carried.length) view.events = carried.concat(view.events);
+    // The post-match summary is big and never changes: post it once (the client keeps it).
+    if (view.you.summary) {
+      if (this.summarySent) view.you.summary = null;
+      this.summarySent = true;
+    }
     this.sink({ t: 'SNAPSHOT', view }, viewTransferables(view));
   }
 

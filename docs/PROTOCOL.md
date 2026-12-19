@@ -222,7 +222,7 @@ The plan's message table (§22.2) maps onto these frames: every client game mess
 `DROP_PHASE` and `DROP_RESULT` ride inside each `SNAPSHOT` (events, phase and private state). The
 client's `ACK` isn't needed (D-NET-2).
 
-The battle-royale messages map like this (view version 3):
+The battle-royale messages map like this (view version 4):
 
 | Plan message | Where it travels |
 |---|---|
@@ -238,3 +238,6 @@ The battle-royale messages map like this (view version 3):
 | Cloak Field | `SF.CLOAKED` on your own cloaked structures; nobody else is sent them |
 | Exile | `you.exile` (`{untilTick, channel}`, channel 0..1000 or −1), `you.exileUsed`, an `exile` kill-feed entry and the `EXILE` banner |
 | Salvage | `you.salvage` (`{id, progress}`: the derelict being salvaged by your commander) |
+| `DROP_PHASE` | `you.drop` during the drop phase: `endTick` (picks resolve), your `pick` (the Core's centre tile) and `locked`, and `pins`: teammates' picks, plus others' as the lobby's Drop Intel allows (`flares`: player −1, sorted by position; `full`: named). The map's neutral sites come once in `MatchInfo.sites` (as generated), and the client works out where a Core may land from the regenerated map (`dropLandableMask`, the same rule as the server's at that point) |
+| `DROP_RESULT` | `you.drop.land` during the landing (`{tx, ty, rerouted}`: your Core's top-left tile), `endTick` = touchdown; the `Contested drop. Rerouting.` VOX line; `pod_fall` / `pod_impact` fx |
+| Post-match stats (§3.3) | `you.summary` once the phase is `ended`: placements, kills, losses, damage, income, APM, MVP unit, drop spot and survival time per player, their 10 s history (cash, material value, army value, map control) and the conquest timelapse. Built once at the end; the delta codec sends it once per connection (a local match posts it once, and the client keeps it) |

@@ -44,7 +44,7 @@ export const RNG_STREAMS = ['mapgen', 'drop', 'locator', 'combat', 'caches', 're
  * its entities, caches or the bots' state would make an older snapshot restore wrongly: the server then
  * refuses to restore matches saved by an older build instead of running them on a mismatched state.
  */
-export const WORLD_FORMAT = 3;
+export const WORLD_FORMAT = 4;
 
 export function emptyMaterials(): Record<MaterialId, number> {
   const m = {} as Record<MaterialId, number>;
@@ -113,6 +113,7 @@ function createPlayer(p: PlayerInit, settings: LobbySettings): Player {
     cameraX: 0,
     cameraY: 0,
     dropPick: null,
+    dropLand: null,
     dropRerouted: false,
     lastVoxTick: {},
     relaunch: null,
@@ -189,11 +190,13 @@ export function createWorld(init: MatchInit): World {
     smokeMarkers: [],
     exposure: false,
     timelapse: timelapseGrid(map.width, map.height),
+    sites: [],
   };
   // Neutral sites become neutral structures.
   for (const site of sites) {
     const s = addStructure(world, site.structure, NEUTRAL, site.tx, site.ty, 0, 'active');
     s.site = { type: site.type };
+    world.sites.push({ type: site.type, structure: site.structure, tx: site.tx, ty: site.ty, w: s.w, h: s.h });
   }
   if (init.settings.fog === 'explored' || init.settings.fog === 'off') {
     for (const v of vision) v.explored.fill(1);
