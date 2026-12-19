@@ -2,7 +2,7 @@
 import '@fallpoint/shared';
 import { UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
-import { createAnimChoice, dirOf, healthColor, healthFill, loopFrame, phaseOf, sheetDir, structureAnim, unitAnim } from '../anim';
+import { createAnimChoice, dirOf, healthColor, healthFill, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from '../anim';
 
 describe('directions', () => {
   it('maps 16-way facings onto 8- and 16-direction sheets', () => {
@@ -77,5 +77,29 @@ describe('health bars', () => {
     expect(healthColor(900, 1000)).toBe(31);
     expect(healthColor(500, 1000)).toBe(18);
     expect(healthColor(100, 1000)).toBe(15);
+  });
+});
+
+describe('Core unfold (§4.4)', () => {
+  it('plays the frames between the pod impact and touchdown, first frame before, last frame after', () => {
+    expect(unfoldFrame(640, 650, 680, 6)).toBe(0);
+    expect(unfoldFrame(650, 650, 680, 6)).toBe(0);
+    expect(unfoldFrame(655, 650, 680, 6)).toBe(1);
+    expect(unfoldFrame(665, 650, 680, 6)).toBe(3);
+    expect(unfoldFrame(679.9, 650, 680, 6)).toBe(5);
+    expect(unfoldFrame(680, 650, 680, 6)).toBe(5);
+    expect(unfoldFrame(900, 650, 680, 6)).toBe(5);
+    let last = 0;
+    for (let t = 640; t <= 690; t += 0.25) {
+      const f = unfoldFrame(t, 650, 680, 6);
+      expect(f).toBeGreaterThanOrEqual(last);
+      last = f;
+    }
+  });
+
+  it('handles one-frame sheets and an empty span', () => {
+    expect(unfoldFrame(660, 650, 680, 1)).toBe(0);
+    expect(unfoldFrame(660, 650, 650, 6)).toBe(5);
+    expect(unfoldFrame(640, 650, 650, 6)).toBe(0);
   });
 });

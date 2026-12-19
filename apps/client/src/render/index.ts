@@ -10,13 +10,17 @@
 //   4. overlays (overlays.ts) are drawn on top of the final target, unaffected by fog;
 //   5. one stage sprite shows the final target scaled by the integer s at an integer screen offset, nearest
 //      sampling: every native pixel is an exact s×s block (§21.7 step 8). The HUD is drawn above it (§21.7 step 9).
-// Tactical View (zoom 0, §18.6) skips the targets and draws the strategic map straight on screen (tactical.ts).
+// Tactical View (zoom 0, §18.6) skips the targets and draws the strategic map straight on screen (tactical.ts); in the
+// drop phase that is the Orbital View instead (orbit.ts, §4.1). During the landing (§4.4) the pixel zoom shows your pod
+// falling (landing.ts, over the fog) and the fog darkens the ground around your spot until the Core is down.
+// Screen shake (ClientState.shake, §4.4 impact) offsets the camera by whole world px, never a fraction (§19.1 rule 10).
 //
 // screenToWorld / worldToScreen / nativeSize recompute the same geometry from the current camera and screen, so
 // input, controller and hit-testing always agree with what is (or is about to be) drawn, in both modes.
 // Stats for the benchmark (§26 M0) are published on globalThis.__fpRender every frame.
 import { MASTER_PALETTE } from '@fallpoint/shared/data/palette';
 import { FOG_VISIBLE } from '@fallpoint/shared/net/index';
+import { orbitPhase } from '../game/drop';
 import { Container, RenderTexture, Sprite, type Application } from 'pixi.js';
 import { getArt } from '../assets/art';
 import type { GameClient } from '../game/client';
@@ -27,6 +31,8 @@ import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from './co
 import { EffectsLayer } from './effects';
 import { EntityLayers } from './entities';
 import { FogLayer } from './fog';
+import { LandingFx, coreVision, landingFog } from './landing';
+import { OrbitView } from './orbit';
 import { OverlayLayer } from './overlays';
 import { DitherCache, FrameCache, Swatches } from './sprites';
 import { TacticalView } from './tactical';
@@ -51,6 +57,21 @@ const CULL_MARGIN = 24;
 const CLEAR = MASTER_PALETTE[0];
 /** Fog version used for the benchmark's all-visible fog (never a real GameClient version). */
 const BENCH_FOG_VERSION = -1000;
+
+/** Whole-pixel shake offset at `now` (world px; 0 when idle): amplitude falls linearly to 0, direction re-rolled every 33 ms. */
+export function shakeOffset(sh: { t0: number; amp: number; ms: number } | null, now: number, out: { x: number; y: number }): { x: number; y: number } {
+  out.x = 0;
+  out.y = 0;
+  if (!sh) return out;
+  const age = now - sh.t0;
+  if (age < 0 || age >= sh.ms) return out;
+  const a = sh.amp * (1 - age / sh.ms);
+  const step = Math.floor(age / 33);
+  const h = Math.imul(step + 1, 0x9e3779b1) >>> 0;
+  out.x = Math.round(a * (((h & 0xffff) / 0xffff) * 2 - 1));
+  out.y = Math.round(a * (((h >>> 16) / 0xffff) * 2 - 1));
+  return out;
+}
 
 export function createRenderer(app: Application, client: GameClient): Renderer {
   const st = client.state;
@@ -85,6 +106,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const effects = new EffectsLayer(st.layout !== 'desktop' || st.settings.batterySaver);
   const overlays = new OverlayLayer();
   const tactical = new TacticalView();
+  const orbit = new OrbitView();
+  const landing = new LandingFx();
   const bench = new BenchScene();
   const fog = new FogLayer();
 
@@ -94,13 +117,13 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const fogRoot = new Container();
   fogRoot.addChild(fog.mesh);
   const overlayRoot = new Container();
-  overlayRoot.addChild(overlays.layer.container);
+  overlayRoot.addChild(overlays.layer.container, landing.layer.container);
 
   // On the stage, under the HUD (the renderer is created first; addChildAt(0) keeps it at the bottom anyway).
   const stageRoot = new Container();
   const screenSprite = new Sprite();
   screenSprite.visible = false;
-  stageRoot.addChild(screenSprite, tactical.root);
+  stageRoot.addChild(screenSprite, tactical.root, orbit.root);
   app.stage.addChildAt(stageRoot, 0);
 
   let worldRT: RenderTexture | null = null;
@@ -128,8 +151,30 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     oldFinal?.destroy(true);
   };
 
+  /** This frame's shake offset (world px), applied to the camera in pixel zoom. */
+  const shake = { x: 0, y: 0 };
   /** Geometry of the current camera / screen (shared by the frame and the coordinate API). */
-  const currentGeom = (out: ViewGeom): ViewGeom => computeView(out, screenW, screenH, st.camera.x, st.camera.y, st.camera.zoom, st.hudScale);
+  const currentGeom = (out: ViewGeom): ViewGeom =>
+    computeView(out, screenW, screenH, st.camera.x + (st.camera.zoom > 0 ? shake.x : 0), st.camera.y + (st.camera.zoom > 0 ? shake.y : 0), st.camera.zoom, st.hudScale, st.camera.tacticalPx);
+
+  // The landing's fog (landing.ts): its own versions, never a GameClient fog version (≥ 0) or the benchmark's.
+  let landFog: Uint8Array | null = null;
+  let landFogKey = '';
+  let landFogVersion = -2000;
+  const landingFogStates = (): Uint8Array | null => {
+    const v = client.view;
+    const land = v && v.phase === 'landing' ? v.you.drop?.land ?? null : null;
+    const info = client.info;
+    if (!land || !client.fog || !info) return null;
+    const key = `${land.tx},${land.ty},${client.fogVersion},${info.mapW}`;
+    if (key !== landFogKey) {
+      landFogKey = key;
+      landFogVersion--;
+      if (!landFog || landFog.length !== client.fog.length) landFog = new Uint8Array(client.fog.length);
+      landingFog(client.fog, info.mapW, info.mapH, land.tx, land.ty, coreVision(), landFog);
+    }
+    return landFog;
+  };
 
   let benchFogStates: Uint8Array | null = null;
   const benchFog = (w: number, h: number): Uint8Array => {
@@ -148,10 +193,11 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     effects.draw(ctx, entities.beams, entities.beamCount);
     // The benchmark scene is a renderer stress test: its sprites orbit the whole view, so the fog pass runs (same
     // cost) with everything visible instead of hiding most of them in shroud.
-    const fogStates = st.bench > 0 ? benchFog(info.mapW, info.mapH) : client.fog;
+    const lf = st.bench > 0 ? null : landingFogStates();
+    const fogStates = st.bench > 0 ? benchFog(info.mapW, info.mapH) : lf ?? client.fog;
     if (fogStates) {
       pixi.render({ container: worldRoot, target: wrt, clear: true, clearColor: CLEAR });
-      fog.updateFog(fogStates, info.mapW, info.mapH, st.bench > 0 ? BENCH_FOG_VERSION : client.fogVersion);
+      fog.updateFog(fogStates, info.mapW, info.mapH, st.bench > 0 ? BENCH_FOG_VERSION : lf ? landFogVersion : client.fogVersion);
       fog.setView(wrt.source, geom.viewX, geom.viewY, geom.rtW, geom.rtH, !!client.view?.night);
       pixi.render({ container: fogRoot, target: frt, clear: true, clearColor: CLEAR });
     } else {
@@ -160,12 +206,14 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     }
     overlayRoot.position.set(-geom.viewX, -geom.viewY);
     overlays.draw(ctx);
+    landing.draw(ctx);
     pixi.render({ container: overlayRoot, target: frt, clear: false });
     screenSprite.texture = frt;
     screenSprite.position.set(geom.offX, geom.offY);
     screenSprite.scale.set(geom.scale);
     screenSprite.visible = true;
     tactical.root.visible = false;
+    orbit.root.visible = false;
   };
 
   const r: Renderer = {
@@ -179,6 +227,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       if (!client.ready || !info) {
         screenSprite.visible = false;
         tactical.root.visible = false;
+        orbit.root.visible = false;
         stats.sprites = 0;
         stats.drawnEntities = 0;
         stats.ms = performance.now() - t0;
@@ -189,6 +238,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         lastInfo = info;
         chunks.reset();
         tactical.reset();
+        orbit.reset();
+        landing.reset();
         effects.reset();
         terrainVersion = -1;
       }
@@ -196,11 +247,21 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         terrainVersion = client.terrainVersion;
         chunks.invalidate(client.takeDirtyTiles(), info.mapW, info.mapH);
       }
+      shakeOffset(st.shake, now, shake);
+      if (st.shake && now - st.shake.t0 >= st.shake.ms) st.shake = null;
       currentGeom(geom);
       visibleWorldRect(geom, CULL_MARGIN, ctx.cull);
       let drawn: number;
-      if (geom.tactical) {
+      const orbitView = geom.tactical && orbitPhase(client.view) === 'drop';
+      if (orbitView) {
         screenSprite.visible = false;
+        tactical.root.visible = false;
+        orbit.root.visible = true;
+        orbit.draw(ctx);
+        drawn = 0;
+      } else if (geom.tactical) {
+        screenSprite.visible = false;
+        orbit.root.visible = false;
         tactical.root.visible = true;
         tactical.draw(ctx);
         drawn = client.view ? client.view.units.length + client.view.structures.length : 0;
@@ -208,7 +269,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         drawPixelZoom();
         drawn = entities.drawn;
       }
-      stats.sprites = (geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + effects.spriteCount + overlays.count + 1);
+      stats.sprites = orbitView ? orbit.count : geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + effects.spriteCount + overlays.count + landing.count + 1;
       stats.chunksBuilt = chunks.built;
       stats.chunksCached = chunks.cached;
       stats.drawnEntities = drawn;
@@ -242,6 +303,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       effects.destroy();
       overlays.destroy();
       tactical.destroy();
+      orbit.destroy();
+      landing.destroy();
       fog.destroy();
       worldRoot.destroy({ children: true });
       fogRoot.destroy({ children: true });

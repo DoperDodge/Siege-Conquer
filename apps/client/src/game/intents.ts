@@ -98,6 +98,13 @@ export type Intent =
   | { t: 'SnapToCommander' }
   | { t: 'JumpAlert' }
   | { t: 'JumpCore' }
+  // ---- drop phase (§4.1) ----------------------------------------------------------------------
+  /** Orbital View: pin the Core's centre at a world point (snapped to the nearest valid spot, D-CLIENT-26). */
+  | { t: 'DropPick'; x: number; y: number }
+  /** LOCK IN (Space / button): the pick can't move any more, and locked picks resolve first (§4.3). */
+  | { t: 'DropLock' }
+  /** RANDOM SPOT (R / button): a uniformly random valid spot. */
+  | { t: 'DropRandom' }
   // ---- UI -------------------------------------------------------------------------------------
   | { t: 'ToggleOverlay'; overlay: OverlayId; on?: boolean }
   | { t: 'SidebarTab'; tab: SidebarTab }

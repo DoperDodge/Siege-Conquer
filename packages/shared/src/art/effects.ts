@@ -405,6 +405,99 @@ function pickupSheets(): SpriteSheet[] {
   ];
 }
 
+// -------------------------------------------------------------------------------------------------- landing
+
+/**
+ * Drop pod sizes per 'fall' frame (§4.4): 4× → 3× → 2× → 1× of native with two in-between sizes per step. Every
+ * frame is rasterized from the pod's outline at its own size (each size drawn, never a scaled bitmap).
+ */
+export const POD_SCALES: readonly number[] = [4, 11 / 3, 10 / 3, 3, 8 / 3, 7 / 3, 2, 5 / 3, 4 / 3, 1];
+/** Native drop pod size (1×). */
+export const POD_W = 12;
+export const POD_H = 16;
+
+/** One pod frame of `scale` × native size, centred in a 4×-sized frame: heat shield down, team band, fins. */
+function podFrame(scale: number): IndexedImage {
+  const W = POD_W * 4;
+  const H = POD_H * 4;
+  const img = createImage(W, H);
+  const w = POD_W * scale;
+  const h = POD_H * scale;
+  const x0 = (W - w) / 2;
+  const y0 = (H - h) / 2;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      // Pod-local coords: u in −1..1 across, v in 0..1 from nose to heat shield (pixel centres).
+      const u = ((x + 0.5 - x0) / w) * 2 - 1;
+      const v = (y + 0.5 - y0) / h;
+      if (v < 0 || v > 1) continue;
+      // Half-width profile: rounded nose, straight body, flared heat shield.
+      const half = v < 0.28 ? 0.25 + 0.5 * Math.sqrt(v / 0.28) : v < 0.78 ? 0.75 : 0.75 + (v - 0.78) * 1.1;
+      if (Math.abs(u) > half) {
+        // Fins: small wedges at the shoulders of the shield.
+        if (v > 0.6 && v < 0.84 && Math.abs(u) <= half + 0.22 - (0.84 - v) * 0.6) setPx(img, x, y, P.slate);
+        continue;
+      }
+      let c: number = u < -half * 0.45 ? P.mist : u > half * 0.55 ? P.steel : P.lavGrey;
+      if (v >= 0.42 && v < 0.54) c = u < -half * 0.45 ? T3 : u > half * 0.55 ? T1 : T2; // team band
+      else if (v >= 0.84) c = v > 0.94 ? P.orange : u < 0 ? P.yellow : P.amber; // glowing heat shield
+      else if (v > 0.18 && v < 0.32 && Math.abs(u) < half * 0.4) c = P.skyLight; // window
+      setPx(img, x, y, c);
+    }
+  }
+  return outline(img);
+}
+
+/** Dust plume canvas (px) and its ground centre row: the ring reaches 57 px, past the Core's 32-px half-width. */
+const PLUME_W = 128;
+const PLUME_H = 84;
+const PLUME_CY = 44;
+
+function landingSheets(): SpriteSheet[] {
+  return [
+    buildSheet({ key: 'fx/drop_pod', kind: 'effect', w: POD_W * 4, h: POD_H * 4, dirs: 1, mirror: false, anims: { fall: POD_SCALES.length }, anchor: { x: POD_W * 2, y: POD_H * 2 }, fps: 4 }, (_a, _d, f) =>
+      podFrame(POD_SCALES[f]),
+    ),
+    // Shadow under the falling pod: grows and darkens (dither density up) as the pod nears the ground.
+    buildSheet({ key: 'fx/pod_shadow', kind: 'effect', w: 40, h: 20, dirs: 1, mirror: false, anims: { play: 8 }, anchor: { x: 20, y: 10 }, fps: 4 }, (_a, _d, f) => {
+      const img = createImage(40, 20);
+      const rx = 5 + f * 2;
+      const ry = rx / 2;
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 40; x++) {
+          const dx = (x + 0.5 - 20) / rx;
+          const dy = (y + 0.5 - 10) / ry;
+          const d = dx * dx + dy * dy;
+          if (d <= 1 && dither(x, y, d > 0.6 ? 3 + f : 5 + f)) setPx(img, x, y, P.ink);
+        }
+      }
+      return img;
+    }),
+    // Dust plume at impact (§4.4: pre-drawn 8-frame animation): a flattened ring of dust rolling outward from under
+    // the Core's 64-px footprint, over the crater, and thinning.
+    buildSheet({ key: 'fx/dust_plume', kind: 'effect', w: PLUME_W, h: PLUME_H, dirs: 1, mirror: false, anims: { play: 8 }, anchor: { x: PLUME_W / 2, y: PLUME_CY }, fps: 12 }, (_a, _d, f) => {
+      const img = createImage(PLUME_W, PLUME_H);
+      const r = 20 + f * 5.2;
+      const thick = 9 - f * 0.6;
+      const density = 15 - f * 1.3;
+      for (let y = 0; y < PLUME_H; y++) {
+        for (let x = 0; x < PLUME_W; x++) {
+          const dx = x + 0.5 - PLUME_W / 2;
+          const dy = (y + 0.5 - PLUME_CY) * 1.6; // ground plane in 3/4 view
+          const d = Math.sqrt(dx * dx + dy * dy);
+          const rise = Math.max(0, (PLUME_CY - y) * 0.35); // billows rise a little behind the ring
+          if (Math.abs(d - r) > thick + rise * 0.3) continue;
+          const h = hash2(x, y, 977 + f);
+          if (!dither(x, y, Math.max(1, Math.round(density - (h & 3))))) continue;
+          // Light dust (it reads on dark ground and on the grey Core): pale billows behind, tan and steel in the ring.
+          setPx(img, x, y, dy < -4 ? P.mist : h & 4 ? P.tan : P.steel);
+        }
+      }
+      return img;
+    }),
+  ];
+}
+
 export function fxSheets(): SpriteSheet[] {
-  return [...projectileSheets(), ...effectSheets(), ...pickupSheets()];
+  return [...projectileSheets(), ...effectSheets(), ...pickupSheets(), ...landingSheets()];
 }

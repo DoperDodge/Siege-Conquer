@@ -34,7 +34,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 4;
+export const VIEW_VERSION = 5;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -442,8 +442,11 @@ export interface DropView {
    * they come as player −1, ordered by position so the list can't be matched to players.
    */
   pins: { player: number; x: number; y: number; locked: boolean }[];
-  /** Landing: your Core's top-left tile and whether your pick was moved (§4.3 rule 4). */
-  land: { tx: number; ty: number; rerouted: boolean } | null;
+  /**
+   * Landing: your Core's top-left tile, whether your pick was moved (§4.3 rule 4), the tick the pods left orbit
+   * and the tick yours hits the ground (§4.4; touchdown is `endTick`).
+   */
+  land: { tx: number; ty: number; rerouted: boolean; startTick: number; impactTick: number } | null;
 }
 
 export type { MatchSummary, SummaryPlayer } from '../sim/royale/stats';
@@ -1209,7 +1212,11 @@ function dropView(world: World, p: Player): DropView | null {
     flares.sort((a, b) => a.y - b.y || a.x - b.x || Number(a.locked) - Number(b.locked));
     pins.push(...flares);
   }
-  const land = world.phase === 'landing' && p.dropLand ? { tx: p.dropLand.tx, ty: p.dropLand.ty, rerouted: p.dropRerouted } : null;
+  const at = p.dropLand;
+  const land =
+    world.phase === 'landing' && at
+      ? { tx: at.tx, ty: at.ty, rerouted: p.dropRerouted, startTick: world.timers.landingStart ?? world.tick, impactTick: at.impactTick }
+      : null;
   return {
     endTick: (world.phase === 'drop' ? world.timers.dropEnd : world.timers.landing) ?? world.tick,
     pick: p.dropPick ? { x: p.dropPick.x, y: p.dropPick.y } : null,

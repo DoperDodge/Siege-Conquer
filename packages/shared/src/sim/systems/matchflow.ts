@@ -12,6 +12,8 @@ import {
   DROP_TEAMMATE_SPACING,
   GRACE_WARN_BEFORE_SEC,
   LOCATOR_UNLOCK_SEC,
+  POD_DESCENT_TICKS,
+  POD_STAGGER_TICKS,
 } from '../../data/constants';
 import { TERRAIN } from '../../data/terrain';
 import { SUB_PER_TILE, isqrt } from '../../math/fixed';
@@ -156,8 +158,8 @@ export function resolveDrops(world: World): { player: number; tx: number; ty: nu
   return out.sort((a, b) => a.player - b.player);
 }
 
-/** Land a player's core (and commander) at a tile position. */
-export function landCore(world: World, p: Player, tx: number, ty: number): void {
+/** Land a player's core at a tile position; the commander launches with it unless `commander` is false (§4.4: it waits for touchdown). */
+export function landCore(world: World, p: Player, tx: number, ty: number, commander = true): void {
   // Flatten trees/rubble in the footprint (§4.2).
   for (let y = ty; y < ty + CORE_SIZE; y++) for (let x = tx; x < tx + CORE_SIZE; x++) {
     const i = y * world.map.width + x;
@@ -169,7 +171,7 @@ export function landCore(world: World, p: Player, tx: number, ty: number): void 
   p.stats.dropY = ty + 2;
   p.cameraX = core.x;
   p.cameraY = core.y;
-  spawnCommander(world, p);
+  if (commander) spawnCommander(world, p);
 }
 
 export function spawnCommander(world: World, p: Player): void {
@@ -218,10 +220,13 @@ export function matchflow(world: World): void {
     case 'drop':
       if (world.tick >= world.timers.dropEnd) {
         const res = resolveDrops(world);
+        world.timers.landingStart = world.tick;
         world.timers.landing = world.tick + DROP_RESOLVE_SEC * 20;
         for (const r of res) {
           const p = world.players[r.player];
-          p.dropLand = { tx: r.tx, ty: r.ty };
+          // §3.1 "±0.3 s stagger for drama": each pod hits the ground at its own tick, all before touchdown.
+          const stagger = world.rng.drop.int(2 * POD_STAGGER_TICKS + 1) - POD_STAGGER_TICKS;
+          p.dropLand = { tx: r.tx, ty: r.ty, impactTick: world.tick + POD_DESCENT_TICKS + stagger };
           p.dropRerouted = r.rerouted;
           p.cameraX = (r.tx + 2) * SUB_PER_TILE;
           p.cameraY = (r.ty + 2) * SUB_PER_TILE;
@@ -233,12 +238,19 @@ export function matchflow(world: World): void {
       }
       break;
     case 'landing':
+      // §4.4: impact at 2.5 s (the Core is down and unfolds), commanders launch at touchdown (4.0 s = match clock 0:00).
+      for (const p of world.players) {
+        const at = p.dropLand;
+        if (!p.alive || !at || p.coreId || world.tick < at.impactTick) continue;
+        landCore(world, p, at.tx, at.ty, false);
+        emit(world, { t: 'fx', id: 'pod_impact', x: (at.tx + 2) * SUB_PER_TILE, y: (at.ty + 2) * SUB_PER_TILE, owner: p.id });
+      }
       if (world.tick >= world.timers.landing) {
         for (const p of world.players) {
-          const at = p.dropLand;
-          if (!p.alive || !at) continue;
-          landCore(world, p, at.tx, at.ty);
-          emit(world, { t: 'fx', id: 'pod_impact', x: (at.tx + 2) * SUB_PER_TILE, y: (at.ty + 2) * SUB_PER_TILE, owner: p.id });
+          if (!p.alive || !p.coreId || p.commanderId) continue;
+          spawnCommander(world, p);
+          const cm = world.units.get(p.commanderId);
+          if (cm) emit(world, { t: 'fx', id: 'boost', x: cm.x, y: cm.y, owner: p.id });
         }
         touchdown(world);
       }

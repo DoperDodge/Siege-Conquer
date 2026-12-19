@@ -1,9 +1,28 @@
 // Effects logic (§21.7 step 5, §19.4): explosion choice, scorch fading by dithering, particles, weapon lookup.
 import '@fallpoint/shared';
 import { allUnitDefs } from '@fallpoint/shared';
-import { MASTER_COUNT, TRANSPARENT } from '@fallpoint/shared/data/palette';
+import { MASTER_COUNT, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { Particles, SCORCH_MS, SCORCH_RADII, explosionForSplash, scorchImage, scorchLevel, tracerColors, weaponById } from '../effects';
+import {
+  CORE_BLAST_SHAKE,
+  CRATER_R,
+  IMPACT_SHAKE,
+  Particles,
+  SCORCH_MS,
+  SCORCH_RADII,
+  SHOCK_MS,
+  SHOCK_R0,
+  SHOCK_THICK,
+  SHOCK_WHITE_MS,
+  explosionForSplash,
+  scorchImage,
+  scorchLevel,
+  shockColor,
+  shockRadius,
+  tracerColors,
+  weaponById,
+} from '../effects';
+import { shakeOffset } from '../index';
 
 describe('explosions and tracers', () => {
   it('picks the large sheet from 1.25 tiles of splash up', () => {
@@ -60,5 +79,52 @@ describe('Particles', () => {
     expect(p.x[0]).toBeCloseTo(5, 5);
     p.step(600);
     expect(p.n).toBe(0);
+  });
+});
+
+describe('pod impact (§4.4)', () => {
+  it('grows a 2-px shockwave ring past the crater, white then orange, then removes it', () => {
+    expect(SHOCK_THICK).toBe(2);
+    expect(shockRadius(-1)).toBe(-1);
+    expect(shockRadius(0)).toBe(SHOCK_R0);
+    let last = SHOCK_R0;
+    for (let t = 0; t < SHOCK_MS; t += 7) {
+      const r = shockRadius(t);
+      expect(Number.isInteger(r)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(last);
+      last = r;
+    }
+    expect(last).toBeGreaterThan(CRATER_R);
+    expect(shockRadius(SHOCK_MS)).toBe(-1);
+    expect(shockColor(0)).toBe(P.white);
+    expect(shockColor(SHOCK_WHITE_MS - 1)).toBe(P.white);
+    expect(shockColor(SHOCK_WHITE_MS)).toBe(P.orange);
+  });
+
+  it('stamps a 5×5-tile crater and shakes 3 px → 0 over 0.6 s', () => {
+    expect(CRATER_R * 2).toBe(5 * 16);
+    expect(IMPACT_SHAKE).toEqual({ amp: 3, ms: 600 });
+    expect(CORE_BLAST_SHAKE.amp).toBeLessThan(IMPACT_SHAKE.amp);
+  });
+
+  it('screen shake: whole pixels within the fading amplitude, re-rolled every 33 ms, then still', () => {
+    const sh = { t0: 1000, amp: 3, ms: 600 };
+    const o = { x: 0, y: 0 };
+    let moved = 0;
+    for (let t = 1000; t < 1600; t += 5) {
+      shakeOffset(sh, t, o);
+      const a = 3 * (1 - (t - 1000) / 600);
+      expect(Number.isInteger(o.x) && Number.isInteger(o.y)).toBe(true);
+      expect(Math.abs(o.x)).toBeLessThanOrEqual(Math.ceil(a));
+      expect(Math.abs(o.y)).toBeLessThanOrEqual(Math.ceil(a));
+      if (o.x !== 0 || o.y !== 0) moved++;
+    }
+    expect(moved).toBeGreaterThan(20);
+    // Within one 33-ms step the offset holds (no per-frame jitter).
+    const a = { ...shakeOffset(sh, 1100, o) };
+    expect(shakeOffset(sh, 1100 + 30, { x: 0, y: 0 })).toEqual(a);
+    expect(shakeOffset(sh, 1600, o)).toEqual({ x: 0, y: 0 });
+    expect(shakeOffset(sh, 999, o)).toEqual({ x: 0, y: 0 });
+    expect(shakeOffset(null, 1100, o)).toEqual({ x: 0, y: 0 });
   });
 });

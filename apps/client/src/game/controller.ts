@@ -5,10 +5,12 @@
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
 import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type UnitView } from '@fallpoint/shared/net/index';
+import { orbitArea, orbitFit } from '../hud/layout';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
+import { centreTileAt, nearestPick, orbitPhase, randomPick, shownPick, type OrbitPhase } from './drop';
 import { entitiesInRect } from './hittest';
-import type { Intent, IntentOf } from './intents';
+import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, flightMode, setSelection, type ClientState, type MarkerEntry } from './state';
@@ -19,6 +21,11 @@ const FOLLOW_DEADZONE_PX = 6;
 const FOLLOW_FULL_PX = 64;
 
 const toSub = (px: number) => Math.round(px * SUB_PER_PX);
+
+/** Intents that still mean something in the Orbital View and during the landing (§4.1, §4.4). */
+const ORBIT_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['DropPick', 'DropLock', 'DropRandom', 'Menu', 'Chat', 'OpenChat', 'Cancel', 'Pause', 'Speed', 'Surrender', 'ToggleOverlay']);
+/** Rerouted drop (§4.3 rule 4): the camera pans from your pin to the new spot over this long. */
+export const REROUTE_PAN_MS = 900;
 
 export class GameController {
   private readonly unsub: () => void;
@@ -33,6 +40,10 @@ export class GameController {
   private placementOut: PlacementPreview | undefined;
   private lineOut: PlacementPreview[] = [];
   private pos = { x: 0, y: 0 };
+  /** Orbital View phase last frame (camera hand-overs between the drop, the landing and the match). */
+  private orbit: OrbitPhase | null = null;
+  /** Rerouted landing: the camera pans from the pin to the new spot (world px, start time in ms). */
+  private landPan: { x0: number; y0: number; x1: number; y1: number; t0: number } | null = null;
 
   constructor(
     private readonly client: GameClient,
@@ -58,6 +69,15 @@ export class GameController {
     const c = this.client;
     const st = this.st;
     if (!c.ready) return;
+    const orbit = orbitPhase(c.view);
+    if (orbit !== this.orbit) this.enterOrbit(orbit, now);
+    if (orbit) {
+      this.updateOrbit(orbit, now);
+      prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
+      prune(st.banners, (b) => b.until > now);
+      prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
+      return;
+    }
     const cmdr = c.commander();
     const mode = flightMode(st);
     const cpos = cmdr ? c.interpolatedPos(cmdr.id, now, this.pos) : null;
@@ -138,6 +158,97 @@ export class GameController {
     }
   }
 
+  // ------------------------------------------------------------------------------------------ Orbital View
+  /** Camera hand-over when the drop phase, the landing or the match begins (§4.1, §4.4). */
+  private enterOrbit(next: OrbitPhase | null, now: number): void {
+    const prev = this.orbit;
+    this.orbit = next;
+    const st = this.st;
+    const cam = st.camera;
+    if (next === 'drop') {
+      if (cam.zoom > 0) cam.lastZoom = cam.zoom;
+      cam.zoom = ZOOM_TACTICAL;
+      cam.follow = false;
+      st.overlays.tactical = false;
+      st.placement = null;
+      st.mode = 'normal';
+      setSelection(st, []);
+      return;
+    }
+    if (next === 'landing') {
+      // §4.4 t = 0: the camera is centred on the landing spot at the normal zoom; a rerouted pick pans there from the pin.
+      cam.zoom = cam.zoom > 0 ? cam.zoom : cam.lastZoom > 0 ? cam.lastZoom : ZOOM_MIN;
+      cam.lastZoom = cam.zoom;
+      cam.tacticalPx = 0;
+      st.overlays.tactical = false;
+      const land = this.client.view?.you.drop?.land;
+      if (!land) return;
+      const x1 = (land.tx + 2) * PX_PER_TILE;
+      const y1 = (land.ty + 2) * PX_PER_TILE;
+      const pin = st.drop ?? this.client.view?.you.drop?.pick ?? null;
+      if (land.rerouted && pin && prev === 'drop') {
+        this.landPan = { x0: pin.x * PX_PER_TILE, y0: pin.y * PX_PER_TILE, x1, y1, t0: now };
+        this.setCamera(this.landPan.x0, this.landPan.y0);
+      } else this.setCamera(x1, y1);
+      return;
+    }
+    // The match proper: back to the pixel zoom, the Orbital View's state goes away.
+    this.landPan = null;
+    st.drop = null;
+    if (prev) {
+      cam.tacticalPx = 0;
+      if (cam.zoom === ZOOM_TACTICAL) cam.zoom = cam.lastZoom > 0 ? cam.lastZoom : ZOOM_MIN;
+    }
+  }
+
+  private updateOrbit(orbit: OrbitPhase, now: number): void {
+    const st = this.st;
+    const cam = st.camera;
+    const info = this.client.info;
+    if (orbit === 'drop') {
+      if (!info) return;
+      // The whole map, as big as fits between the HUD panels, centred in the free area (recomputed on resize).
+      const area = orbitArea(st.screen.w, st.screen.h, st.hudScale, st.layout !== 'desktop');
+      const f = orbitFit(area, st.screen.w, st.screen.h, info.mapW, info.mapH);
+      cam.zoom = ZOOM_TACTICAL;
+      cam.tacticalPx = f.k;
+      this.setCamera(f.camX, f.camY);
+      return;
+    }
+    const p = this.landPan;
+    if (!p) return;
+    const t = Math.min(1, Math.max(0, (now - p.t0) / REROUTE_PAN_MS));
+    // Ease in-out so the pan reads as a deliberate move, not a jump.
+    const e = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
+    this.setCamera(p.x0 + (p.x1 - p.x0) * e, p.y0 + (p.y1 - p.y0) * e);
+    if (t >= 1) this.landPan = null;
+  }
+
+  /** The pick shown and sent: the last one we sent this phase, else the server's (reconnects). */
+  private dropPick(): { x: number; y: number; locked: boolean } | null {
+    return shownPick(this.st.drop, this.client.view?.you.drop);
+  }
+
+  /** Pin the Core on the valid centre nearest to tile (cx, cy) (D-CLIENT-26) and tell the server. */
+  private pickDrop(cx: number, cy: number): void {
+    const c = this.client;
+    if (orbitPhase(c.view) !== 'drop' || !c.info) return;
+    if (this.dropPick()?.locked) return;
+    const p = nearestPick(c.info, cx, cy);
+    if (!p) return;
+    this.st.drop = { x: p.x, y: p.y, locked: false };
+    c.send({ t: 'drop_pick', x: p.x, y: p.y });
+  }
+
+  private lockDrop(): void {
+    const c = this.client;
+    if (orbitPhase(c.view) !== 'drop') return;
+    const pick = this.dropPick();
+    if (!pick || pick.locked) return;
+    this.st.drop = { x: pick.x, y: pick.y, locked: true };
+    c.send({ t: 'drop_lock' });
+  }
+
   // ------------------------------------------------------------------------------------------ camera
   private setCamera(x: number, y: number): void {
     this.camFx = x;
@@ -180,7 +291,7 @@ export class GameController {
       const b = this.renderer.screenToWorld(st.screen.w, st.screen.h);
       return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
     }
-    const s = effectiveScale(st.camera.zoom, st.hudScale);
+    const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
     const hw = st.screen.w / s / 2;
     const hh = st.screen.h / s / 2;
     return { x0: st.camera.x - hw, y0: st.camera.y - hh, x1: st.camera.x + hw, y1: st.camera.y + hh };
@@ -267,7 +378,21 @@ export class GameController {
   handle(i: Intent): void {
     const c = this.client;
     const st = this.st;
+    // The Orbital View and the landing have no units, camera or building: only the drop and the menus (§4.1).
+    if (orbitPhase(c.view) && !ORBIT_INTENTS.has(i.t)) return;
     switch (i.t) {
+      case 'DropPick': {
+        const t = centreTileAt(i.x, i.y);
+        return this.pickDrop(t.x, t.y);
+      }
+      case 'DropLock':
+        return this.lockDrop();
+      case 'DropRandom': {
+        if (orbitPhase(c.view) !== 'drop' || !c.info || this.dropPick()?.locked) return;
+        const p = randomPick(c.info);
+        if (p) this.pickDrop(p.x, p.y);
+        return;
+      }
       case 'Select':
         return this.select(i);
       case 'BoxSelect': {
@@ -460,6 +585,8 @@ export class GameController {
         return;
       }
       case 'ToggleOverlay': {
+        // Orbital View: only the scoreboard (the map is already the whole map).
+        if (i.overlay !== 'scoreboard' && orbitPhase(c.view)) return;
         if (i.overlay === 'tactical') {
           const on = i.on ?? st.camera.zoom !== ZOOM_TACTICAL;
           if (on && st.camera.zoom !== ZOOM_TACTICAL) {

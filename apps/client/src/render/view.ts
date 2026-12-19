@@ -52,8 +52,11 @@ export function targetSize(screenW: number, screenH: number, s: number): { w: nu
   return { w: Math.ceil(screenW / s) + 2, h: Math.ceil(screenH / s) + 2 };
 }
 
-/** Fill `g` for a screen size (physical px), camera (world px) and zoom (1..6, 0 = Tactical View). */
-export function computeView(g: ViewGeom, screenW: number, screenH: number, camX: number, camY: number, zoom: number, hudScale: number): ViewGeom {
+/**
+ * Fill `g` for a screen size (physical px), camera (world px) and zoom (1..6, 0 = Tactical View). `tacticalPx` > 0
+ * sets the Tactical View tile size instead of the HUD scale (the Orbital View's fit-to-screen, §4.1).
+ */
+export function computeView(g: ViewGeom, screenW: number, screenH: number, camX: number, camY: number, zoom: number, hudScale: number, tacticalPx = 0): ViewGeom {
   const W = Math.max(1, Math.floor(screenW));
   const H = Math.max(1, Math.floor(screenH));
   const halfW = Math.floor(W / 2);
@@ -76,7 +79,7 @@ export function computeView(g: ViewGeom, screenW: number, screenH: number, camX:
     g.rtW = t.w;
     g.rtH = t.h;
   } else {
-    const k = tacticalTilePx(hudScale);
+    const k = tacticalPx > 0 ? Math.round(tacticalPx) : tacticalTilePx(hudScale);
     g.tactical = true;
     g.scale = k;
     g.pxPerWorld = k / TILE_PX;

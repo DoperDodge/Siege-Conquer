@@ -23,6 +23,8 @@ export interface Camera {
   lastZoom: number;
   /** Camera follows the commander (desktop/tablet F; phone: the commander follows the camera instead). */
   follow: boolean;
+  /** Tactical View tile size in screen px; 0 = from the HUD scale (§18.6). The Orbital View fits the whole map (§4.1). */
+  tacticalPx: number;
 }
 
 export interface Screen {
@@ -151,6 +153,13 @@ export interface ClientState {
   shipLocked: boolean;
   /** Phone long-press manual fire target (world px) or null. */
   manualFire: { x: number; y: number } | null;
+  /**
+   * Orbital View (§4.1): the pick just sent (the tile under the Core's centre) and whether LOCK IN was pressed, shown
+   * before the server echoes them; cleared when the drop phase ends.
+   */
+  drop: { x: number; y: number; locked: boolean } | null;
+  /** Screen shake in progress (§4.4 pod impact; whole world px, render/index.ts), or null. Settings.reduceShake skips it. */
+  shake: { t0: number; amp: number; ms: number } | null;
   menuOpen: boolean;
   chatOpen: { team: boolean } | null;
   /** Local skirmish clock controls (sandbox 1×/2×/4×). */
@@ -172,7 +181,7 @@ export const BANNER_MS = 3500;
 
 export function createClientState(settings: Settings, layout: Layout, screen: Screen, hudScale: number, zoom: number): ClientState {
   return {
-    camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault },
+    camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault, tacticalPx: 0 },
     screen,
     layout,
     preset: settings.preset,
@@ -198,6 +207,8 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     commanderFly: { x: 0, y: 0, boost: false },
     shipLocked: false,
     manualFire: null,
+    drop: null,
+    shake: null,
     menuOpen: false,
     chatOpen: null,
     paused: false,

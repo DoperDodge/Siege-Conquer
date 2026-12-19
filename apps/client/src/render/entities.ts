@@ -13,9 +13,9 @@
 //  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines).
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
-import { PX_PER_TILE, SUB_PER_PX } from '@fallpoint/shared';
+import { DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, TICK_RATE } from '@fallpoint/shared';
 import { SF, UF } from '@fallpoint/shared/net/index';
-import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unitAnim } from './anim';
+import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from './anim';
 import type { RenderCtx } from './context';
 import { SortedDraw, SpriteLayer } from './sprites';
 
@@ -24,6 +24,8 @@ export const PLAN_COVERAGE = 10;
 export const GHOST_COVERAGE = 10;
 export const GHOST_STALE_COVERAGE = 6;
 export const STEALTH_COVERAGE = 8;
+/** Ticks from a pod's impact to touchdown when only the touchdown tick is known (other players' Cores, §4.4). */
+export const UNFOLD_TICKS = DROP_RESOLVE_SEC * TICK_RATE - POD_DESCENT_TICKS;
 
 /** Pickup kind → sheet key (art/effects.ts pickupSheets). */
 export const PICKUP_KEYS: Readonly<Record<string, string>> = {
@@ -130,7 +132,11 @@ export class EntityLayers {
   private drawStructures(ctx: RenderCtx): void {
     const { client, now, cull, frames, dither, art, marks } = ctx;
     const ch = this.choice;
-    for (const s of client.view!.structures) {
+    // Landing (§4.4): Cores play their 6-frame unfold from impact to touchdown (yours on its exact impact tick).
+    const v = client.view!;
+    const drop = v.phase === 'landing' ? v.you.drop : null;
+    const rt = drop ? client.renderTick(now) : 0;
+    for (const s of v.structures) {
       const x = s.tx * PX_PER_TILE;
       const y = s.ty * PX_PER_TILE;
       const w = s.w * PX_PER_TILE;
@@ -144,6 +150,12 @@ export class EntityLayers {
       if (a && !(plan && blinkOff)) {
         const key = a.keys[rot];
         structureAnim(s.state, s.progress, s.hp, s.maxHp, ch);
+        if (drop && s.def === 'core' && (a.anims.unfold ?? 0) > 0) {
+          const impact = drop.land && s.owner === client.me ? drop.land.impactTick : drop.endTick - UNFOLD_TICKS;
+          ch.anim = 'unfold';
+          ch.frame = unfoldFrame(rt, impact, drop.endTick, a.anims.unfold);
+          ch.animate = false;
+        }
         const n = a.anims[ch.anim] ?? 1;
         const fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(s.id)) : ch.frame;
         const f = plan ? dither.frame(key, 'idle', 0, 0, ramp, PLAN_COVERAGE) : frames.get(key, ch.anim, 0, fi, ramp);

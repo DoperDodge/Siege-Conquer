@@ -9,6 +9,7 @@
 //     banners, alerts (feed.ts) · selection panel + command card, control groups, commander Q/E and
 //     relic slots (selection.ts);
 //   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
+//   drop phase and landing (any device) → orbit.ts (the Orbital View panel, then the landing letterbox) + feeds;
 //   all → tooltip, info card, joystick, scoreboard (popups.ts).
 //
 // Input: the HUD owns its pointers (pointer.ts listens on app.canvas). The input module calls
@@ -18,10 +19,12 @@
 import { Container, type Application } from 'pixi.js';
 import type { GameClient } from '../game/client';
 import type { Hud } from '../game/contracts';
+import { orbitPhase } from '../game/drop';
 import type { Layout } from '../game/settings';
 import { HudCtx } from './context';
 import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
-import { computeLayout, toHud, type DesktopLayout, type HudLayout, type PhoneLayout, type Rect } from './layout';
+import { computeLayout, hudCanvas, orbitLayout, toHud, type DesktopLayout, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
+import { OrbitHud } from './orbit';
 import { PhoneHud } from './phone';
 import { HudPointer } from './pointer';
 import { InfoCard, Joystick, Scoreboard, Tooltip } from './popups';
@@ -60,9 +63,10 @@ export class HudImpl implements Hud {
   readonly ui: UiPointerState = { hover: null, pressed: null };
   private readonly pointer: HudPointer | null;
   private readonly pt = { x: 0, y: 0 };
-  layout: HudLayout | null = null;
+  layout: HudLayout | OrbitLayout | null = null;
   private desktop: DesktopParts | null = null;
   phone: PhoneHud | null = null;
+  orbit: OrbitHud | null = null;
   private common: CommonParts | null = null;
   // Layout key (numbers / strings compared each frame, no allocation).
   private kW = -1;
@@ -70,6 +74,7 @@ export class HudImpl implements Hud {
   private kScale = -1;
   private kLayout: Layout | '' = '';
   private kLeft = false;
+  private kOrbit = false;
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
   private lastNow = performance.now();
 
@@ -112,7 +117,14 @@ export class HudImpl implements Hud {
   // ------------------------------------------------------------------------------------------ layout
   private layoutChanged(): boolean {
     const st = this.client.state;
-    return st.screen.w !== this.kW || st.screen.h !== this.kH || st.hudScale !== this.kScale || st.layout !== this.kLayout || st.settings.leftHanded !== this.kLeft;
+    return (
+      st.screen.w !== this.kW ||
+      st.screen.h !== this.kH ||
+      st.hudScale !== this.kScale ||
+      st.layout !== this.kLayout ||
+      st.settings.leftHanded !== this.kLeft ||
+      (orbitPhase(this.client.view) !== null) !== this.kOrbit
+    );
   }
 
   /** Recompute rects; rebuild the component tree only when the layout kind changes. */
@@ -123,15 +135,20 @@ export class HudImpl implements Hud {
     this.kScale = st.hudScale;
     this.kLayout = st.layout;
     this.kLeft = st.settings.leftHanded;
-    const l = computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded });
+    this.kOrbit = orbitPhase(this.client.view) !== null;
+    // The drop phase and the landing replace the whole HUD (§4.1, §4.4).
+    const l: HudLayout | OrbitLayout = this.kOrbit
+      ? orbitLayout(hudCanvas(st.screen.w, st.screen.h, st.hudScale), st.layout !== 'desktop')
+      : computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded });
     const kind = l.kind;
-    const built = this.phone ? 'phone' : this.desktop?.kind ?? null;
+    const built = this.orbit ? 'orbit' : this.phone ? 'phone' : this.desktop?.kind ?? null;
     if (built !== kind) this.build(kind);
     this.layout = l;
     this.ctx.geom = l.canvas;
     this.root.position.set(l.canvas.ox, l.canvas.oy);
     this.root.scale.set(l.canvas.scale);
-    if (l.kind === 'phone') this.layoutPhone(l);
+    if (l.kind === 'orbit') this.orbit!.layout(l);
+    else if (l.kind === 'phone') this.layoutPhone(l);
     else this.layoutDesktop(l);
     const c = this.common!;
     c.feed.layout(l.feed);
@@ -142,10 +159,12 @@ export class HudImpl implements Hud {
     this.pointer?.refreshHover();
   }
 
-  private build(kind: 'desktop' | 'tablet' | 'phone'): void {
+  private build(kind: 'desktop' | 'tablet' | 'phone' | 'orbit'): void {
     this.teardown();
     const ctx = this.ctx;
-    if (kind === 'phone') {
+    if (kind === 'orbit') {
+      this.orbit = new OrbitHud(ctx);
+    } else if (kind === 'phone') {
       this.phone = new PhoneHud(ctx);
     } else {
       const sidebar = new Sidebar(ctx);
@@ -171,8 +190,10 @@ export class HudImpl implements Hud {
   private teardown(): void {
     this.desktop?.sidebar.destroy();
     this.phone?.destroy();
+    this.orbit?.destroy();
     this.desktop = null;
     this.phone = null;
+    this.orbit = null;
     this.common = null;
     this.regions.clear();
     this.ctx.buttons.length = 0;
@@ -222,6 +243,7 @@ export class HudImpl implements Hud {
       d.cmdr.update();
     }
     this.phone?.update(now);
+    this.orbit?.update(now);
     const c = this.common!;
     c.feed.update(now);
     c.chat.update(now);

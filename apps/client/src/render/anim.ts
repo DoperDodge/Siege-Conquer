@@ -99,6 +99,16 @@ export function structureAnim(state: StructureState, progress: number, hp: numbe
   return out;
 }
 
+/**
+ * Core 'unfold' frame during the landing (§4.4: petals open between the pod's impact and touchdown): frame
+ * floor(progress · frames), clamped to 0..frames−1 (the first frame before impact, the last one at touchdown).
+ */
+export function unfoldFrame(renderTick: number, impactTick: number, endTick: number, frames: number): number {
+  if (frames <= 1) return 0;
+  const t = (renderTick - impactTick) / Math.max(1, endTick - impactTick);
+  return Math.max(0, Math.min(frames - 1, Math.floor(t * frames)));
+}
+
 /** Health bar fill color (master index): green above 66%, yellow above 33%, red below. */
 export function healthColor(hp: number, maxHp: number): number {
   const r = maxHp > 0 ? hp / maxHp : 0;

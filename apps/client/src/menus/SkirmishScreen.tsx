@@ -57,7 +57,7 @@ export function SkirmishScreen({ setup, onChange, onStart, onBack }: SkirmishScr
         </div>
         <OptionRow label="Rules" value={setup.mode} options={['royale', 'classic'] as const} format={(m) => (m === 'royale' ? 'Royale' : 'Classic conquest')} onChange={(v) => set('mode', v)} />
         <OptionRow label="Fog of war" value={setup.fog} options={['standard', 'explored', 'off'] as const} format={(f) => (f === 'standard' ? 'Standard' : f === 'explored' ? 'Explored map' : 'Off')} onChange={(v) => set('fog', v)} />
-        <OptionRow label="Drop phase" value={setup.skipDrop} options={[true, false]} format={(v) => (v ? 'Skip (auto-land)' : 'On (auto-pick)')} onChange={(v) => set('skipDrop', v)} />
+        <OptionRow label="Drop phase" value={setup.skipDrop} options={[false, true]} format={(v) => (v ? 'Skip (auto-land)' : 'On (pick your spot)')} onChange={(v) => set('skipDrop', v)} />
         <OptionRow label="Grace period" value={setup.graceSec} options={graceOptions} format={clock} onChange={(v) => set('graceSec', v)} />
         <OptionRow label="Resources" value={setup.startingResources} options={RESOURCES} onChange={(v) => set('startingResources', v)} />
         <div className="fp-actions">

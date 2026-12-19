@@ -8,6 +8,7 @@
 // chords are left to the OS and browser; auto-repeat never re-fires an action; WASD is ignored while
 // Ctrl or Alt is held (so Ctrl+A selects the army instead of flying); Shift boosts only while flying.
 import type { SidebarTab } from '@fallpoint/shared';
+import { orbitPhase } from '../game/drop';
 import type { AbilitySlot } from '../game/intents';
 import type { ControlPreset } from '../game/settings';
 import type { InputMode } from '../game/state';
@@ -221,8 +222,14 @@ export class KeyboardAdapter {
     const { st } = this.ctx;
     const emit = this.ctx.emit;
     const shift = shiftHeld(st, k.shift);
-    if (r.group >= 0) return this.group(r.group, k, shift);
     const a = r.action;
+    // Orbital View (§4.1): Space locks the pick in, R picks a random spot; the menus, chat and scoreboard still work.
+    if (orbitPhase(this.ctx.client.view)) {
+      if (a === 'snap_commander') return emit({ t: 'DropLock' });
+      if (a === 'rotate') return emit({ t: 'DropRandom' });
+      if (r.group >= 0 || (a !== 'cancel' && a !== 'menu' && a !== 'chat_team' && a !== 'chat_all' && a !== 'scoreboard')) return;
+    }
+    if (r.group >= 0) return this.group(r.group, k, shift);
     const tab = TAB_FOR[a];
     if (tab) return emit({ t: 'SidebarTab', tab });
     const slot = ABILITY_FOR[a];

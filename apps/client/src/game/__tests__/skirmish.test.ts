@@ -2,7 +2,7 @@
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
 import { computeHudScale, detectLayout } from '../layout';
-import { DEFAULT_SKIRMISH, parseUrlLaunch, skirmishToConfig } from '../skirmish';
+import { DEFAULT_SKIRMISH, loadSkirmishSetup, parseUrlLaunch, saveSkirmishSetup, skirmishToConfig } from '../skirmish';
 
 describe('skirmishToConfig', () => {
   it('builds an FFA vs bots match with you as player 0', () => {
@@ -15,7 +15,8 @@ describe('skirmishToConfig', () => {
     expect(cfg.init.players[0]).toMatchObject({ id: 0, faction: 'brood', team: 0, color: 0 });
     expect(cfg.init.players.slice(1).every((p) => p.isBot && p.botLevel === 'hard')).toBe(true);
     expect(new Set(cfg.init.players.map((p) => p.team)).size).toBe(4);
-    expect(cfg.init.settings).toMatchObject({ mapId: 'sandbox', fog: 'explored', skipDrop: true, maxPlayers: 4 });
+    expect(cfg.init.settings).toMatchObject({ mapId: 'sandbox', fog: 'explored', skipDrop: false, maxPlayers: 4 });
+    expect(skirmishToConfig({ ...DEFAULT_SKIRMISH, skipDrop: true }, 1).init.settings.skipDrop).toBe(true);
     // Same seed → same lobby.
     expect(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7)).toEqual(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7));
   });
@@ -34,6 +35,32 @@ describe('parseUrlLaunch', () => {
     expect(l.setup).toEqual({ mapId: 'sandbox', bots: 2, graceSec: 0 });
     expect(parseUrlLaunch('?bench=1000').bench).toBe(1000);
     expect(parseUrlLaunch('').skirmish).toBe(false);
+    expect(parseUrlLaunch('?skirmish=1&drop=1').setup.skipDrop).toBe(false);
+    expect(parseUrlLaunch('?skirmish=1&drop=0').setup.skipDrop).toBe(true);
+    expect(parseUrlLaunch('?skirmish=1').setup.skipDrop).toBeUndefined();
+  });
+});
+
+describe('skirmish setup storage', () => {
+  const memory = (init: Record<string, string> = {}) => {
+    const m = new Map(Object.entries(init));
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), map: m };
+  };
+
+  it('plays the drop phase by default (M3: the Orbital View)', () => {
+    expect(DEFAULT_SKIRMISH.skipDrop).toBe(false);
+    expect(loadSkirmishSetup(memory()).skipDrop).toBe(false);
+  });
+
+  it('round-trips a saved setup', () => {
+    const store = memory();
+    saveSkirmishSetup({ ...DEFAULT_SKIRMISH, bots: 3, skipDrop: true, mapId: 'sandbox' }, store);
+    expect(loadSkirmishSetup(store)).toMatchObject({ bots: 3, skipDrop: true, mapId: 'sandbox' });
+  });
+
+  it('keeps v1 preferences but not the old skip-the-drop default', () => {
+    const store = memory({ 'fallpoint.skirmish.v1': JSON.stringify({ ...DEFAULT_SKIRMISH, bots: 2, fog: 'off', skipDrop: true }) });
+    expect(loadSkirmishSetup(store)).toMatchObject({ bots: 2, fog: 'off', skipDrop: false });
   });
 });
 

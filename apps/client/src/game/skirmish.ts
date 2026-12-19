@@ -15,7 +15,7 @@ export interface SkirmishSetup {
   /** Rule set: Royale (BR extras) or Classic Conquest (§14.1). */
   mode: 'royale' | 'classic';
   fog: 'standard' | 'explored' | 'off';
-  /** Skip the drop phase (cores auto-placed). Default on in M1: the drop UI arrives in M3. */
+  /** Skip the drop phase (cores auto-placed, §4.3 rule 5). Off by default since M3 (the Orbital View, §4.1). */
   skipDrop: boolean;
   /** Grace period seconds (§14.2: 3:00–10:00; 0 allowed for sandbox testing via URL). */
   graceSec: number;
@@ -30,7 +30,7 @@ export const DEFAULT_SKIRMISH: SkirmishSetup = {
   botLevel: 'normal',
   mode: 'royale',
   fog: 'standard',
-  skipDrop: true,
+  skipDrop: false,
   graceSec: 300,
   startingResources: 'normal',
   playerName: 'Commander',
@@ -38,7 +38,9 @@ export const DEFAULT_SKIRMISH: SkirmishSetup = {
 
 export const GRACE_OPTIONS = [180, 240, 300, 360, 420, 480, 540, 600];
 export const BOT_LEVELS: BotLevel[] = ['easy', 'normal', 'hard', 'brutal'];
-const SKIRMISH_KEY = 'fallpoint.skirmish.v1';
+const SKIRMISH_KEY = 'fallpoint.skirmish.v2';
+/** v1 was saved while the drop phase had no UI (skipped by default): everything carries over except skipDrop. */
+const LEGACY_SKIRMISH_KEY = 'fallpoint.skirmish.v1';
 
 /** Maps offered in the picker: every registered map (the sandbox included for M1). */
 export function skirmishMaps(): { id: string; name: string; maxPlayers: number; size: string }[] {
@@ -139,7 +141,9 @@ export function parseUrlLaunch(search: string): UrlLaunch {
   if (fog === 'standard' || fog === 'explored' || fog === 'off') setup.fog = fog;
   const grace = num('grace');
   if (grace !== null) setup.graceSec = grace;
-  if (q.get('drop') === '1') setup.skipDrop = false;
+  const drop = q.get('drop');
+  if (drop === '1') setup.skipDrop = false;
+  else if (drop === '0') setup.skipDrop = true;
   const speed = num('speed');
   return {
     skirmish: q.get('skirmish') === '1',
@@ -154,7 +158,14 @@ export function parseUrlLaunch(search: string): UrlLaunch {
 export function loadSkirmishSetup(store: KeyValueStore | null = safeLocalStorage()): SkirmishSetup {
   try {
     const raw = store?.getItem(SKIRMISH_KEY);
-    const s = raw ? (JSON.parse(raw) as Partial<SkirmishSetup>) : {};
+    let s: Partial<SkirmishSetup> = raw ? (JSON.parse(raw) as Partial<SkirmishSetup>) : {};
+    if (!raw) {
+      const old = store?.getItem(LEGACY_SKIRMISH_KEY);
+      if (old) {
+        s = JSON.parse(old) as Partial<SkirmishSetup>;
+        delete s.skipDrop;
+      }
+    }
     const out = { ...DEFAULT_SKIRMISH };
     for (const k of Object.keys(DEFAULT_SKIRMISH) as (keyof SkirmishSetup)[]) {
       if (s[k] !== undefined && typeof s[k] === typeof DEFAULT_SKIRMISH[k]) (out as Record<string, unknown>)[k] = s[k];

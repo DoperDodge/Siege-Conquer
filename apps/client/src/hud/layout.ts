@@ -716,6 +716,153 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
   };
 }
 
+// ------------------------------------------------------------------------------------------ Orbital View
+/** Orbital View side panel width (HUD px): the sidebar's, so the drop panel sits where the sidebar will be (§4.1). */
+export const ORBIT_SIDE_W = SIDEBAR_W;
+/** Gap between the map and the canvas edges / panel (HUD px). */
+export const ORBIT_MARGIN = 4;
+
+/** Drop-phase HUD (§4.1): one panel with the title, countdown, pick status, RANDOM SPOT, LOCK IN and a hint. */
+export interface OrbitLayout {
+  kind: 'orbit';
+  canvas: HudCanvas;
+  /** The panel is a column right of the map (wide canvases) instead of a strip under it (tall ones). */
+  side: boolean;
+  touch: boolean;
+  panel: Rect;
+  /** Title (body font): its anchor; centred in the side panel, left-aligned in the strip. */
+  title: { x: number; y: number; align: 'left' | 'center' };
+  /** Countdown (header font at 2×). */
+  timer: { x: number; y: number; align: 'right' | 'center' };
+  /** Pick status line (body font). */
+  status: { x: number; y: number; align: 'left' | 'center' };
+  random: Rect;
+  lock: Rect;
+  /** Map legend (sky = may land, red = may not): two lines in the side panel, one in the strip. */
+  legend: { x: number; y: number; align: 'left' | 'center'; lines: number };
+  /** Hint text: anchor, wrap width and how many lines fit. */
+  hint: { x: number; y: number; w: number; align: 'left' | 'center'; lines: number };
+  controls: ControlRects;
+  /** Free area the map is fitted into (HUD px). */
+  map: Rect;
+  /** Landing letterbox bar height (§4.4: the landing plays as a short cutscene). */
+  barH: number;
+  feed: FeedAnchor;
+  chat: FeedAnchor;
+  alerts: AlertAnchor;
+  banner: { cx: number; y: number };
+  popupArea: Rect;
+}
+
+/** Height of the timer (header font at 2×). */
+const ORBIT_TIMER_H = 18;
+/** Body font line height (text.ts FONT_METRICS.body.lineH). */
+const ORBIT_LINE_H = 9;
+
+export function orbitLayout(canvas: HudCanvas, touch: boolean): OrbitLayout {
+  const { W, H } = canvas;
+  const m = ORBIT_MARGIN;
+  const bh = touch ? 24 : 18;
+  const ch = touch ? 16 : 13;
+  const sideW = ORBIT_SIDE_W;
+  // Strip under the map: title + timer row, status row, buttons, two hint lines.
+  const stripH = 4 + ORBIT_TIMER_H + 3 + 9 + 3 + bh + 4 + 18 + 2;
+  const topH = ch + 2 * m;
+  // Pick the arrangement that leaves the bigger square for the (usually square) map.
+  const sideFit = Math.min(W - sideW - 2 * m, H - 2 * m);
+  const stripFit = Math.min(W - 2 * m, H - stripH - topH - m);
+  const side = sideFit >= stripFit;
+  let panel: Rect;
+  let map: Rect;
+  let title: OrbitLayout['title'];
+  let timer: OrbitLayout['timer'];
+  let status: OrbitLayout['status'];
+  let random: Rect;
+  let lock: Rect;
+  let legend: OrbitLayout['legend'];
+  let hint: OrbitLayout['hint'];
+  let controls: ControlRects;
+  if (side) {
+    panel = rect(W - sideW, 0, sideW, H);
+    const cx = panel.x + Math.floor(sideW / 2);
+    const pad = 6;
+    title = { x: cx, y: 7, align: 'center' };
+    timer = { x: cx, y: 20, align: 'center' };
+    status = { x: cx, y: 20 + ORBIT_TIMER_H + 5, align: 'center' };
+    const by = status.y + 13;
+    random = rect(panel.x + pad, by, sideW - 2 * pad, bh);
+    lock = rect(panel.x + pad, by + bh + 4, sideW - 2 * pad, bh);
+    legend = { x: cx, y: lock.y + bh + 8, align: 'center', lines: 2 };
+    controls = controlStrip(W - pad, H - ch - pad, ch, touch ? 20 : 16, touch ? 20 : 16, touch ? 36 : 30);
+    const hy = legend.y + 2 * ORBIT_LINE_H + 6;
+    hint = { x: cx, y: hy, w: sideW - 2 * pad, align: 'center', lines: Math.max(0, Math.floor((controls.pause.y - 6 - hy + 2) / ORBIT_LINE_H)) };
+    map = rect(m, m, W - sideW - 2 * m, H - 2 * m);
+  } else {
+    panel = rect(0, H - stripH, W, stripH);
+    const y = panel.y + 4;
+    title = { x: 6, y: y + 6, align: 'left' };
+    timer = { x: W - 6, y, align: 'right' };
+    status = { x: 6, y: y + ORBIT_TIMER_H + 3, align: 'left' };
+    const by = status.y + 12;
+    const bw = Math.floor((W - 12 - 6) / 2);
+    random = rect(6, by, bw, bh);
+    lock = rect(W - 6 - bw, by, bw, bh);
+    hint = { x: 6, y: by + bh + 5, w: W - 12, align: 'left', lines: 1 };
+    legend = { x: 6, y: hint.y + ORBIT_LINE_H, align: 'left', lines: 1 };
+    controls = controlStrip(W - m, m, ch, touch ? 20 : 16, touch ? 20 : 16, touch ? 36 : 30);
+    map = rect(m, topH, W - 2 * m, panel.y - topH - m);
+  }
+  return {
+    kind: 'orbit',
+    canvas,
+    side,
+    touch,
+    panel,
+    title,
+    timer,
+    status,
+    random,
+    lock,
+    legend,
+    hint,
+    controls,
+    map,
+    barH: Math.max(14, Math.round(H / 9)),
+    feed: { x: map.x + map.w - 2, y: map.y + 2, align: 'right', maxLines: 4 },
+    chat: { x: map.x + 2, y: map.y + map.h - 12, align: 'left', maxLines: 5, w: Math.max(40, Math.min(260, map.w - 8)) },
+    alerts: { x: map.x + 2, y: map.y + 2, w: 132, itemH: touch ? 16 : 12, maxItems: 3, align: 'left' },
+    banner: { cx: map.x + Math.floor(map.w / 2), y: map.y + Math.floor(map.h * 0.18) },
+    popupArea: rect(map.x + 4, map.y + 4, Math.max(1, map.w - 8), Math.max(1, map.h - 8)),
+  };
+}
+
+/**
+ * Orbital View tile size in screen px (§4.1: the whole map, as big as fits the free area, an integer so every tile
+ * is an exact block) and the camera that centres the map in that area. `area` is in screen px.
+ */
+export function orbitFit(
+  area: Rect,
+  screenW: number,
+  screenH: number,
+  mapW: number,
+  mapH: number,
+): { k: number; camX: number; camY: number } {
+  const k = Math.max(2, Math.min(24, Math.floor(Math.min(area.w / Math.max(1, mapW), area.h / Math.max(1, mapH)))));
+  // render/view.ts puts world px 0 at floor(W / 2) − round(camX · k / 16): pick the origin that centres the map.
+  const originX = Math.round(area.x + (area.w - mapW * k) / 2);
+  const originY = Math.round(area.y + (area.h - mapH * k) / 2);
+  const halfW = Math.floor(Math.max(1, Math.floor(screenW)) / 2);
+  const halfH = Math.floor(Math.max(1, Math.floor(screenH)) / 2);
+  return { k, camX: ((halfW - originX) * 16) / k, camY: ((halfH - originY) * 16) / k };
+}
+
+/** Orbital View map area in screen px for a screen, HUD scale and layout kind. */
+export function orbitArea(screenW: number, screenH: number, hudScale: number, touch: boolean): Rect {
+  const c = hudCanvas(screenW, screenH, hudScale);
+  const a = orbitLayout(c, touch).map;
+  return rect(c.ox + a.x * c.scale, c.oy + a.y * c.scale, a.w * c.scale, a.h * c.scale);
+}
+
 /** Every opaque panel / button rect of a layout that is always present (static hit areas). */
 export function staticRects(l: HudLayout): Rect[] {
   if (l.kind === 'phone') {

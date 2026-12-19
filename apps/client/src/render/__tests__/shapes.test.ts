@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { circleOutline, lineRuns, ringImage, stringImage } from '../shapes';
+import { annulusRuns, circleOutline, lineRuns, ringImage, stringImage } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -91,5 +91,69 @@ describe('stringImage', () => {
     const img = stringImage(['.o.', 'oxo'], { o: 0, x: 9 });
     expect([img.w, img.h]).toEqual([3, 2]);
     expect(Array.from(img.px)).toEqual([TRANSPARENT, 0, TRANSPARENT, 0, 9, 0]);
+  });
+});
+
+describe('annulus runs (§4.4 impact shockwave)', () => {
+  function ring(cx: number, cy: number, r: number, thick: number): Set<string> {
+    const s = new Set<string>();
+    annulusRuns(cx, cy, r, thick, (x, y, len) => {
+      expect(len).toBeGreaterThan(0);
+      for (let i = 0; i < len; i++) {
+        const k = `${x + i},${y}`;
+        expect(s.has(k)).toBe(false); // runs never overlap
+        s.add(k);
+      }
+    });
+    return s;
+  }
+
+  function connected(s: Set<string>, diagonal: boolean): boolean {
+    const todo = [s.values().next().value as string];
+    const seen = new Set(todo);
+    const steps = diagonal ? [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    while (todo.length) {
+      const [x, y] = todo.pop()!.split(',').map(Number);
+      for (const [dx, dy] of steps) {
+        const k = `${x + dx},${y + dy}`;
+        if (s.has(k) && !seen.has(k)) {
+          seen.add(k);
+          todo.push(k);
+        }
+      }
+    }
+    return seen.size === s.size;
+  }
+
+  it('covers exactly the pixels whose centres lie between radii r − thick + ½ and r + ½', () => {
+    for (const r of [1, 2, 3, 5, 8, 13, 30, 62]) {
+      for (const thick of [1, 2, 3, 6]) {
+        const ri = Math.max(0, r - thick);
+        const want = new Set<string>();
+        for (let y = -r - 1; y <= r + 1; y++) {
+          for (let x = -r - 1; x <= r + 1; x++) {
+            const d2 = x * x + y * y;
+            if (d2 <= (r + 0.5) ** 2 && (ri === 0 || d2 > (ri + 0.5) ** 2)) want.add(`${x},${y}`);
+          }
+        }
+        expect(ring(0, 0, r, thick)).toEqual(want);
+      }
+    }
+  });
+
+  it('is gap-free: a 1-px ring is 8-connected, a 2-px one 4-connected (no holes at the diagonals)', () => {
+    for (const r of [3, 6, 9, 17, 40, 62]) {
+      expect(connected(ring(0, 0, r, 1), true)).toBe(true);
+      expect(connected(ring(0, 0, r, 2), false)).toBe(true);
+    }
+  });
+
+  it('snaps the centre and radius to whole pixels', () => {
+    const a = ring(10.4, -3.6, 8.2, 2);
+    const b = [...ring(0, 0, 8, 2)].map((k) => {
+      const [x, y] = k.split(',').map(Number);
+      return `${x + 10},${y - 4}`;
+    });
+    expect(a).toEqual(new Set(b));
   });
 });

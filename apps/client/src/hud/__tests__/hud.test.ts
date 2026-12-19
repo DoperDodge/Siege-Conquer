@@ -13,7 +13,7 @@ import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
 import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { HudImpl, createHud } from '../index';
-import type { DesktopLayout, PhoneLayout, Rect } from '../layout';
+import type { DesktopLayout, OrbitLayout, PhoneLayout, Rect } from '../layout';
 
 const W = 64;
 const H = 64;
@@ -375,4 +375,58 @@ describe('HUD interactions → intents', () => {
     const mid = phys({ x: 300, y: 150, w: 0, h: 0 });
     expect(hud.hitTest(mid.x, mid.y)).toBe(false);
   });
+});
+
+describe('Orbital View HUD (§4.1, §4.4)', () => {
+  function dropView(tick: number, phase: 'drop' | 'landing', drop: Record<string, unknown>): ViewSnapshot {
+    const v = view(tick);
+    return { ...v, phase, units: [], structures: [], you: { ...v.you, coreId: 0, commanderId: 0, drop: { endTick: 600, pick: null, locked: false, pins: [], land: null, ...drop } } } as unknown as ViewSnapshot;
+  }
+
+  for (const [layout, w, h] of [['desktop', 1280, 720], ['phone', 844, 390], ['phone', 390, 844]] as const) {
+    it(`${layout} ${w}×${h}: drop panel, RANDOM SPOT / LOCK IN, landing letterbox, then the match HUD again`, () => {
+      const { hud, t, frame, click, history, phys, canvas } = setup(layout, w, h);
+      const before = hud.layout!.kind;
+      const regions = hud.regions.size;
+      const listeners = canvas.listenerCount;
+      t.views.emit(dropView(3, 'drop', {}));
+      frame();
+      expect(hud.layout!.kind).toBe('orbit');
+      expect(hud.orbit).not.toBeNull();
+      const l = hud.layout as OrbitLayout;
+      expect(l.side).toBe(w > h);
+      expect(l.touch).toBe(layout !== 'desktop');
+      const p = phys(l.panel);
+      expect(hud.hitTest(p.x, p.y)).toBe(true);
+      const m = phys(l.map);
+      expect(hud.hitTest(m.x, m.y)).toBe(false); // the map is the renderer's: clicks go to the input module
+      // LOCK IN needs a pick first.
+      click(l.lock);
+      expect(history.filter((i) => i.t === 'DropLock')).toHaveLength(0);
+      click(l.random);
+      expect(history.filter((i) => i.t === 'DropRandom')).toHaveLength(1);
+      t.views.emit(dropView(4, 'drop', { pick: { x: 20, y: 20 } }));
+      frame();
+      click(l.lock);
+      expect(history.filter((i) => i.t === 'DropLock')).toHaveLength(1);
+      // Locked: both buttons stop answering.
+      t.views.emit(dropView(5, 'drop', { pick: { x: 20, y: 20 }, locked: true }));
+      frame();
+      click(l.lock);
+      click(l.random);
+      expect(history.filter((i) => i.t === 'DropLock' || i.t === 'DropRandom')).toHaveLength(2);
+      // Landing: the panel goes, nothing on screen takes the pointer but the clock controls.
+      t.views.emit(dropView(6, 'landing', { endTick: 680, pick: { x: 20, y: 20 }, locked: true, land: { tx: 18, ty: 18, rerouted: true, startTick: 600, impactTick: 650 } }));
+      frame();
+      expect(hud.layout!.kind).toBe('orbit');
+      expect(hud.hitTest(p.x, p.y)).toBe(false);
+      // Touchdown: the match HUD comes back, with no leaked regions or listeners.
+      t.views.emit(view(7));
+      frame();
+      expect(hud.layout!.kind).toBe(before);
+      expect(hud.orbit).toBeNull();
+      expect(hud.regions.size).toBe(regions);
+      expect(canvas.listenerCount).toBe(listeners);
+    });
+  }
 });

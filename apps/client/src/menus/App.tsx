@@ -62,7 +62,8 @@ function flag(on?: boolean): boolean {
 
 function initialScreen(launch: UrlLaunch, setup: SkirmishSetup, links: UrlLinks | null): Screen {
   if (launch.bench > 0) {
-    const cfg = skirmishToConfig({ ...setup, mapId: launch.setup.mapId ?? 'sandbox', bots: 1, ...launch.setup }, launch.seed ?? 1);
+    // The benchmark measures the match view: no drop phase (the Orbital View would replace the scene).
+    const cfg = skirmishToConfig({ ...setup, mapId: launch.setup.mapId ?? 'sandbox', bots: 1, ...launch.setup, skipDrop: true }, launch.seed ?? 1);
     return { k: 'match', source: { kind: 'local', config: cfg, bench: launch.bench, noWorker: launch.noWorker, speed: launch.speed }, id: ++matchSeq };
   }
   if (launch.skirmish) {

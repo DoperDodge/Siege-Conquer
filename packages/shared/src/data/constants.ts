@@ -8,6 +8,9 @@ export type SizeClass = 'S' | 'M' | 'L' | 'XL';
 // ---------------------------------------------------------------- Match flow (§3)
 export const DROP_PHASE_SEC = 30;
 export const DROP_RESOLVE_SEC = 4; // −0:04 → 0:00 landing animation
+/** §4.4: pods hit the ground 2.5 s into the landing (±0.3 s per player, §3.1), cores unfold until touchdown. */
+export const POD_DESCENT_TICKS = 50;
+export const POD_STAGGER_TICKS = 6;
 export const LANDING_ANIM_SEC = 4;
 export const GRACE_DEFAULT_SEC = 300;
 export const GRACE_MIN_SEC = 180;

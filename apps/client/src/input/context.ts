@@ -76,7 +76,7 @@ export function createContext(client: GameClient, renderer: Pick<Renderer, 'scre
       scratch.y = w.y;
       return scratch;
     },
-    scale: () => effectiveScale(st.camera.zoom, st.hudScale),
+    scale: () => effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx),
     hudHit: (sx, sy) => hud.hitTest(sx, sy),
     now: () => client.now(),
   };

@@ -69,7 +69,7 @@ export class HudCtx {
     const st = this.st;
     if (st.camera.zoom <= 0) return null;
     const p = this.toScreen(hx, hy);
-    const s = effectiveScale(st.camera.zoom, st.hudScale);
+    const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
     return { x: st.camera.x + (p.sx - st.screen.w / 2) / s, y: st.camera.y + (p.sy - st.screen.h / 2) / s };
   }
 

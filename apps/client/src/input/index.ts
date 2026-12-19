@@ -30,6 +30,7 @@ import { ContinuousOutput } from './continuous';
 import { HoverTracker } from './hover';
 import { KeyboardAdapter, keyboardLockApi, lockCodes, type KeyIn } from './keyboard';
 import { MouseAdapter } from './mouse';
+import { OrbitInput } from './orbit';
 import { PencilAdapter } from './pencil';
 import { TouchAdapter } from './touch';
 
@@ -57,6 +58,8 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
   const touch = new TouchAdapter(ctx, hover);
   const pencil = new PencilAdapter(ctx, hover);
   const cameo = new CameoDrag(ctx, hover);
+  // The drop phase and the landing (§4.1, §4.4): presses on the map pick a landing spot instead.
+  const orbit = new OrbitInput(ctx, hover);
   const aimPt = { x: 0, y: 0 };
   const keyboard = new KeyboardAdapter(ctx, {
     aim(out) {
@@ -127,6 +130,7 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
       if (st.infoCard) st.infoCard = null;
     }
     if (!st.chatOpen && document.activeElement !== canvas) canvas.focus({ preventScroll: true });
+    if (orbit.active()) return orbit.down(p);
     adapterFor(p.kind).down(p);
   };
 
@@ -137,6 +141,7 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
       else if (p.kind === 'pen') pencil.hover(p);
     }
     if (cameo.owns(p.id)) return cameo.move(p);
+    if (orbit.owns(p.id)) return orbit.move(p);
     if (p.kind === 'mouse') {
       // Pointer Events chords: a second button pressed or released while one is held.
       if (e.button >= 0) mouse.chord(p);
@@ -149,12 +154,14 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
   const onPointerUp = (e: PointerEvent) => {
     const p = fill(e);
     if (cameo.owns(p.id)) return cameo.up(p);
+    if (orbit.owns(p.id)) return orbit.up(p);
     adapterFor(p.kind).up(p);
   };
 
   const onPointerCancel = (e: PointerEvent) => {
     const p = fill(e);
     if (cameo.owns(p.id)) return cameo.cancel(p);
+    if (orbit.owns(p.id)) return orbit.cancel(p);
     adapterFor(p.kind).cancel(p);
   };
 
@@ -166,6 +173,7 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
 
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    if (orbit.active()) return; // the Orbital View always shows the whole map
     const x = ((e.clientX - rectL) * st.screen.w) / rectW;
     const y = ((e.clientY - rectT) * st.screen.h) / rectH;
     // ctrlKey wheel = trackpad pinch (Chromium, Firefox, Safari) or Ctrl+wheel: both zoom.
@@ -202,6 +210,7 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
     touch.reset();
     pencil.reset();
     cameo.reset();
+    orbit.reset();
     continuous.stop();
   };
   const onBlur = () => releaseAll();
@@ -278,6 +287,7 @@ export function createInput(canvas: HTMLCanvasElement, client: GameClient, rende
       mouse.reset();
       touch.reset();
       pencil.reset();
+      orbit.reset();
       cameo.destroy();
       hover.reset();
       st.dragBox = null;

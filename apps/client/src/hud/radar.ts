@@ -296,7 +296,7 @@ export class Radar {
   /** Camera rectangle. Drawn over the static too: it's the viewer's own camera, not intel (D: radar offline). */
   private updateCamera(): void {
     const st = this.client.state;
-    const s = effectiveScale(st.camera.zoom, st.hudScale);
+    const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
     const hw = st.screen.w / s / 2;
     const hh = st.screen.h / s / 2;
     const a = worldToRadar(this.geom, st.camera.x - hw, st.camera.y - hh);

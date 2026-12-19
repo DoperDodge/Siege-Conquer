@@ -13,9 +13,13 @@
 //    capped per device (§21.7 "particle caps").
 //  - Decals (§19.4): scorch marks / craters under explosions fade out by ordered dithering over 30 s (no alpha);
 //    infantry play their 'die' animation and stay as corpses for a few seconds, then dither out.
+//  - Pod impact (§4.4): a 2-px shockwave ring (white → orange → gone), the dust plume sheet, dust and debris, a
+//    3 px → 0 screen shake over 0.6 s (ClientState.shake; off with Settings.reduceShake) and a permanent 5×5-tile
+//    crater. Craters are also stamped under every Core the client sees (fx only reach viewers who can see them,
+//    §21.5, so a base scouted later still sits in its crater). Core explosions shake the screen a little too.
 //  - Builder / mining beams recorded by the entity pass: 1-px marching-dash lines.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
-import { SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
+import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
 import { UF } from '@fallpoint/shared/net/index';
@@ -25,7 +29,7 @@ import { indexedTexture } from '../assets/art';
 import { loopFrame, phaseOf, sheetDir } from './anim';
 import type { RenderCtx } from './context';
 import type { Beam } from './entities';
-import { lineRuns } from './shapes';
+import { annulusRuns, lineRuns } from './shapes';
 import { SpriteLayer, type Swatches } from './sprites';
 import { tileHash } from './tiles';
 
@@ -103,6 +107,27 @@ export function scorchImage(r: number, level: number): IndexedImage {
   return { w, h: w, px };
 }
 
+/** Pod impact (§4.4): shockwave ring radius r(t) = R0 + t·SPEED px, white then orange, gone after SHOCK_MS. */
+export const SHOCK_R0 = 8;
+export const SHOCK_SPEED = 0.13;
+export const SHOCK_WHITE_MS = 180;
+export const SHOCK_MS = 420;
+export const SHOCK_THICK = 2;
+/** Shockwave radius (px) at `ageMs`, or −1 once gone. */
+export function shockRadius(ageMs: number): number {
+  if (ageMs < 0 || ageMs >= SHOCK_MS) return -1;
+  return Math.round(SHOCK_R0 + ageMs * SHOCK_SPEED);
+}
+/** Shockwave color at `ageMs` (palette white → orange). */
+export function shockColor(ageMs: number): number {
+  return ageMs < SHOCK_WHITE_MS ? P.white : P.orange;
+}
+/** Landing crater radius (px): the 5×5-tile scorch of §4.4, permanent. */
+export const CRATER_R = (5 * PX_PER_TILE) / 2;
+/** Screen shakes (§4.4: 3 px → 0 over 0.6 s at impact; a Core explosion a bit less). */
+export const IMPACT_SHAKE = { amp: 3, ms: 600 } as const;
+export const CORE_BLAST_SHAKE = { amp: 2, ms: 450 } as const;
+
 // ------------------------------------------------------------------------------------------ colors
 const FIRE: readonly number[] = [P.white, P.paleYellow, P.yellow, P.amber, P.orange, P.redOrange];
 const DEBRIS: readonly number[] = [P.night, P.slate, P.steel, P.plumGrey];
@@ -152,9 +177,17 @@ interface Scorch {
   t0: number;
 }
 
+interface Shock {
+  x: number;
+  y: number;
+  t0: number;
+}
+
 const MAX_ANIMS = 384;
 const MAX_LINES = 192;
 const MAX_SCORCH = 96;
+const MAX_SHOCKS = 16;
+const MAX_CRATERS = 48;
 /** Particle caps (§21.7 "particle caps"): desktop / touch devices; halved by the battery saver. */
 export const PARTICLES_DESKTOP = 512;
 export const PARTICLES_TOUCH = 256;
@@ -255,6 +288,12 @@ export class EffectsLayer {
   private readonly scorches: Scorch[] = [];
   private scorchHead = 0;
   private readonly scorchTex: Texture[][];
+  private readonly shocks: Shock[] = [];
+  private readonly craters: { x: number; y: number }[] = [];
+  private craterHead = 0;
+  private craterTex: Texture | null = null;
+  /** Snapshot tick last scanned for Cores (craters). */
+  private craterTick = -1;
   private readonly projKeys = new Map<string, string>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
@@ -283,7 +322,16 @@ export class EffectsLayer {
     this.lineCount = 0;
     this.scorches.length = 0;
     this.scorchHead = 0;
+    this.shocks.length = 0;
+    this.craters.length = 0;
+    this.craterHead = 0;
+    this.craterTick = -1;
     this.particles.clear();
+  }
+
+  /** Craters on the map (tests / stats). */
+  get craterCount(): number {
+    return this.craters.length;
   }
 
   // ---------------------------------------------------------------------------------------- spawning
@@ -346,6 +394,37 @@ export class EffectsLayer {
       e.size = s;
       e.t0 = t0;
     }
+  }
+
+  /** A permanent landing crater centred at (x, y) px (one per spot; the oldest is reused past MAX_CRATERS). */
+  private addCrater(x: number, y: number): void {
+    x = Math.round(x);
+    y = Math.round(y);
+    for (const c of this.craters) if (Math.abs(c.x - x) <= 2 && Math.abs(c.y - y) <= 2) return;
+    if (this.craters.length < MAX_CRATERS) this.craters.push({ x, y });
+    else {
+      const e = this.craters[this.craterHead];
+      this.craterHead = (this.craterHead + 1) % MAX_CRATERS;
+      e.x = x;
+      e.y = y;
+    }
+  }
+
+  private addShock(x: number, y: number, t0: number): void {
+    if (this.shocks.length >= MAX_SHOCKS) this.shocks.shift();
+    this.shocks.push({ x: Math.round(x), y: Math.round(y), t0 });
+  }
+
+  /** Start a screen shake unless the player turned shake off or a stronger one is still running. */
+  private shake(ctx: RenderCtx, amp: number, ms: number): void {
+    const st = ctx.st;
+    if (st.settings.reduceShake) return;
+    const cur = st.shake;
+    if (cur) {
+      const age = ctx.now - cur.t0;
+      if (age >= 0 && age < cur.ms && cur.amp * (1 - age / cur.ms) > amp) return;
+    }
+    st.shake = { t0: ctx.now, amp, ms };
   }
 
   /** `n` particles from (x, y): speed in px/s, life in ms, colors picked from `colors`, the first ones 2×2. */
@@ -434,6 +513,7 @@ export class EffectsLayer {
           this.burst(x, y, 40, FIRE, 110, 900, 80);
           this.burst(x, y, 20, DEBRIS, 90, 1100, 160);
           this.addScorch(x, y, 4, now);
+          this.shake(ctx, CORE_BLAST_SHAKE.amp, CORE_BLAST_SHAKE.ms);
           break;
         case 'shield_hit':
           this.burst(x, y, 4, SHIELD, 40, 260);
@@ -480,10 +560,13 @@ export class EffectsLayer {
           this.fx(ctx, 'fx/flare', x, y, now);
           break;
         case 'pod_impact':
-          this.fx(ctx, 'fx/explosion_large', x, y, now);
-          this.fx(ctx, 'fx/shockwave', x, y, now);
-          this.burst(x, y, 24, DUST, 90, 700, 90);
-          this.addScorch(x, y, 3, now);
+          // §4.4: shockwave ring, dust plume, permanent crater, shake (the Core's unfold is the entity pass).
+          this.addShock(x, y, now);
+          this.fx(ctx, 'fx/dust_plume', x, y, now);
+          this.burst(x, y, 28, DUST, 95, 800, 90);
+          this.burst(x, y, 10, DEBRIS, 70, 900, 160, 20);
+          this.addCrater(x, y);
+          this.shake(ctx, IMPACT_SHAKE.amp, IMPACT_SHAKE.ms);
           break;
         case 'veil_shatter':
           break; // global (HUD banner / audio)
@@ -601,7 +684,21 @@ export class EffectsLayer {
     decals.begin();
     layer.begin();
 
-    // Scorches and craters (fading by dither levels).
+    // Landing craters (permanent): one under every Core seen (scanned once per snapshot) or impact watched.
+    const snap = ctx.client.view;
+    if (snap && snap.tick !== this.craterTick) {
+      this.craterTick = snap.tick;
+      for (const s of snap.structures) if (s.def === 'core') this.addCrater((s.tx + s.w / 2) * PX_PER_TILE, (s.ty + s.h / 2) * PX_PER_TILE);
+    }
+    if (this.craters.length) {
+      const tex = (this.craterTex ??= indexedTexture(scorchImage(CRATER_R, 16)));
+      for (const cr of this.craters) {
+        if (cr.x + CRATER_R < c.x0 || cr.x - CRATER_R > c.x1 || cr.y + CRATER_R < c.y0 || cr.y - CRATER_R > c.y1) continue;
+        decals.tex(tex, cr.x - CRATER_R, cr.y - CRATER_R);
+      }
+    }
+
+    // Scorches (fading by dither levels).
     for (let i = 0; i < this.scorches.length; i++) {
       const s = this.scorches[i];
       const lvl = scorchLevel(now - s.t0);
@@ -686,6 +783,22 @@ export class EffectsLayer {
     }
     this.lineCount = wl;
 
+    // Impact shockwaves (2-px rings, white → orange → gone).
+    let ws = 0;
+    for (let i = 0; i < this.shocks.length; i++) {
+      const sh = this.shocks[i];
+      const age = now - sh.t0;
+      const r = shockRadius(age);
+      if (r < 0 && age >= 0) continue;
+      this.shocks[ws++] = sh;
+      if (r < 0) continue;
+      if (sh.x + r < c.x0 || sh.x - r > c.x1 || sh.y + r < c.y0 || sh.y - r > c.y1) continue;
+      this.runLayer = layer;
+      this.runColor = shockColor(age);
+      annulusRuns(sh.x, sh.y, r, SHOCK_THICK, this.run);
+    }
+    this.shocks.length = ws;
+
     // Particles on top.
     const pt = this.particles;
     for (let i = 0; i < pt.n; i++) {
@@ -704,6 +817,8 @@ export class EffectsLayer {
     this.decals.destroy();
     this.layer.destroy();
     for (const row of this.scorchTex) for (const t of row) t.destroy(true);
+    this.craterTex?.destroy(true);
+    this.craterTex = null;
     this.reset();
   }
 }

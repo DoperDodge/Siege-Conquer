@@ -85,7 +85,7 @@ export function tacticalScale(hudScale: number): number {
   return Math.min(4, Math.max(2, hudScale)) / 16;
 }
 
-/** Physical px per world px for a camera zoom (integer 1..6, or Tactical View). */
-export function effectiveScale(zoom: number, hudScale: number): number {
-  return zoom > 0 ? zoom : tacticalScale(hudScale);
+/** Physical px per world px for a camera zoom (integer 1..6, or Tactical View; `tacticalPx` > 0 overrides its tile size). */
+export function effectiveScale(zoom: number, hudScale: number, tacticalPx = 0): number {
+  return zoom > 0 ? zoom : tacticalPx > 0 ? tacticalPx / 16 : tacticalScale(hudScale);
 }

@@ -187,8 +187,8 @@ export interface Player {
   cameraY: number;
 
   dropPick: { x: number; y: number; lockTick: number } | null;
-  /** Where the drop resolution put this player's Core (top-left tile), set for the landing phase (§4.3). */
-  dropLand: { tx: number; ty: number } | null;
+  /** Where the drop resolution put this player's Core (top-left tile, §4.3) and the tick its pod hits the ground (§4.4). */
+  dropLand: { tx: number; ty: number; impactTick: number } | null;
   dropRerouted: boolean;
 
   lastVoxTick: Record<string, number>;

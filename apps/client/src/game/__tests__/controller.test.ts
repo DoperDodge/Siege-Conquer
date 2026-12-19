@@ -1,11 +1,13 @@
 // Hit testing + intent → command translation on synthetic view data (no sim, no Pixi).
 import '@fallpoint/shared';
-import { defaultSettings, type Command } from '@fallpoint/shared';
-import { FOG_VISIBLE, SF, UF, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { Sim, defaultSettings, type Command } from '@fallpoint/shared';
+import { FOG_VISIBLE, SF, UF, buildMatchInfo, type DropView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { GameClient } from '../client';
-import { GameController } from '../controller';
+import { GameController, REROUTE_PAN_MS } from '../controller';
+import { pickValid } from '../drop';
+import { ZOOM_TACTICAL } from '../layout';
 import { entitiesInRect, pickEntityAt } from '../hittest';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
 import { createClientState } from '../state';
@@ -224,5 +226,127 @@ describe('settings', () => {
     state.settings = { ...state.settings, fullKillFeed: true };
     t.views.emit(kills(4));
     expect(state.killFeed.map((k) => k.killer)).toEqual([0, 3, 0, 2, 3]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------ Orbital View (§4.1–§4.4)
+describe('drop phase and landing', () => {
+  function bowlInfo(): MatchInfo {
+    const sim = new Sim({
+      seed: 7,
+      mapId: 'scrapyard_bowl',
+      settings: defaultSettings({ mapId: 'scrapyard_bowl' }),
+      players: [0, 1].map((id) => ({ id, name: `P${id}`, faction: 'plunder' as const, team: id, color: id })),
+    });
+    return buildMatchInfo(sim.world, 0);
+  }
+
+  function dropView(info: MatchInfo, tick: number, phase: ViewSnapshot['phase'], drop: DropView | null): ViewSnapshot {
+    const n = info.mapW * info.mapH;
+    const you = { pid: 0, coreId: 0, coreTier: 1, commanderId: 0, buildableVersion: 1, buildable: new Uint8Array(n), severed: null, buildables: [], drop } as unknown as PrivateState;
+    return {
+      tick, phase, matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false, players: [],
+      units: [], structures: [], ghosts: [], projectiles: [], pickups: [], fogVersion: tick, fog: new Uint8Array(n), tilePatches: null, events: [], you,
+    };
+  }
+
+  function dropSetup() {
+    const info = bowlInfo();
+    const t = new FakeTransport();
+    const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1280, h: 720, cssW: 1280, cssH: 720, dpr: 1 }, 2, 3);
+    let now = 1000;
+    const client = new GameClient({ transport: t, state, now: () => now });
+    const ctl = new GameController(client);
+    t.inits.emit(info);
+    let tick = 0;
+    const emit = (phase: ViewSnapshot['phase'], drop: DropView | null) => {
+      t.views.emit(dropView(info, ++tick, phase, drop));
+      now += 50;
+      ctl.update(now, 50);
+    };
+    const step = (ms: number) => {
+      now += ms;
+      ctl.update(now, ms);
+    };
+    return { info, t, client, ctl, state, emit, step };
+  }
+
+  const base = (o: Partial<DropView> = {}): DropView => ({ endTick: 600, pick: null, locked: false, pins: [], land: null, ...o });
+
+  it('shows the whole map at an integer tile size and sends snapped picks', () => {
+    const { info, t, client, state, emit } = dropSetup();
+    state.selection.add(5);
+    emit('drop', base());
+    expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
+    expect(state.camera.tacticalPx).toBeGreaterThanOrEqual(2);
+    expect(state.camera.follow).toBe(false);
+    expect(state.selection.size).toBe(0);
+    // A click on the map edge (invalid ground) is moved to the nearest valid centre before it is sent.
+    client.intents.emit({ t: 'DropPick', x: 0, y: 0 });
+    const pick = t.sent.at(-1) as Extract<Command, { t: 'drop_pick' }>;
+    expect(pick.t).toBe('drop_pick');
+    expect(pickValid(info, pick.x, pick.y)).toBe(true);
+    expect(state.drop).toEqual({ x: pick.x, y: pick.y, locked: false });
+    // RANDOM SPOT picks valid ground too.
+    client.intents.emit({ t: 'DropRandom' });
+    const rnd = t.sent.at(-1) as Extract<Command, { t: 'drop_pick' }>;
+    expect(rnd.t).toBe('drop_pick');
+    expect(pickValid(info, rnd.x, rnd.y)).toBe(true);
+  });
+
+  it('locks in once, then ignores new picks; only drop and menu intents work in orbit', () => {
+    const { t, client, state, emit } = dropSetup();
+    emit('drop', base());
+    client.intents.emit({ t: 'DropLock' });
+    expect(t.sent.length).toBe(0); // nothing picked yet
+    client.intents.emit({ t: 'DropPick', x: 40 * 16, y: 40 * 16 });
+    client.intents.emit({ t: 'DropLock' });
+    expect(t.sent.at(-1)).toEqual({ t: 'drop_lock' });
+    expect(state.drop?.locked).toBe(true);
+    const n = t.sent.length;
+    client.intents.emit({ t: 'DropPick', x: 60 * 16, y: 60 * 16 });
+    client.intents.emit({ t: 'DropRandom' });
+    client.intents.emit({ t: 'DropLock' });
+    client.intents.emit({ t: 'Build', id: 'rifleman', count: 5 });
+    client.intents.emit({ t: 'Command', x: 50 * 16, y: 50 * 16 });
+    client.intents.emit({ t: 'Zoom', delta: 1 });
+    expect(t.sent.length).toBe(n);
+    expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
+    client.intents.emit({ t: 'Cancel' });
+    expect(state.menuOpen).toBe(true);
+  });
+
+  it('centres the landing on your spot, pans from the pin when rerouted, and hands back the camera at touchdown', () => {
+    const { t, client, state, emit, step } = dropSetup();
+    state.camera.zoom = 3;
+    emit('drop', base());
+    client.intents.emit({ t: 'DropPick', x: 40 * 16, y: 40 * 16 });
+    const pin = { x: (t.sent.at(-1) as { x: number }).x, y: (t.sent.at(-1) as { y: number }).y };
+    // Rerouted: the camera starts on the pin and eases to the Core's real centre.
+    const land = { tx: 60, ty: 30, rerouted: true, startTick: 600, impactTick: 650 };
+    emit('landing', base({ pick: pin, land }));
+    expect(state.camera.zoom).toBe(3);
+    expect(state.camera.tacticalPx).toBe(0);
+    expect(Math.abs(state.camera.x - pin.x * 16)).toBeLessThanOrEqual(8 * 16 * 0.2 + 16);
+    step(REROUTE_PAN_MS / 2);
+    const mid = state.camera.x;
+    expect(mid).toBeGreaterThan(pin.x * 16);
+    expect(mid).toBeLessThan((land.tx + 2) * 16);
+    step(REROUTE_PAN_MS);
+    expect(state.camera.x).toBe((land.tx + 2) * 16);
+    expect(state.camera.y).toBe((land.ty + 2) * 16);
+    // Touchdown: the match proper; the pick state goes away and the pixel zoom stays.
+    emit('grace', null);
+    expect(state.drop).toBeNull();
+    expect(state.camera.zoom).toBe(3);
+  });
+
+  it('a landing that was not rerouted starts centred on the spot', () => {
+    const { state, emit } = dropSetup();
+    emit('drop', base());
+    emit('landing', base({ land: { tx: 20, ty: 70, rerouted: false, startTick: 600, impactTick: 650 } }));
+    expect(state.camera.x).toBe(22 * 16);
+    expect(state.camera.y).toBe(72 * 16);
+    expect(state.camera.zoom).toBeGreaterThan(0);
   });
 });

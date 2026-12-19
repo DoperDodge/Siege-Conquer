@@ -17,6 +17,9 @@ import {
   hudCanvas,
   maxScroll,
   mirrorRect,
+  orbitArea,
+  orbitFit,
+  orbitLayout,
   overlaps,
   selectionLayout,
   selectionPanelSize,
@@ -282,6 +285,64 @@ describe('phone layout at real phone sizes', () => {
       });
     }
   }
+});
+
+describe('Orbital View layout (§4.1)', () => {
+  const SCREENS: [string, number, number, number, Layout][] = [
+    ['desktop 1280x720', 1280, 720, 1, 'desktop'],
+    ['desktop 1920x1080', 1920, 1080, 1, 'desktop'],
+    ['desktop 1024x1280 (tall window)', 1024, 1280, 1, 'desktop'],
+    ['iPad landscape', 2732, 2048, 2, 'tablet'],
+    ['iPad portrait', 2048, 2732, 2, 'tablet'],
+    ...PHONES.map(([name, w, h, dpr]): [string, number, number, number, Layout] => [name, w, h, dpr, 'phone']),
+  ];
+  for (const [name, w, h, dpr, layout] of SCREENS) {
+    it(`${name}: panel, buttons and map inside the canvas, no overlaps, map centred at an integer scale`, () => {
+      const hudScale = hudScaleFor(layout, w, h, dpr);
+      const touch = layout !== 'desktop';
+      const l = orbitLayout(hudCanvas(w, h, hudScale), touch);
+      const C: Rect = { x: 0, y: 0, w: l.canvas.W, h: l.canvas.H };
+      const controls = [l.controls.pause, ...l.controls.speeds, l.controls.menu];
+      const rects = [l.panel, l.map, l.random, l.lock, ...controls];
+      for (const r of rects) expect(inside(C, r)).toBe(true);
+      expectInteger(rects);
+      expect(overlaps(l.map, l.panel)).toBe(false);
+      for (const r of [l.random, l.lock]) expect(inside(l.panel, r)).toBe(true);
+      expectNoOverlaps([l.random, l.lock, ...controls], `orbit ${name}`);
+      for (const r of controls) expect(overlaps(r, l.map)).toBe(false);
+      // Wide canvases put the panel beside the map, tall ones under it.
+      expect(l.side).toBe(l.canvas.W > l.canvas.H);
+      // Text rows stay inside the panel.
+      expect(l.title.y).toBeGreaterThanOrEqual(l.panel.y);
+      expect(l.legend.y + l.legend.lines * 9).toBeLessThanOrEqual(l.panel.y + l.panel.h);
+      expect(l.hint.y + Math.max(0, l.hint.lines * 9 - 2)).toBeLessThanOrEqual(l.side ? l.controls.pause.y : l.panel.y + l.panel.h);
+      expect(l.hint.lines).toBeGreaterThanOrEqual(1);
+      // Thumb-sized buttons on touch screens (36+ CSS px where the screen has the pixels).
+      if (touch && hudScale >= 2) expect((l.lock.h * hudScale) / dpr).toBeGreaterThanOrEqual(36);
+
+      // The fitted map: an integer tile size, the whole 96×96 map inside the free area, centred in it.
+      const area = orbitArea(w, h, hudScale, touch);
+      const f = orbitFit(area, w, h, 96, 96);
+      expect(Number.isInteger(f.k)).toBe(true);
+      expect(f.k).toBeGreaterThanOrEqual(2);
+      const originX = Math.floor(w / 2) - Math.round((f.camX * f.k) / 16);
+      const originY = Math.floor(h / 2) - Math.round((f.camY * f.k) / 16);
+      const map: Rect = { x: originX, y: originY, w: 96 * f.k, h: 96 * f.k };
+      if (Math.min(area.w, area.h) >= 192) {
+        expect(inside(area, map)).toBe(true);
+        expect(Math.abs(map.x - area.x - (area.x + area.w - map.x - map.w))).toBeLessThanOrEqual(1);
+        expect(Math.abs(map.y - area.y - (area.y + area.h - map.y - map.h))).toBeLessThanOrEqual(1);
+        // As big as fits: one more pixel per tile would not.
+        expect(96 * (f.k + 1) > Math.min(area.w, area.h)).toBe(true);
+      }
+    });
+  }
+
+  it('the map area is the layout map rect in physical px', () => {
+    const c = hudCanvas(1280, 720, 2);
+    const l = orbitLayout(c, false);
+    expect(orbitArea(1280, 720, 2, false)).toEqual({ x: c.ox + l.map.x * 2, y: l.map.y * 2, w: l.map.w * 2, h: l.map.h * 2 });
+  });
 });
 
 describe('cameo grid math', () => {

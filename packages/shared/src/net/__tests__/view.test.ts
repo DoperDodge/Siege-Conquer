@@ -251,13 +251,21 @@ describe('buildView', () => {
       while (w.phase === 'drop') sim.step();
       expect(w.phase).toBe('landing');
       const v0 = buildView(w, 0, createViewerState(w, 0)).you.drop!;
-      expect(v0.land).toEqual({ tx: 58, ty: 58, rerouted: false });
+      expect(v0.land).toMatchObject({ tx: 58, ty: 58, rerouted: false, startTick: w.tick });
+      // §4.4: the pod hits the ground 2.5 s (±0.3 s) after leaving orbit, before touchdown.
+      expect(Math.abs(v0.land!.impactTick - (w.tick + 50))).toBeLessThanOrEqual(6);
       expect(v0.endTick).toBe(w.timers.landing);
       expect(v0.pins).toEqual([]);
       const v2 = buildView(w, 2, createViewerState(w, 2)).you.drop!;
       expect(v2.land!.rerouted).toBe(true);
       expect(Math.hypot(v2.land!.tx - 58, v2.land!.ty - 58)).toBeGreaterThan(40);
+      // The Core is down at impact (unfolding), the commander launches at touchdown.
+      while (w.tick < v0.land!.impactTick) sim.step();
+      expect(w.players[0].coreId).toBeGreaterThan(0);
+      expect(w.players[0].commanderId).toBe(0);
+      expect(buildView(w, 0, createViewerState(w, 0)).you.drop!.land).not.toBeNull();
       while (w.phase === 'landing') sim.step();
+      expect(w.players[0].commanderId).toBeGreaterThan(0);
       const after = buildView(w, 0, createViewerState(w, 0));
       expect(after.you.drop).toBeNull();
       const core = after.structures.find((s) => s.id === after.you.coreId)!;

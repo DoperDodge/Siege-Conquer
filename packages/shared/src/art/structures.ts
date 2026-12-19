@@ -896,7 +896,8 @@ function structureForRotation(def: StructureDef, rot: number): RenderedStructure
       h: CH,
       dirs: 1,
       mirror: false,
-      anims: { idle: 2, damaged: 2, build: 3 },
+      // The Core also unfolds after its pod lands (§4.4: 6 frames, the shell rises, lights blink on).
+      anims: def.id === 'core' ? { idle: 2, damaged: 2, build: 3, unfold: 6 } : { idle: 2, damaged: 2, build: 3 },
       anchor: { x: 0, y: oh },
       fps: 8,
       // Neutral map sites (relics, ruins, …) are never owned: no team ramp by design (§15).
@@ -904,6 +905,11 @@ function structureForRotation(def: StructureDef, rot: number): RenderedStructure
     },
     (anim, _dir, f) => {
       if (anim === 'idle') return base(f);
+      if (anim === 'unfold') {
+        // 0–3: the folded shell rises out of the pod; 4: full height, details out, lights dark; 5: lights on.
+        if (f >= 5) return base(0);
+        return base(1, f >= 4 ? zTop : Math.max(2, Math.round((zTop * (f + 1)) / 5)), f >= 4);
+      }
       if (anim === 'damaged') {
         const img = base(f);
         damageOverlay(img, f, seed);

@@ -51,6 +51,11 @@ describe('§3.1 timeline (Royale, Scrapyard Bowl)', () => {
       [at(w.settings.graceSec), 'live'],
     ]);
     expect(w.touchdownTick).toBe(td);
+    // §4.4 / §3.1: each pod hits the ground 2.5 s after the resolution (±0.3 s stagger), commanders launch at 0:00.
+    const impacts = seen.filter((s) => s.ev.t === 'fx' && s.ev.id === 'pod_impact').map((s) => s.tick);
+    expect(impacts).toHaveLength(4);
+    for (const t of impacts) expect(Math.abs(t - (DROP_PHASE_SEC * T + 50))).toBeLessThanOrEqual(6);
+    expect(ticksOf((e) => e.t === 'fx' && e.id === 'boost')[0]).toBe(td);
     expect(ticksOf((e) => e.t === 'vox' && e.line === 'Thirty seconds to weapons free.')).toEqual([at(w.settings.graceSec - GRACE_WARN_BEFORE_SEC)]);
     expect(ticksOf((e) => e.t === 'banner' && e.text === 'WEAPONS FREE')).toEqual([at(w.settings.graceSec)]);
     // Locator Arrays become buildable at 5:00.

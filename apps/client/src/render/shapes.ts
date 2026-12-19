@@ -110,6 +110,33 @@ export function circleOutline(r: number): Int16Array {
 }
 
 /**
+ * A `thick`-px ring of outer radius r around (cx, cy) as horizontal runs (two per row through the hole, one across
+ * the top and bottom rows): every pixel whose centre lies between radii r − thick + ½ and r + ½. Gap-free at the
+ * diagonals (two stacked midpoint circles leave holes there), no overdraw, allocation-free. §4.4 impact shockwave.
+ */
+export function annulusRuns(cx: number, cy: number, r: number, thick: number, run: RunFn): void {
+  cx = Math.round(cx);
+  cy = Math.round(cy);
+  r = Math.max(1, Math.round(r));
+  const ri = Math.max(0, r - Math.max(1, Math.round(thick)));
+  const ro2 = (r + 0.5) * (r + 0.5);
+  const ri2 = ri > 0 ? (ri + 0.5) * (ri + 0.5) : 0;
+  for (let dy = -r; dy <= r; dy++) {
+    const yy = dy * dy;
+    const xo = Math.floor(Math.sqrt(ro2 - yy));
+    if (yy >= ri2) {
+      run(cx - xo, cy + dy, 2 * xo + 1);
+      continue;
+    }
+    const xin = Math.floor(Math.sqrt(ri2 - yy));
+    const len = xo - xin;
+    if (len <= 0) continue;
+    run(cx - xo, cy + dy, len);
+    run(cx + xin + 1, cy + dy, len);
+  }
+}
+
+/**
  * Indexed image of a circle outline of radius r (canvas (2r+1)², centre at (r, r)) in palette index `color`.
  * `dotted` keeps every other outline pixel.
  */

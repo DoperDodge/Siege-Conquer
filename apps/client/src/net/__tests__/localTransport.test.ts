@@ -9,7 +9,8 @@ import { createClientState } from '../../game/state';
 import { MainThreadTransport, createLocalTransport } from '../localTransport';
 import type { ViewSnapshot } from '@fallpoint/shared/net/index';
 
-const config = () => skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'sandbox', bots: 1 }, 123);
+// Straight into the match (Cores down at tick 0): these tests are about the transport, not the drop phase.
+const config = () => skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'sandbox', bots: 1, skipDrop: true }, 123);
 
 describe('MainThreadTransport', () => {
   it('runs 100 ticks and yields views', () => {

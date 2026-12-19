@@ -58,6 +58,9 @@ export function allStructureDefs(): StructureDef[] {
   return [...structureMap.values()];
 }
 
+export function hasMapDef(id: string): boolean {
+  return mapDefs.has(id);
+}
 export function mapDef(id: string): MapDef {
   const d = mapDefs.get(id);
   if (!d) throw new Error(`Unknown map: ${id}`);
