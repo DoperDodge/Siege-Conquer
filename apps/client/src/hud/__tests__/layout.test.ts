@@ -1,7 +1,7 @@
 // Pure HUD layout math (§18.2–§18.4, §19.1 rule 5 integer scaling): canvas + hudScale per screen size,
 // rect budgets per layout (desktop / tablet / phone, left-handed), cameo grid cells and scrolling.
 import { describe, expect, it } from 'vitest';
-import { computeHudScale } from '../../game/layout';
+import { computeHudScale, defaultZoom, hudScaleFor, phoneHudScale, PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import {
   CAMEO_H,
@@ -199,6 +199,89 @@ describe('phone layout', () => {
     const l = layoutFor(2556, 1179, 'phone') as PhoneLayout;
     for (const r of Object.values(l.clusters)) expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(28);
   });
+});
+
+/** Real phones: physical px (CSS viewport × dpr) and dpr, portrait and landscape. */
+const PHONES: [string, number, number, number][] = [
+  ['iPhone 13 portrait', 1170, 1992, 3],
+  ['iPhone 13 landscape', 2250, 1026, 3],
+  ['iPhone 15 Pro Max landscape', 2796, 1290, 3],
+  ['Pixel 7 portrait', 1082, 2202, 2.625],
+  ['Galaxy S8 portrait', 1080, 2220, 3],
+  ['iPhone SE portrait', 640, 1136, 2],
+  ['iPhone SE landscape', 1136, 640, 2],
+  ['small Android 1x', 360, 640, 1],
+];
+
+describe('phone HUD scale (D-CLIENT-25)', () => {
+  it('is about 1.7 CSS px per HUD px, keeping the short side >= PHONE_MIN_SHORT HUD px', () => {
+    expect(phoneHudScale(1170, 2532, 3)).toBe(5);
+    expect(phoneHudScale(1082, 2202, 2.625)).toBe(4);
+    expect(phoneHudScale(640, 1136, 2)).toBe(3);
+    expect(phoneHudScale(2250, 1026, 3)).toBe(5);
+    // A 3x landscape phone 320 CSS px tall: 5 would leave 192 HUD px, so 4.
+    expect(phoneHudScale(2000, 960, 3)).toBe(4);
+    expect(phoneHudScale(360, 640, 1)).toBe(1);
+    // The Settings step moves it, still clamped.
+    expect(phoneHudScale(1170, 2532, 3, -1)).toBe(4);
+    expect(phoneHudScale(1170, 2532, 3, 1)).toBe(5);
+    for (const [, w, h, dpr] of PHONES) {
+      const s = phoneHudScale(w, h, dpr);
+      expect(s === 1 || Math.min(w, h) / s >= PHONE_MIN_SHORT).toBe(true);
+    }
+  });
+
+  it('is at least the §18.1 scale on phones and leaves desktops and tablets alone', () => {
+    for (const [, w, h, dpr] of PHONES) expect(hudScaleFor('phone', w, h, dpr)).toBeGreaterThanOrEqual(computeHudScale(w, h));
+    expect(hudScaleFor('desktop', 1920, 1080, 1)).toBe(computeHudScale(1920, 1080));
+    expect(hudScaleFor('tablet', 2732, 2048, 2)).toBe(computeHudScale(2732, 2048));
+  });
+
+  it('zooms phones in one step below their HUD scale', () => {
+    expect(defaultZoom(1170, 1992, 'phone', 3)).toBe(4);
+    expect(defaultZoom(1136, 640, 'phone', 2)).toBe(2);
+    expect(defaultZoom(360, 640, 'phone', 1)).toBe(1);
+    expect(defaultZoom(1920, 1080)).toBe(3);
+  });
+});
+
+describe('phone layout at real phone sizes', () => {
+  for (const [name, w, h, dpr] of PHONES) {
+    for (const lh of [false, true]) {
+      it(`${name}${lh ? ' left-handed' : ''}: everything inside, no overlaps, thumb-sized`, () => {
+        const hudScale = hudScaleFor('phone', w, h, dpr);
+        const l = computeLayout({ screenW: w, screenH: h, hudScale, layout: 'phone', leftHanded: lh }) as PhoneLayout;
+        const C = canvasRect(l);
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        for (const r of all) expect(inside(C, r)).toBe(true);
+        expectInteger(all);
+        expectNoOverlaps(staticRects(l), `phone ${name}`);
+        const left = [...Object.values(l.clusters), l.cash, l.power];
+        expectNoOverlaps(left, `phone ${name} clusters`);
+        for (const r of left) {
+          expect(overlaps(r, l.buildPanel)).toBe(false);
+          expect(overlaps(r, l.command)).toBe(false);
+          expect(overlaps(r, l.minimap)).toBe(false);
+        }
+        expect(overlaps(l.command, l.buildPanel)).toBe(false);
+        for (const r of [l.controls.pause, ...l.controls.speeds, l.menu, l.relic]) {
+          expect(overlaps(r, l.minimap)).toBe(false);
+          expect(overlaps(r, l.buildPanel)).toBe(false);
+        }
+        // 2..4 cameo columns and 2..3 rows, all inside the build panel.
+        expect(l.grid.cols).toBeGreaterThanOrEqual(2);
+        expect(l.grid.cols).toBeLessThanOrEqual(4);
+        expect(l.grid.rows).toBeGreaterThanOrEqual(2);
+        expect(l.grid.rows).toBeLessThanOrEqual(3);
+        for (const r of [gridRect(l.grid), ...l.cats, l.info, l.scrollUp, l.scrollDown]) expect(inside(l.buildPanel, r)).toBe(true);
+        // Cluster buttons are 40+ CSS px, near Apple's 44 pt tap target, wherever the screen has the pixels for it
+        // (§18.1 on physical px gave 9-19 CSS px).
+        const css = (28 * hudScale) / dpr;
+        if (hudScale >= 2) expect(css).toBeGreaterThanOrEqual(40);
+        for (const r of Object.values(l.clusters)) expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(28);
+      });
+    }
+  }
 });
 
 describe('cameo grid math', () => {

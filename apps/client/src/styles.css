@@ -23,8 +23,15 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 
 .fp-root { position: absolute; inset: 0; color: var(--text); user-select: none; -webkit-user-select: none; }
 .fp-screen { position: absolute; inset: 0; overflow: auto; padding: calc(var(--px) * 8); }
-.fp-center { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(var(--px) * 8); }
-.fp-overlay { position: absolute; inset: 0; z-index: 10; }
+.fp-center { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 8); }
+/* Centre with growing spacers instead of justify-content: center, so content taller than the screen (phones in
+   landscape) overflows at the bottom and scrolls instead of being cut off at the top. The negative margin cancels the
+   gap each spacer would add. */
+.fp-center::before, .fp-center::after { content: ''; flex: 1 0 0; }
+.fp-center::before { margin-bottom: calc(var(--px) * -8); }
+.fp-center::after { margin-top: calc(var(--px) * -8); }
+.fp-center > * { max-width: 100%; }
+.fp-overlay { position: absolute; inset: 0; z-index: 10; overflow-y: auto; }
 /* Dimming behind overlays uses an ordered 2×2 checker (dither) instead of translucent fill. */
 /* Hard-stop conic gradient = crisp 1-art-pixel checkerboard (no smooth ramps). */
 .fp-overlay:not(.fp-passive) {
@@ -55,6 +62,8 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
   box-shadow: 0 calc(var(--px) * -1) 0 0 var(--edge), 0 var(--px) 0 0 var(--edge), calc(var(--px) * -1) 0 0 0 var(--edge), var(--px) 0 0 0 var(--edge);
   min-height: calc(var(--px) * 15);
 }
+/* A note that does not fit beside its label goes under it (narrow phones). */
+.fp-btn { flex-wrap: wrap; row-gap: var(--px); max-width: calc(100% - var(--px) * 2); }
 .fp-btn.fp-wide { width: calc(100% - var(--px) * 2); }
 .fp-btn:hover:not(:disabled), .fp-arrow:hover, .fp-tab:hover { background: var(--hover); }
 .fp-btn:focus-visible, .fp-arrow:focus-visible, .fp-tab:focus-visible { outline: none; box-shadow: 0 calc(var(--px) * -1) 0 0 var(--accent), 0 var(--px) 0 0 var(--accent), calc(var(--px) * -1) 0 0 0 var(--accent), var(--px) 0 0 0 var(--accent); }
@@ -66,8 +75,9 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-btn.fp-danger:hover { background: var(--red); }
 .fp-note { opacity: 1; }
 
-.fp-row { display: flex; align-items: center; justify-content: space-between; gap: calc(var(--px) * 6); min-height: calc(var(--px) * 16); }
-.fp-cycler { display: flex; align-items: center; gap: calc(var(--px) * 2); }
+.fp-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: calc(var(--px) * 2) calc(var(--px) * 6); min-height: calc(var(--px) * 16); }
+/* margin-left: auto keeps the cycler right-aligned when it wraps under its label. */
+.fp-cycler { display: flex; align-items: center; gap: calc(var(--px) * 2); margin-left: auto; max-width: 100%; }
 .fp-arrow { padding: calc(var(--px) * 2) calc(var(--px) * 3); min-height: calc(var(--px) * 12); }
 .fp-value { display: flex; flex-direction: column; align-items: center; gap: var(--px); min-width: calc(var(--px) * 96); }
 .fp-faction-info { display: flex; flex-direction: column; gap: calc(var(--px) * 2); padding: calc(var(--px) * 2) 0 calc(var(--px) * 4); }
@@ -194,3 +204,27 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-netpanel { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 3); }
 .fp-netnote { position: absolute; top: calc(var(--px) * 18); left: 50%; transform: translateX(-50%); z-index: 9; background: var(--panel); padding: calc(var(--px) * 2) calc(var(--px) * 4); }
 .fp-handoff { align-items: center; }
+
+/* ---------------------------------------------------------------- phones (§18.1 menus on small screens)
+   Menus keep at least 2 CSS px per art pixel; small screens get tighter padding instead of smaller text.
+   Narrow (portrait phones): less padding so lines fit 180-odd art px. Short (landscape phones): compact buttons and
+   gaps so the main menu fits in 160 art px of height. */
+@media (max-width: 520px) {
+  .fp-screen { padding: calc(var(--px) * 4); }
+  .fp-panel { padding: calc(var(--px) * 5); }
+  .fp-value { min-width: calc(var(--px) * 64); }
+  .fp-settings .fp-value { min-width: calc(var(--px) * 56); }
+  .fp-menu { min-width: 0; }
+}
+@media (max-height: 420px) {
+  .fp-screen { padding: calc(var(--px) * 4); }
+  .fp-center { gap: calc(var(--px) * 4); }
+  .fp-center::before { margin-bottom: calc(var(--px) * -4); }
+  .fp-center::after { margin-top: calc(var(--px) * -4); }
+  .fp-title { gap: calc(var(--px) * 2); }
+  .fp-panel { padding: calc(var(--px) * 5); }
+  .fp-menu { gap: calc(var(--px) * 2); }
+  .fp-btn { min-height: calc(var(--px) * 12); padding: calc(var(--px) * 2) calc(var(--px) * 6); }
+  .fp-row { min-height: calc(var(--px) * 13); }
+  .fp-arrow { min-height: calc(var(--px) * 11); }
+}

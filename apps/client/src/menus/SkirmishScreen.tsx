@@ -1,7 +1,7 @@
 // Skirmish setup (§18.8 Skirmish, §14 lobby settings for an offline match vs AI).
 import { FACTIONS, FACTION_IDS, type FactionId, type StartingResources } from '@fallpoint/shared';
 import { BOT_LEVELS, GRACE_OPTIONS, maxBotsFor, skirmishMaps, type SkirmishSetup } from '../game/skirmish';
-import { Button, C, OptionRow, Panel, PixelText, Swatches } from './pixel';
+import { Button, C, FORM_TEXT_W, OptionRow, Panel, PixelText, Swatches } from './pixel';
 
 export interface SkirmishScreenProps {
   setup: SkirmishSetup;
@@ -48,8 +48,8 @@ export function SkirmishScreen({ setup, onChange, onStart, onBack }: SkirmishScr
           {faction ? (
             <>
               <Swatches colors={faction.palette} />
-              <PixelText text={faction.headline ?? faction.tagline} color={C.text} />
-              <PixelText text={`Difficulty ${'*'.repeat(faction.difficulty)}  - common units only in M1`} color={C.dim} />
+              <PixelText text={faction.headline ?? faction.tagline} color={C.text} maxW={FORM_TEXT_W} />
+              <PixelText text={`Difficulty ${'*'.repeat(faction.difficulty)}  - common units only in M1`} color={C.dim} maxW={FORM_TEXT_W} />
             </>
           ) : (
             <PixelText text="A random faction is drawn at start" color={C.dim} />

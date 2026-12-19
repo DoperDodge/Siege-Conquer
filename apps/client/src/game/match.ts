@@ -14,7 +14,7 @@ import { createRenderer } from '../render/index';
 import type { GameClient } from './client';
 import type { Hud, InputSystem, Renderer } from './contracts';
 import { GameController } from './controller';
-import { computeHudScale, defaultZoom, resolveLayout } from './layout';
+import { defaultZoom, hudScaleFor, resolveLayout } from './layout';
 
 export interface MatchHandle {
   readonly app: Application;
@@ -45,8 +45,8 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   st.screen = { w: m.w, h: m.h, cssW: m.cssW, cssH: m.cssH, dpr: m.dpr };
   st.layout = resolveLayout(st.settings);
   st.preset = st.settings.preset;
-  st.hudScale = computeHudScale(m.w, m.h, st.settings.hudScaleStep);
-  st.camera.zoom = st.camera.lastZoom = defaultZoom(m.w, m.h);
+  st.hudScale = hudScaleFor(st.layout, m.w, m.h, m.dpr, st.settings.hudScaleStep);
+  st.camera.zoom = st.camera.lastZoom = defaultZoom(m.w, m.h, st.layout, m.dpr);
   // Touch follow-camera flight: the ship follows the camera, so the camera must not follow the ship.
   if (st.layout !== 'desktop') st.camera.follow = false;
 
@@ -116,8 +116,8 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
     const s = measure(host, entry);
     if (s.w === st.screen.w && s.h === st.screen.h && s.dpr === st.screen.dpr && s.cssW === st.screen.cssW && s.cssH === st.screen.cssH) return;
     st.screen = { w: s.w, h: s.h, cssW: s.cssW, cssH: s.cssH, dpr: s.dpr };
-    st.hudScale = computeHudScale(s.w, s.h, st.settings.hudScaleStep);
     st.layout = resolveLayout(st.settings);
+    st.hudScale = hudScaleFor(st.layout, s.w, s.h, s.dpr, st.settings.hudScaleStep);
     canvas.style.width = `${s.cssW}px`;
     canvas.style.height = `${s.cssH}px`;
     app.renderer.resize(s.w, s.h);

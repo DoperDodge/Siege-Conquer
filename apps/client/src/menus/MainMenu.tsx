@@ -2,7 +2,7 @@
 // Tutorial · Profile · Settings, and the Rejoin match banner when a seat can be taken back (§22.4).
 import type { OnlineService, OnlineState } from '../net/online';
 import { RejoinBanner } from './onlineWidgets';
-import { Button, C, Panel, PixelText } from './pixel';
+import { Button, C, Panel, PixelText, useArtView } from './pixel';
 
 export interface MainMenuProps {
   svc: OnlineService;
@@ -13,10 +13,13 @@ export interface MainMenuProps {
 }
 
 export function MainMenu({ svc, st, onPlayOnline, onSkirmish, onSettings }: MainMenuProps) {
+  const view = useArtView();
+  // The logo is 3× on desktop; phones (narrow portrait, short landscape) get 2× so it fits beside the menu.
+  const logo = view.w >= 250 && view.h >= 200 ? 3 : 2;
   return (
     <div className="fp-screen fp-center">
       <div className="fp-title">
-        <PixelText text="FALLPOINT" font="header" mul={3} color={C.accent} shadow={C.orange} />
+        <PixelText text="FALLPOINT" font="header" mul={logo} color={C.accent} shadow={C.orange} nowrap />
         <PixelText text="Battle royale RTS" color={C.dim} />
       </div>
       <RejoinBanner svc={svc} st={st} />

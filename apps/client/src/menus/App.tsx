@@ -14,7 +14,7 @@ import { LobbyScreen } from './LobbyScreen';
 import { MainMenu } from './MainMenu';
 import { MatchScreen, type MatchSource } from './MatchScreen';
 import { OnlineScreen } from './OnlineScreen';
-import { ScaleContext, useMenuScale } from './pixel';
+import { ScaleContext, useMenuView, ViewContext } from './pixel';
 import { SettingsScreen } from './SettingsScreen';
 import { SkirmishScreen } from './SkirmishScreen';
 
@@ -74,7 +74,7 @@ function initialScreen(launch: UrlLaunch, setup: SkirmishSetup, links: UrlLinks 
 }
 
 export function App({ launch }: { launch: UrlLaunch }) {
-  const scale = useMenuScale();
+  const { scale, view } = useMenuView();
   const svc = useMemo(() => online(), []);
   const st = useOnline(svc);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
@@ -160,9 +160,11 @@ export function App({ launch }: { launch: UrlLaunch }) {
 
   return (
     <ScaleContext.Provider value={scale}>
-      <div className="fp-root" style={{ ['--px' as string]: `${scale}px` }}>
-        {body}
-      </div>
+      <ViewContext.Provider value={view}>
+        <div className="fp-root" style={{ ['--px' as string]: `${scale}px` }}>
+          {body}
+        </div>
+      </ViewContext.Provider>
     </ScaleContext.Provider>
   );
 }

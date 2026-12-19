@@ -43,9 +43,33 @@ export function computeHudScale(physW: number, physH: number, step = 0): number 
   return Math.max(1, base + step);
 }
 
-/** Default world zoom for a screen: same as the HUD scale, clamped to 1..6. */
-export function defaultZoom(physW: number, physH: number): number {
-  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, computeHudScale(physW, physH)));
+/**
+ * Phones (D-CLIENT-25): about 1.7 CSS px per HUD px, i.e. 5 on a 3× screen and 3 on a 2× one. §18.1's formula on
+ * physical pixels gives 1 on a portrait phone (a 5×7 glyph 2 CSS px tall) and 1 CSS px per HUD px in landscape, far too
+ * small to read or tap. The canvas keeps a short side of at least PHONE_MIN_SHORT HUD px so the phone layout fits.
+ */
+export const PHONE_CSS_PER_HUD_PX = 1.7;
+export const PHONE_MIN_SHORT = 200;
+
+export function phoneHudScale(physW: number, physH: number, dpr: number, step = 0): number {
+  const short = Math.min(physW, physH);
+  let s = Math.max(1, Math.round((dpr > 0 ? dpr : 1) * PHONE_CSS_PER_HUD_PX) + step);
+  while (s > 1 && short / s < PHONE_MIN_SHORT) s--;
+  return s;
+}
+
+/** The HUD scale for a layout: phones by device pixel ratio (phoneHudScale), tablets and desktops by §18.1. */
+export function hudScaleFor(layout: Layout, physW: number, physH: number, dpr: number, step = 0): number {
+  return layout === 'phone' ? phoneHudScale(physW, physH, dpr, step) : computeHudScale(physW, physH, step);
+}
+
+/**
+ * Default world zoom for a screen: the HUD scale, clamped to 1..6; on phones one step below their HUD scale (4 on a 3×
+ * screen: a tile is 21 CSS px, about 18 tiles across a portrait phone).
+ */
+export function defaultZoom(physW: number, physH: number, layout: Layout = 'desktop', dpr = 1): number {
+  const s = layout === 'phone' ? phoneHudScale(physW, physH, dpr) - 1 : computeHudScale(physW, physH);
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
 }
 
 /** Integer scale for DOM menus in CSS px (§18.1 "out-of-match menus ... same pixel font"). */

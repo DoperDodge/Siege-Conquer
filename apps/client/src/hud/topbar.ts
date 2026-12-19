@@ -24,14 +24,21 @@ export class TopText {
   private readonly next = new Float64Array(11);
   private readonly segs: TextSegment[] = [];
 
-  private readonly twoLines: boolean;
+  /** 1 line (desktop), 2 (phone: timers on the second line) or 3 (portrait phone: players alive on the second too). */
+  private lines: 1 | 2 | 3;
 
   constructor(
     private readonly ctx: HudCtx,
     opts: { shadow: boolean; align: 'left' | 'right'; twoLines?: boolean },
   ) {
     this.text = new PixelText({ color: INK.text, shadow: opts.shadow ? P.ink : null, align: opts.align });
-    this.twoLines = opts.twoLines ?? false;
+    this.lines = opts.twoLines ? 2 : 1;
+  }
+
+  setLines(n: 1 | 2 | 3): void {
+    if (n === this.lines) return;
+    this.lines = n;
+    this.vals.fill(NaN); // rebuild on the next update
   }
 
   /** Returns true when the text changed (callers resize their panel). */
@@ -85,19 +92,19 @@ export class TopText {
         segs.push({ text: '  MATCH OVER', color: INK.white });
         break;
     }
-    segs.push({ text: `  ${aliveCount(v.players)} ALIVE`, color: INK.text });
+    segs.push({ text: `${this.lines === 3 ? '\n' : '  '}${aliveCount(v.players)} ALIVE`, color: INK.text });
     if (local && st.paused) segs.push({ text: '  PAUSED', color: INK.warn });
     else if (local && st.speed > 1) segs.push({ text: `  ${st.speed}\u00d7`, color: INK.warn });
     if (net && net.link !== 'online') segs.push({ text: '  LINK LOST', color: INK.bad });
     else if (net && net.rtt > 0) segs.push({ text: `  ${next[9]}MS`, color: net.rtt < 120 ? INK.good : net.rtt < 250 ? INK.warn : INK.bad });
     // Timers: same line on desktop, a second line on phones (the top row is shared with RELIC).
-    let sep = this.twoLines ? '\n' : '  ';
+    let sep = this.lines > 1 ? '\n' : '  ';
     if (loc >= 0) {
       segs.push({ text: `${sep}LOC ${fmtClock(loc)}`, color: INK.info });
       sep = '  ';
     }
     if (sw >= 0) segs.push({ text: sw > 0 ? `${sep}SW ${fmtClock(sw)}` : `${sep}SW READY`, color: sw > 0 ? INK.warn : INK.bad });
-    return this.text.setSegments(segs, next.join(','));
+    return this.text.setSegments(segs, `${this.lines}|${next.join(',')}`);
   }
 }
 

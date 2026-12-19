@@ -5,7 +5,7 @@
 // that moved to another device or a match that ended while away.
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { GameClient } from '../game/client';
-import { computeHudScale, resolveLayout } from '../game/layout';
+import { hudScaleFor, resolveLayout } from '../game/layout';
 import { mountMatch, type MatchHandle } from '../game/match';
 import type { Settings } from '../game/settings';
 import { createClientState } from '../game/state';
@@ -100,7 +100,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit }: Matc
     st.settings = settings;
     st.preset = settings.preset;
     st.layout = resolveLayout(settings);
-    st.hudScale = computeHudScale(st.screen.w, st.screen.h, settings.hudScaleStep);
+    st.hudScale = hudScaleFor(st.layout, st.screen.w, st.screen.h, st.screen.dpr, settings.hudScaleStep);
   }, [settings]);
 
   const client = clientRef.current;

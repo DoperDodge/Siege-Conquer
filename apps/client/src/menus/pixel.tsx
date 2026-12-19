@@ -1,7 +1,7 @@
 // Pixel-styled DOM primitives for out-of-match menus (§18.1: "DOM/React styled with the same pixel
 // font and 9-slice panels"). Text is rendered from the shared bitmap fonts (art/font.ts) into tiny
 // canvases scaled by an integer (image-rendering: pixelated), so menus never use vector text.
-import { FONT_5x7, FONT_7x9, forEachTextPixel, measureText, type PixelFont } from '@fallpoint/shared/art/font';
+import { FONT_5x7, FONT_7x9, forEachTextPixel, measureText, wrapText, type PixelFont } from '@fallpoint/shared/art/font';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { menuScale } from '../game/layout';
 
@@ -24,16 +24,41 @@ export const C = {
 export const ScaleContext = createContext(2);
 export const useScale = () => useContext(ScaleContext);
 
-export function useMenuScale(): number {
-  const get = () => (typeof window === 'undefined' ? 2 : menuScale(window.innerWidth, window.innerHeight));
-  const [s, setS] = useState(get);
+/** The menu viewport in art pixels (CSS px ÷ menu scale), for layouts that change on small screens. */
+export interface ArtView {
+  w: number;
+  h: number;
+}
+export const ViewContext = createContext<ArtView>({ w: 480, h: 300 });
+export const useArtView = () => useContext(ViewContext);
+
+/** Menu scale plus the viewport in art pixels, kept up to date on resize and rotation. */
+export function useMenuView(): { scale: number; view: ArtView } {
+  const get = () => {
+    const w = typeof window === 'undefined' ? 960 : window.innerWidth;
+    const h = typeof window === 'undefined' ? 600 : window.innerHeight;
+    const scale = menuScale(w, h);
+    return { scale, view: { w: Math.floor(w / scale), h: Math.floor(h / scale) } };
+  };
+  const [m, setM] = useState(get);
   useEffect(() => {
-    const on = () => setS(get());
+    const on = () => {
+      const n = get();
+      setM((o) => (o.scale === n.scale && o.view.w === n.view.w && o.view.h === n.view.h ? o : n));
+    };
     window.addEventListener('resize', on);
     return () => window.removeEventListener('resize', on);
   }, []);
-  return s;
+  return m;
 }
+
+/**
+ * Art pixels a line of menu text may use before it wraps: the viewport less the page and panel padding around it
+ * (4 + 5 + 1 art px a side on phones, plus slack for nested boxes). Desktop text never comes near it.
+ */
+export const PAGE_TEXT_MARGIN = 28;
+/** Text width inside a .fp-form panel on wide screens (300 art px less 8 px padding a side). */
+export const FORM_TEXT_W = 284;
 
 export interface PixelTextProps {
   text: string;
@@ -44,14 +69,21 @@ export interface PixelTextProps {
   shadow?: string;
   className?: string;
   style?: CSSProperties;
+  /** Wrap at spaces past this many art px (before `mul`). Text always wraps before it would leave the screen. */
+  maxW?: number;
+  /** Never wrap (labels whose box clips them). */
+  nowrap?: boolean;
 }
 
-/** Bitmap text: a canvas at native resolution, upscaled by an integer. */
-export function PixelText({ text, color = C.text, mul = 1, font = 'body', shadow, className, style }: PixelTextProps) {
+/** Bitmap text: a canvas at native resolution, upscaled by an integer. Lines too long for the screen wrap. */
+export function PixelText({ text, color = C.text, mul = 1, font = 'body', shadow, className, style, maxW, nowrap }: PixelTextProps) {
   const scale = useScale() * mul;
+  const view = useArtView();
   const ref = useRef<HTMLCanvasElement>(null);
   const f: PixelFont = font === 'header' ? FONT_7x9 : FONT_5x7;
-  const upper = text.toUpperCase();
+  const cap = Math.min(maxW ?? Infinity, Math.floor((view.w - PAGE_TEXT_MARGIN) / mul) - (shadow ? 1 : 0));
+  const raw = text.toUpperCase();
+  const upper = !nowrap && measureText(raw, f).w > cap ? wrapText(raw, Math.max(24, cap), f).join('\n') : raw;
   const m = measureText(upper, f);
   const w = Math.max(1, m.w + (shadow ? 1 : 0));
   const h = Math.max(1, m.h + f.descent + (shadow ? 1 : 0));

@@ -234,6 +234,7 @@ export class PhoneHud {
     const W = l.canvas.W;
     const H = l.canvas.H;
     this.menu.setRect(l.menu);
+    this.top.setLines(l.topLines);
     this.top.text.position.set(l.topText.x, l.topText.y);
     this.top.text.setAlign(l.topText.align);
     this.relic.setRect(l.relic);

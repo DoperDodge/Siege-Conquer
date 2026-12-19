@@ -31,7 +31,7 @@ import {
 } from './lobbyText';
 import { MapThumb } from './MapThumb';
 import { ErrorLine, LinkPill, useTicker } from './onlineWidgets';
-import { Button, C, OptionRow, Panel, PixelText, Swatch, Swatches, TextInput, wrapLines } from './pixel';
+import { Button, C, FORM_TEXT_W, OptionRow, Panel, PixelText, Swatch, Swatches, TextInput, wrapLines } from './pixel';
 
 export interface LobbyScreenProps {
   svc: OnlineService;
@@ -221,8 +221,8 @@ function FactionInfo({ slot }: { slot: LobbySlot | undefined }) {
       {f ? (
         <>
           <Swatches colors={f.palette} />
-          <PixelText text={f.headline ?? f.tagline} color={C.text} />
-          <PixelText text={`Difficulty ${'*'.repeat(f.difficulty)}  - common units only for now`} color={C.dim} />
+          <PixelText text={f.headline ?? f.tagline} color={C.text} maxW={FORM_TEXT_W - 40} />
+          <PixelText text={`Difficulty ${'*'.repeat(f.difficulty)}  - common units only for now`} color={C.dim} maxW={FORM_TEXT_W - 40} />
         </>
       ) : (
         <PixelText text="A random faction is drawn at the start" color={C.dim} />
