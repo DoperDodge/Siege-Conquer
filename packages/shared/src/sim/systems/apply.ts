@@ -25,7 +25,7 @@ export function applyCommands(world: World): void {
   for (const [pid, cmd] of pending) {
     const p = world.players[pid];
     if (!p) continue;
-    if (!p.alive && !ALLOWED_WHEN_ELIMINATED.has(cmd.t) && !p.exile) continue;
+    if (!p.alive && !ALLOWED_WHEN_ELIMINATED.has(cmd.t)) continue; // an Exile is still alive (§13.5)
     const h = handlers[cmd.t];
     if (!h) continue;
     if (cmd.t !== 'presence') p.stats.commands++;

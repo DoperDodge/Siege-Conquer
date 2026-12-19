@@ -17,6 +17,7 @@ import { TERRAIN } from '../../data/terrain';
 import { SUB_PER_TILE, isqrt } from '../../math/fixed';
 import type { Player, Structure, World } from '../types';
 import { NEUTRAL } from '../types';
+import { netWorthMilli, worths } from '../royale/wanted';
 import { addStructure, emit, markStructuresChanged, removeStructure, spawnUnit, vox, voxAll } from '../world';
 import { defineCommand } from './apply';
 
@@ -42,11 +43,11 @@ export function isLandable(world: World, tx: number, ty: number): boolean {
       if (world.occ[i]) return false;
     }
   }
-  // Neutral exclusion (sites + aetherite handled as sites) and no-drop zones.
+  // Neutral exclusion (map sites + aetherite handled as sites; not Derelict bases) and no-drop zones.
   const cx = tx + CORE_SIZE / 2;
   const cy = ty + CORE_SIZE / 2;
   for (const s of world.structures.values()) {
-    if (s.owner !== NEUTRAL) continue;
+    if (s.owner !== NEUTRAL || !s.site) continue;
     const dx = Math.max(s.tx - (tx + CORE_SIZE), tx - (s.tx + s.w), 0);
     const dy = Math.max(s.ty - (ty + CORE_SIZE), ty - (s.ty + s.h), 0);
     if (dx * dx + dy * dy < DROP_NEUTRAL_EXCLUSION * DROP_NEUTRAL_EXCLUSION) return false;
@@ -212,6 +213,7 @@ export function matchflow(world: World): void {
     }
     return;
   }
+  settleEliminations(world);
   switch (world.phase) {
     case 'drop':
       if (world.tick >= world.timers.dropEnd) {
@@ -264,21 +266,12 @@ export function aliveTeams(world: World): Set<number> {
   return t;
 }
 
-/** Eliminate a player (§13.4). Called by deaths when a Core dies and Exile doesn't trigger. */
-export function eliminate(world: World, pid: number, by: number): void {
+/**
+ * The player's base goes down with their Core (§13.4, §13.5): plans and unfinished construction vanish, finished
+ * structures turn Derelict (neutral; commanders salvage them, Engineers capture them).
+ */
+export function abandonBase(world: World, pid: number): void {
   const p = world.players[pid];
-  if (!p.alive) return;
-  p.alive = false;
-  p.eliminatedTick = world.tick;
-  const aliveCount = world.players.filter((q) => q.alive).length;
-  p.placement = aliveCount + 1;
-  emit(world, { t: 'eliminated', player: pid, by, placement: p.placement });
-  emit(world, { t: 'kill', killer: by, victim: pid, what: 'core', big: true });
-  vox(world, pid, 'You have been eliminated.');
-  for (const q of world.players) if (q.id !== pid) vox(world, q.id, 'Player eliminated.');
-  // Units self-destruct after 10 s; structures turn Derelict (§13.4) — scheduled by royale/deaths.
-  world.timers[`selfDestruct:${pid}`] = world.tick + 200;
-  // Plans and unfinished construction vanish; finished structures turn Derelict (neutral, §13.4).
   const doomed: Structure[] = [];
   for (const s of world.structures.values()) if (s.owner === pid && (s.state === 'plan' || s.state === 'building')) doomed.push(s);
   for (const s of doomed) removeStructure(world, s);
@@ -288,28 +281,78 @@ export function eliminate(world: World, pid: number, by: number): void {
       s.owner = NEUTRAL;
       s.derelict = true;
       s.linked = true;
+      s.capture = null;
     }
   }
   markStructuresChanged(world, pid);
+}
+
+/** Net worth in milli-$ (the placement tie-break, §3.3). */
+function netWorthOf(world: World, pid: number): number {
+  return netWorthMilli(worths(world)[pid]);
+}
+
+/**
+ * Eliminate a player (§13.4): the Core fell without Exile, an Exile ran out, or a surrender. `worth` = their net
+ * worth for the tie-break (deaths passes it from before the Core's payouts). Placement, the `eliminated` event and
+ * the victory check wait for the end of the tick, so everyone who falls in the same tick is ranked together.
+ */
+export function eliminate(world: World, pid: number, by: number, worth?: number): void {
+  const p = world.players[pid];
+  if (!p.alive) return;
+  p.fx.deathWorth = worth ?? netWorthOf(world, pid);
+  p.fx.eliminatedBy = by;
+  p.alive = false;
+  p.exile = null;
+  p.relaunch = null;
+  p.eliminatedTick = world.tick;
+  p.placement = 0;
+  emit(world, { t: 'kill', killer: by, victim: pid, what: 'core', big: true });
+  vox(world, pid, 'You have been eliminated.');
+  for (const q of world.players) if (q.id !== pid) vox(world, q.id, 'Player eliminated.');
+  // Units self-destruct after 10 s (deaths); structures turn Derelict now.
+  world.timers[`selfDestruct:${pid}`] = world.tick + 200;
+  abandonBase(world, pid);
+}
+
+/**
+ * End of tick: rank this tick's eliminations behind everyone still alive, richer first (ties: lower id), announce
+ * them, and check for a winner.
+ */
+export function settleEliminations(world: World): void {
+  const fallen = world.players.filter((q) => !q.alive && q.placement === 0 && q.eliminatedTick === world.tick);
+  if (!fallen.length) return;
+  const alive = world.players.filter((q) => q.alive).length;
+  fallen.sort((a, b) => (b.fx.deathWorth ?? 0) - (a.fx.deathWorth ?? 0) || a.id - b.id);
+  fallen.forEach((q, i) => {
+    q.placement = alive + 1 + i;
+    emit(world, { t: 'eliminated', player: q.id, by: q.fx.eliminatedBy ?? -1, placement: q.placement });
+    emit(world, { t: 'banner', to: q.id, text: `#${q.placement} OF ${world.players.length}`, sub: 'ELIMINATED' });
+  });
   checkVictory(world);
 }
 
+/**
+ * Last core (team) standing wins (§3.3). If the last teams all fall in the same tick, the best-placed of them
+ * (net worth) takes the win.
+ */
 export function checkVictory(world: World): void {
   if (world.phase === 'ended') return;
   const teams = aliveTeams(world);
-  if (teams.size <= 1 && world.players.length > 1) {
-    world.phase = 'ended';
-    world.endedTick = world.tick;
-    world.winnerTeam = teams.size === 1 ? [...teams][0] : -1;
-    for (const p of world.players) {
-      if (p.alive) {
-        p.placement = 1;
-        vox(world, p.id, 'Victory.');
-      }
-    }
-    voxAll(world, 'Last core standing.');
-    emit(world, { t: 'banner', to: -1, text: 'LAST CORE STANDING' });
+  if (teams.size > 1 || world.players.length <= 1) return;
+  world.phase = 'ended';
+  world.endedTick = world.tick;
+  if (teams.size === 1) world.winnerTeam = [...teams][0];
+  else {
+    const first = world.players.find((q) => q.placement === 1);
+    world.winnerTeam = first ? first.team : -1;
   }
+  for (const p of world.players) {
+    if (p.alive) p.placement = 1;
+    if (p.team === world.winnerTeam) vox(world, p.id, 'Victory.');
+  }
+  voxAll(world, 'Last core standing.');
+  emit(world, { t: 'banner', to: -1, text: 'LAST CORE STANDING' });
 }
 
 // ------------------------------------------------------------------------------------------ commands
@@ -331,6 +374,7 @@ defineCommand('drop_lock', (world, pid) => {
 
 defineCommand('surrender', (world, pid) => {
   const p = world.players[pid];
+  p.exileUsed = true; // surrendering forfeits the Exile comeback (§13.5)
   const core = world.structures.get(p.coreId);
   if (core) core.hp = 0;
   else eliminate(world, pid, -1);

@@ -391,14 +391,38 @@ export const CACHES = {
   starfallEarlySec: 30,
 };
 export const RELICS_MAX_HELD = 2;
-export const RELIC_SITE = { sentinelHp: 1500, rearmSec: 480 };
+/** Relic Sites (§13.3): ~1,500 HP of Sentinels (3 × 500) on posts this far from the site's center; re-arm 8 min after clearing. */
+export const RELIC_SITE = { sentinelHp: 1500, rearmSec: 480, sentinelDef: 'sentinel', postTiles: 3 };
+/** Relic effects (§13.3, D-BR-14). */
+export const RELIC_EFFECTS = {
+  orbitalStrike: { damage: 1500, radius: 3 },
+  cloakField: { radius: 10, sec: 90 },
+  chronoBattery: { sec: 60 },
+  naniteCloud: { healPct: 30, sec: 10 },
+  signalScrambler: { sec: 300 },
+  goldSeeder: { tiles: 16 },
+  mercenaryContract: { units: [['merc_rifle', 4], ['merc_jeep', 2]] as [string, number][], sec: 180 },
+  emergencyThrusters: { prepSec: 5 },
+};
 export const VAULT = { cashFrac: 0.5, materialFrac: 0.5, beaconSec: 30, claimSec: 5 };
-export const DERELICT = { salvageSec: 4, salvageFrac: 0.3 };
-export const EXILE = { durationSec: 90, channelSec: 10, rebootCash: 1500, materialFrac: 0.3, salvageSec: 20, salvageReward: { steel: 300, circuits: 100 } };
+/** Derelict structures (§13.4): a commander within `rangeTiles` of the footprint salvages one in 4 s for 30% of its materials. */
+export const DERELICT = { salvageSec: 4, salvageFrac: 0.3, rangeTiles: 1 };
+/** Exile Protocol (§13.5): available before `cutoffSec` by map class; channels happen within `rangeTiles` of a Derelict Core's center. */
+export const EXILE = {
+  durationSec: 90,
+  channelSec: 10,
+  rebootCash: 1500,
+  materialFrac: 0.3,
+  salvageSec: 20,
+  salvageReward: { steel: 300, circuits: 100 } as Partial<Record<MaterialId, number>>,
+  cutoffSec: { S: 1800, M: 1800, L: 2700, XL: 3600 } as Record<SizeClass, number>,
+  rangeTiles: 3,
+};
 export const MOST_WANTED = { startSec: 720, intervalSec: 480, minAlive: 4, revealSec: 15, bountyMult: 1.5, bountyDurationSec: 180 };
 export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8, fuzzTiles: 5, markerSec: 20, checkEveryTicks: 10 };
-/** Post-match stats sampling (§3.3): income/army history and map control every 10 s. */
-export const STATS = { sampleSec: 10 };
+/** Post-match stats sampling (§3.3): income/army history and map control every 10 s; a territory frame for the
+ * conquest timelapse (§13.1) every 30 s, on cells of up to 1/128 of the map's longer side (D-BR-20). */
+export const STATS = { sampleSec: 10, timelapseSec: 30, timelapseMaxCells: 128 };
 export const RELAUNCH = { availableSec: 600, cost: { cash: 2500, materials: { steel: 150 } }, prepSec: 20, flightSec: 10, minDistFromEnemyCore: 30, impactDamage: 500, cooldownSec: 600 };
 export const SUPERWEAPON = { firstChargeSec: 480, rechargeSec: 420, launchWarnSec: 5, detectPingError: 16 };
 

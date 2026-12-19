@@ -403,7 +403,7 @@ export function cancelCoreUpgrade(world: World, p: Player): void {
 function tickCoreUpgrade(world: World, p: Player): void {
   const up = p.coreUpgrade!;
   const core = world.structures.get(p.coreId);
-  if (!core || core.state !== 'active') return;
+  if (!core || core.state !== 'active' || p.relaunch) return; // held during a Core Relaunch (§13.8)
   const cost = coreUpgradeCost(up.toTier);
   const next = Math.min(up.total, up.progress + 1000);
   const pay = payProgress(p, cost, up.paidCash, up.paidMat, next, up.total);

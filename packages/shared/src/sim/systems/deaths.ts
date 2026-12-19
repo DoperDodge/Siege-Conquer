@@ -12,7 +12,9 @@ import { pickupsTick, spawnLoot, spawnVault, spawnWreck, vehicleWreckScrap } fro
 import { addCash } from '../resources';
 import type { Entity, Player, Structure, Unit, World } from '../types';
 import { awardXp, costValueMilli, unitValueMilli, veterancySelfRepair } from '../veterancy';
-import { bountyPct } from '../royale/wanted';
+import { startExile } from '../royale/exile';
+import { bountyPct, netWorthMilli, worths } from '../royale/wanted';
+import { brExtrasEnabled } from '../settings';
 import { areEnemies, emit, removeStructure, removeUnit, vox } from '../world';
 import { addRebuildGhost } from './construction';
 import { eliminate } from './matchflow';
@@ -251,36 +253,42 @@ function structureDied(world: World, s: Structure): void {
   removeStructure(world, s);
 }
 
-/** Core destroyed (§13.4): killer takes 20% of the victim's cash, a Core Vault drops 50% cash + 50% materials. */
+/**
+ * Core destroyed (§13.4): the killer takes 20% of the victim's cash and (outside Classic/Duel, §3.2) a Core Vault
+ * drops 50% cash + 50% materials. Then Exile Protocol (§13.5) or elimination.
+ */
 function coreDestroyed(world: World, core: Structure, credit: Credit): void {
   const pid = core.owner;
   const p = world.players[pid];
-  // Exile Protocol (§13.5) can intercept here once royale implements it (M3).
-  const hook = world.cache.onCoreDestroyed as ((w: World, core: Structure, killer: number) => boolean) | undefined;
-  if (hook && hook(world, core, credit.owner)) return;
+  const worth = netWorthMilli(worths(world)[pid]); // before the payouts: the placement tie-break (§3.3)
+  // The Bank's materials as the Core fell: an Exile reboots with 30% of them (§13.5; the Vault is separate).
+  const held: Partial<Record<MaterialId, number>> = {};
+  for (const m of MATERIALS) if (m !== 'water' && p.materials[m] > 0) held[m] = p.materials[m];
   const cash0 = p.cash;
   if (credit.owner >= 0 && areEnemies(world, credit.owner, pid)) {
     const take = Math.floor(cash0 * ECON.eliminationCashFrac);
     p.cash -= take;
     addCash(world, world.players[credit.owner], take, 'elimination');
   }
-  const vaultCash = Math.floor(cash0 / 2);
-  const mats: Partial<Record<MaterialId, number>> = {};
-  for (const m of MATERIALS) {
-    if (m === 'water') continue;
-    const half = Math.floor(p.materials[m] / 2);
-    if (half > 0) {
-      mats[m] = half;
-      p.materials[m] -= half;
+  if (brExtrasEnabled(world.settings)) {
+    const vaultCash = Math.floor(cash0 / 2);
+    const mats: Partial<Record<MaterialId, number>> = {};
+    for (const m of MATERIALS) {
+      if (m === 'water') continue;
+      const half = Math.floor(p.materials[m] / 2);
+      if (half > 0) {
+        mats[m] = half;
+        p.materials[m] -= half;
+      }
     }
+    p.cash = Math.max(0, p.cash - vaultCash);
+    spawnVault(world, core.x, core.y, vaultCash, mats, pid);
   }
-  p.cash = Math.max(0, p.cash - vaultCash);
-  spawnVault(world, core.x, core.y, vaultCash, mats, pid);
   p.stats.structuresLost++;
   if (credit.owner >= 0) world.players[credit.owner].stats.structuresKilled++;
   emit(world, { t: 'fx', id: 'core_explosion', x: core.x, y: core.y, owner: pid, r: core.w });
   removeStructure(world, core);
-  eliminate(world, pid, credit.owner);
+  if (!startExile(world, core, credit.owner, held)) eliminate(world, pid, credit.owner, worth);
 }
 
 // ------------------------------------------------------------------------------------------ system

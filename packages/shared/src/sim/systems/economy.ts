@@ -218,6 +218,8 @@ function power(world: World): void {
         b.batteryStored += k;
         surplus -= k;
       }
+    } else if (g.main && (world.players[g.owner].fx.chronoUntil ?? 0) > world.tick) {
+      // Chrono Battery (§13.3): the Main Grid holds 100% without draining its batteries.
     } else {
       let deficit = Math.ceil((demand - gen) / 20);
       for (const b of batteries) {

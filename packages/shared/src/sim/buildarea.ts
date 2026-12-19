@@ -174,6 +174,11 @@ export function updateBuildAreas(world: World): void {
   for (const p of world.players) if (p.buildAreaDirty) updateBuildArea(world, p.id);
 }
 
+/** The player's Build Area mask (1 byte per tile), rebuilt first if stale. */
+export function buildAreaMask(world: World, pid: number): Uint8Array {
+  return ensureArea(world, pid);
+}
+
 function ensureArea(world: World, pid: number): Uint8Array {
   const p = world.players[pid];
   if (p.buildAreaDirty || !p.buildable) updateBuildArea(world, pid);

@@ -13,7 +13,7 @@ import { HALF_TILE, isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { castAbility } from '../abilities';
 import { footprintInArea } from '../buildarea';
 import { isMoving, issueMove, stopMoving } from '../nav';
-import { claimContested, grantPickup, isChannelPickup } from '../pickups';
+import { claimContested, grantPickup, isChannelPickup, ownVault } from '../pickups';
 import { addCash, addMaterial } from '../resources';
 import { canAct } from '../status';
 import { findTarget, inWeaponRange, isValidTarget, primaryWeapon, weaponCanHit, weaponRangeSub } from '../targeting';
@@ -186,7 +186,7 @@ function hoverPickups(world: World, p: Player, u: Unit): void {
   let best: Pickup | null = null;
   let bestD = 0;
   for (const pk of world.pickups.values()) {
-    if (!HOVER_KINDS.has(pk.kind) || pk.landTick > world.tick) continue;
+    if (!HOVER_KINDS.has(pk.kind) || pk.landTick > world.tick || ownVault(pk, p.id)) continue;
     const dx = pk.x - u.x;
     const dy = pk.y - u.y;
     const d = dx * dx + dy * dy;

@@ -211,7 +211,7 @@ export function pulse(world: World, p: Player, loc: Structure): void {
   for (const q of world.players) {
     if (!q.alive || !areEnemies(world, p.id, q.id)) continue;
     const core = coreOf(world, q.id);
-    if (!core) continue;
+    if (!core || core.fx.flying) continue; // a Core in flight can't be fixed (§13.8)
     const jam = jammed(jammers, q.id, core);
     if (jam && rng.chance(LOCATOR.jammerSkipPct)) continue;
     storePing(p, makePing(world, rng, q, core, { kind: 'locator', fromX: loc.x, fromY: loc.y, mults, scanner, deepScan, jammed: jam }));
@@ -234,7 +234,7 @@ export function intelPings(world: World, pid: number, x: number, y: number): num
   for (const q of world.players) {
     if (!q.alive || !areEnemies(world, pid, q.id)) continue;
     const core = coreOf(world, q.id);
-    if (core) targets.push({ q, core, d: dist(fx, fy, core.x, core.y) });
+    if (core && !core.fx.flying) targets.push({ q, core, d: dist(fx, fy, core.x, core.y) });
   }
   targets.sort((a, b) => a.d - b.d || a.q.id - b.q.id);
   const picked = targets.slice(0, LOCATOR.intelTargets);

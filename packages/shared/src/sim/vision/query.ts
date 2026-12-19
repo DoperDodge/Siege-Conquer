@@ -150,11 +150,21 @@ export function structureStealthed(s: Structure): boolean {
   return !!structureDef(s.def).flags?.includes('landmine');
 }
 
-/** Can an enemy team see this structure (any footprint tile visible; plans only while in vision)? */
+/** Hidden from every other team: a Core in flight (§13.8) or under a Cloak Field (§13.3). */
+export function structureHidden(world: World, s: Structure): boolean {
+  return !!s.fx.flying || (s.fx.cloakUntil !== undefined && s.fx.cloakUntil > world.tick);
+}
+
+/**
+ * Can an enemy team see this structure (any footprint tile visible; plans only while in vision)? A Core in flight
+ * is seen by nobody; Exposure and Most Wanted reveal Cores to everyone (§13.1, §13.6), even cloaked ones; a Cloak
+ * Field (§13.3) beats every other kind of sight, Reveal included.
+ */
 export function teamSeesStructure(world: World, team: number, s: Structure): boolean {
-  if (s.statuses.length && hasStatusId(s.statuses, 'revealed')) return true;
-  // Exposure / Most Wanted reveal cores to everyone (§13.1, §13.6).
+  if (s.fx.flying) return false;
   if (isPlayerCore(world, s) && (world.exposure || world.players[s.owner].coreRevealUntil > world.tick)) return true;
+  if (s.fx.cloakUntil !== undefined && s.fx.cloakUntil > world.tick) return false;
+  if (s.statuses.length && hasStatusId(s.statuses, 'revealed')) return true;
   if (!anyFootprintTile(world, team, s.tx, s.ty, s.w, s.h, false)) return false;
   if (structureStealthed(s)) return anyFootprintTile(world, team, s.tx, s.ty, s.w, s.h, true);
   return true;

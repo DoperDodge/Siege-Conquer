@@ -190,9 +190,15 @@ export interface Player {
   dropRerouted: boolean;
 
   lastVoxTick: Record<string, number>;
-  relaunch: { stage: 'prep' | 'flight'; untilTick: number; tx: number; ty: number; free: boolean } | null;
+  /** Core Relaunch under way (§13.8): prep, then flight; tx/ty = landing top-left tile. */
+  relaunch: { stage: 'prep' | 'flight'; untilTick: number; tx: number; ty: number; free: boolean; emergency?: boolean } | null;
   relaunchReadyTick: number;
-  exile: { untilTick: number; channel: number; siteId: number } | null;
+  /**
+   * Exile (§13.5): the Core is gone and the commander has until `untilTick` to reboot at a Derelict Core.
+   * channel = tick the current channel started (−1 = none) at siteId; by = who destroyed the Core; x/y = the ruins;
+   * mats = the Bank's materials just before the Core fell (30% come back on reboot).
+   */
+  exile: { untilTick: number; channel: number; siteId: number; by: number; x: number; y: number; mats: Partial<Record<MaterialId, number>> } | null;
   exileUsed: boolean;
   /** Most Wanted (§13.6): +50% bounty on this player's units and structures until this tick. */
   mostWantedUntil: number;
@@ -554,6 +560,12 @@ export interface World {
   /** Battle Smoke markers (§13.7): x, y fuzzed (what players see), cx, cy the fight's true center. */
   smokeMarkers: { x: number; y: number; cx: number; cy: number; untilTick: number }[];
   exposure: boolean;
+  /**
+   * Conquest timelapse (§3.3, §13.1): at touchdown, every 30 s and at the end, who holds each cell of a coarse
+   * grid (`cell`×`cell` tiles, `w`×`h` cells, at most 128 a side). A frame is run-length encoded as
+   * [value, run, value, run, …] in row order, value = player id + 1 (0 = nobody).
+   */
+  timelapse: { cell: number; w: number; h: number; frames: { tick: number; rle: number[] }[] };
   /** LOS-blocking smoke clouds (§12.3; vision owns them via addSmoke). Absent = none. */
   losSmoke?: SmokeCloud[];
 }

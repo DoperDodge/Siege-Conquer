@@ -185,7 +185,8 @@ function finishItem(world: World, p: Player, cat: QueueCategory, primary: Struct
 // ------------------------------------------------------------------------------------------ system
 export function production(world: World): void {
   for (const p of world.players) {
-    if (!p.alive) continue;
+    // A Core Relaunch halts production from the prep to the landing (§13.8).
+    if (!p.alive || p.relaunch) continue;
     // Guardian Bay "Maintain N" (once a second).
     if (world.tick % 20 === 0) maintainGuardians(world, p);
     for (const cat of QUEUE_CATEGORIES) {

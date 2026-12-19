@@ -82,6 +82,11 @@ export function setPickupResolver(kind: PickupKind, fn: PickupResolver): void {
   resolvers[kind] = fn;
 }
 
+/** A Core Vault is the prize for everyone else: an Exile can't take back its own (§13.5 "still drops for the killer"). */
+export function ownVault(pk: Pickup, owner: number): boolean {
+  return pk.kind === 'vault' && pk.from === owner;
+}
+
 /** Orbital Caches, ground Relics and Core Vaults are claimed by channeling (§13.2, §13.4). */
 export function isChannelPickup(kind: PickupKind): boolean {
   return kind === 'cache' || kind === 'vault' || kind === 'relic';

@@ -222,7 +222,7 @@ The plan's message table (§22.2) maps onto these frames: every client game mess
 `DROP_PHASE` and `DROP_RESULT` ride inside each `SNAPSHOT` (events, phase and private state). The
 client's `ACK` isn't needed (D-NET-2).
 
-The battle-royale messages map like this (view version 2):
+The battle-royale messages map like this (view version 3):
 
 | Plan message | Where it travels |
 |---|---|
@@ -232,3 +232,9 @@ The battle-royale messages map like this (view version 2):
 | Most Wanted | `players[].wanted` (3 min bounty window), the `MOST WANTED` banner and a `most_wanted` kill-feed entry; the 15 s reveal arrives as ordinary vision of the core |
 | Battle Smoke | `you.smoke` (`{x, y, untilTick}`, the same list for every player) |
 | Sweep | `you.sweepReadyTick`; the reveal itself is ordinary vision |
+| `ELIMINATED` | the `eliminated` event (player, by, placement), sent at the end of the tick so same-tick eliminations carry their final, net-worth-ranked placements; the eliminated player also gets a `#N OF M` banner |
+| Relics | `you.relics` (slots), `you.chronoUntil` / `you.naniteUntil` (running effects); a Relic Site with Sentinels on guard carries `SF.ARMED`; strikes, cloaks and summons arrive as fx and ordinary entities |
+| Core Relaunch | `you.relaunch` (`{stage, untilTick, tx, ty}`), `you.relaunchReadyTick`, `you.relaunchFree`; the Core carries `SF.THRUSTERS` during the prep (anyone who sees it) and `SF.FLYING` in flight (only its owner gets it then) |
+| Cloak Field | `SF.CLOAKED` on your own cloaked structures; nobody else is sent them |
+| Exile | `you.exile` (`{untilTick, channel}`, channel 0..1000 or −1), `you.exileUsed`, an `exile` kill-feed entry and the `EXILE` banner |
+| Salvage | `you.salvage` (`{id, progress}`: the derelict being salvaged by your commander) |

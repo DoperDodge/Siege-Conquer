@@ -6,7 +6,7 @@
 
 import { emit } from '../world';
 import type { Structure, TeamVision, World } from '../types';
-import { isPlayerCore, teamSeesRect, teamSeesStructure } from './query';
+import { isPlayerCore, structureHidden, teamSeesRect, teamSeesStructure } from './query';
 import type { VisionState } from './state';
 
 type Ghost = TeamVision['ghosts'] extends Map<number, infer G> ? G : never;
@@ -60,7 +60,11 @@ function refreshStructure(world: World, st: VisionState, s: Structure): void {
       if (tv.ghosts.size !== 0) tv.ghosts.delete(s.id);
       continue;
     }
-    if (!teamSeesStructure(world, t, s)) continue;
+    if (!teamSeesStructure(world, t, s)) {
+      // Cloaked or airborne (§13.3, §13.8): looking at its footprint shows nothing there, so the ghost goes.
+      if (tv.ghosts.size !== 0 && structureHidden(world, s) && tv.ghosts.has(s.id) && teamSeesRect(world, t, s.tx, s.ty, s.w, s.h)) tv.ghosts.delete(s.id);
+      continue;
+    }
     const sm = st.shroud[t];
     if (s.fx.noGhost || (sm !== null && sm[s.ty * W + s.tx] !== 0)) {
       if (tv.ghosts.size !== 0) tv.ghosts.delete(s.id);

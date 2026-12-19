@@ -157,11 +157,12 @@ function recomputeGrids(world: World, c: GridCache): void {
     }
   }
   for (const [pid, s] of isolated) {
-    if (!world.players[pid].alive || !world.players[pid].coreId) continue;
+    // A Core in flight (§13.8) takes the Main Grid with it: no alarm until it lands.
+    if (!world.players[pid].alive || !world.players[pid].coreId || world.players[pid].relaunch) continue;
     vox(world, pid, 'Outpost isolated.', 5);
     emit(world, { t: 'alert', to: pid, kind: 'isolated', x: s.x, y: s.y });
   }
-  for (const pid of restored) if (!isolated.has(pid) && world.players[pid].alive) vox(world, pid, 'Grid restored.', 5);
+  for (const pid of restored) if (!isolated.has(pid) && world.players[pid].alive && !world.players[pid].relaunch) vox(world, pid, 'Grid restored.', 5);
 }
 
 /** All grids (after ensureGrids). */

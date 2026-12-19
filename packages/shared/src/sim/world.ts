@@ -1,5 +1,5 @@
 // World construction + entity helpers shared by every system.
-import { CORE_TIERS, MATERIALS, STARTING_RESOURCES, SUPPLY_CAP, CORE_WATER_STORAGE } from '../data/constants';
+import { CORE_TIERS, MATERIALS, STARTING_RESOURCES, STATS, SUPPLY_CAP, CORE_WATER_STORAGE } from '../data/constants';
 import { structureDef, unitDef, factionDef, mapDef as getMapDef } from '../data/registry';
 import type { FactionId, MaterialId, StructureDef } from '../data/types';
 import { MILLI, SUB_PER_TILE, tilesToSub, tpsToSubPerTick } from '../math/fixed';
@@ -44,7 +44,7 @@ export const RNG_STREAMS = ['mapgen', 'drop', 'locator', 'combat', 'caches', 're
  * its entities, caches or the bots' state would make an older snapshot restore wrongly: the server then
  * refuses to restore matches saved by an older build instead of running them on a mismatched state.
  */
-export const WORLD_FORMAT = 2;
+export const WORLD_FORMAT = 3;
 
 export function emptyMaterials(): Record<MaterialId, number> {
   const m = {} as Record<MaterialId, number>;
@@ -139,6 +139,12 @@ function createPlayer(p: PlayerInit, settings: LobbySettings): Player {
   };
 }
 
+/** The conquest timelapse's cell grid: square cells, at most STATS.timelapseMaxCells a side. */
+function timelapseGrid(W: number, H: number): World['timelapse'] {
+  const cell = Math.max(1, Math.ceil(Math.max(W, H) / STATS.timelapseMaxCells));
+  return { cell, w: Math.ceil(W / cell), h: Math.ceil(H / cell), frames: [] };
+}
+
 export function createWorld(init: MatchInit): World {
   const def = getMapDef(init.mapId);
   const rng: Record<string, Rng> = {};
@@ -182,6 +188,7 @@ export function createWorld(init: MatchInit): World {
     damageSamples: [],
     smokeMarkers: [],
     exposure: false,
+    timelapse: timelapseGrid(map.width, map.height),
   };
   // Neutral sites become neutral structures.
   for (const site of sites) {

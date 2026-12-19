@@ -81,7 +81,7 @@ function infoFor(d: StructureDef): StructInfo {
 
 /** Vision radius of a structure in its current state (plans: none; under construction: 2). */
 export function structureVisionRadius(world: World, s: Structure, d: StructureDef): number {
-  if (s.state === 'plan') return 0;
+  if (s.state === 'plan' || s.fx.flying) return 0; // a Core in flight sees nothing (§13.8)
   let r: number;
   if (s.state === 'building' || s.state === 'packed') r = VISION.constructionVision;
   else r = Math.floor(modifyStat(world, world.players[s.owner], 'structure', d, 'vision', infoFor(d).vision));

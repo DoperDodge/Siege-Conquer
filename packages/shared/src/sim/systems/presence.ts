@@ -17,6 +17,7 @@ import { QUEUE_CATEGORIES } from '../types';
 import { emit, queueCategoryFor } from '../world';
 import { defineCommand, ownedUnits } from './apply';
 import { cancelPlan } from './construction';
+import { nearestDerelictCore } from '../royale/exile';
 
 const T = TICK_RATE;
 /** Autopilot hover spot: this far below the Core's centre (sub-units). */
@@ -49,10 +50,12 @@ export function autopilot(world: World, p: Player, u: Unit): void {
   c.fx = 0;
   c.fy = 0;
   if (u.fx.assist) return; // Assist is flying it to a plan or a damaged structure
-  const core = world.structures.get(p.coreId);
+  // An Exile hovers over the nearest Derelict Core, which reboots it (§13.5); otherwise it hovers by the Core.
+  const site = p.exile ? nearestDerelictCore(world, u.x, u.y) : null;
+  const core = site ?? world.structures.get(p.coreId);
   if (!core) return;
   const dx = core.x - u.x;
-  const dy = core.y + HOVER_OFFSET - u.y;
+  const dy = core.y + (site ? 0 : HOVER_OFFSET) - u.y;
   if (dx * dx + dy * dy <= HOVER_SLACK * HOVER_SLACK) return;
   const len = isqrt(dx * dx + dy * dy) || 1;
   c.fx = Math.trunc((dx * 1024) / len);

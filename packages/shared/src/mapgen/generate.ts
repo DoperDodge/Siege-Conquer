@@ -123,7 +123,8 @@ export function bresenham(a: TileXY, b: TileXY, plot: (x: number, y: number) => 
 }
 
 // ------------------------------------------------------------------------------------------ generation
-const NON_ORE_TERRAIN = new Set<number>([T.DeepWater, T.ShallowWater, T.Cliff, T.Lava, T.Rail, T.RailCrossing, T.Ruins, T.Vent, T.Ramp, T.Forest, T.RubberTree]);
+/** Terrain that never carries ore (also the Gold Seeder relic's rule). */
+export const NON_ORE_TERRAIN = new Set<number>([T.DeepWater, T.ShallowWater, T.Cliff, T.Lava, T.Rail, T.RailCrossing, T.Ruins, T.Vent, T.Ramp, T.Forest, T.RubberTree]);
 
 /**
  * Generate the tile map for a MapDef and seed. Deterministic: only uses the seeded PRNG and integer math.
