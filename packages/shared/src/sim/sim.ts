@@ -15,6 +15,7 @@ import { mapEvents } from './systems/mapevents';
 import { matchflow } from './systems/matchflow';
 import { movement } from './systems/movement';
 import { pathing } from './systems/pathing';
+import { presence, pruneControlGroups } from './systems/presence';
 import { production } from './systems/production';
 import { royale } from './systems/royale';
 import { vision } from './systems/vision';
@@ -78,6 +79,8 @@ export function stepWorld(world: World): void {
   if (playing) updateTech(world);
   applyCommands(world); // 1
   if (playing) {
+    presence(world); // disconnected players: Caretaker, Abandon (§22.4)
+    pruneControlGroups(world);
     production(world); // 2a
     construction(world); // 2b
     economy(world); // 3

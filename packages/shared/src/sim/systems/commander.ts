@@ -22,6 +22,7 @@ import { emit, getEntity, unitSpeed, vox } from '../world';
 import { defineCommand } from './apply';
 import { builderRangeSub, distToFootprint2, isBuildable, REPAIR_EVERY, repairStep } from './construction';
 import { spawnCommander } from './matchflow';
+import { autopilot } from './presence';
 
 const T = 20; // ticks per second
 
@@ -350,6 +351,7 @@ function respawn(world: World, p: Player): void {
 }
 
 function tickCommander(world: World, p: Player, u: Unit): void {
+  if (!p.connected) autopilot(world, p, u);
   const c = p.cmdr;
   if (!canAct(u)) {
     if (isMoving(u)) stopMoving(world, u);

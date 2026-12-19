@@ -899,10 +899,20 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
         break;
       }
       case 'eliminated':
+      case 'presence':
         out.push(e);
         break;
-      case 'chat':
-        if (!e.team || (world.players[e.from] && world.players[e.from].team === team)) out.push(e);
+      case 'chat': {
+        const from = world.players[e.from];
+        if (!from) break;
+        if (e.team && from.team !== team) break;
+        // FFA anti-ghosting (§13.10): the eliminated can't chat to the living.
+        if (!from.alive && world.settings.teams === 'ffa' && world.players[pid]?.alive) break;
+        out.push(e);
+        break;
+      }
+      case 'ping':
+        if (world.players[e.from]?.team === team) out.push(e);
         break;
     }
   }

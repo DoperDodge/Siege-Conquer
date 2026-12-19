@@ -127,6 +127,8 @@ export interface Player {
   /** Tick the connection was lost (−1 = connected). */
   disconnectedTick: number;
   abandoned: boolean;
+  /** Caretaker AI running for this disconnected player (§22.4). */
+  caretaker: boolean;
   alive: boolean;
   eliminatedTick: number;
   placement: number;
@@ -452,7 +454,11 @@ export type SimEvent =
   | { t: 'alert'; to: number; kind: string; x: number; y: number }
   | { t: 'banner'; to: number; text: string; sub?: string }
   | { t: 'eliminated'; player: number; by: number; placement: number }
-  | { t: 'chat'; from: number; text: string; team: boolean };
+  | { t: 'chat'; from: number; text: string; team: boolean }
+  /** Map ping from a player to their team (§18). */
+  | { t: 'ping'; from: number; x: number; y: number }
+  /** Connection state change (§22.4): everyone sees LINK LOST / Caretaker / Abandoned. */
+  | { t: 'presence'; player: number; state: 'online' | 'offline' | 'caretaker' | 'abandoned' };
 
 // ------------------------------------------------------------------------------------------ Vision
 /** A temporary vision source (sim/visibility.ts addRevealer). Positions in sub-units, radius in tiles. */

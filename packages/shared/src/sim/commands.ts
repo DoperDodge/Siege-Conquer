@@ -62,6 +62,8 @@ export type Command =
   | { t: 'control_group'; index: number; units: number[] }
   | { t: 'camera'; x: number; y: number }
   | { t: 'chat'; text: string; team: boolean }
-  | { t: 'surrender' };
+  | { t: 'surrender' }
+  // Server only (never accepted from clients, net/sanitize.ts): socket dropped / came back (§22.4).
+  | { t: 'presence'; connected: boolean };
 
 export type CommandType = Command['t'];

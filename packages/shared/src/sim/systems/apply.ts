@@ -9,7 +9,7 @@ type Handler<K extends CommandType> = (world: World, pid: number, cmd: Extract<C
 const handlers: Partial<Record<CommandType, Handler<any>>> = {};
 
 /** Commands a dead / eliminated player may still send (spectating, chat). */
-const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'ping_mark']);
+const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'ping_mark', 'presence']);
 
 export function defineCommand<K extends CommandType>(t: K, h: Handler<K>): void {
   handlers[t] = h as Handler<any>;
@@ -28,7 +28,7 @@ export function applyCommands(world: World): void {
     if (!p.alive && !ALLOWED_WHEN_ELIMINATED.has(cmd.t) && !p.exile) continue;
     const h = handlers[cmd.t];
     if (!h) continue;
-    p.stats.commands++;
+    if (cmd.t !== 'presence') p.stats.commands++;
     try {
       h(world, pid, cmd as never);
     } catch (e) {

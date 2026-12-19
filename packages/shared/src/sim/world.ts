@@ -69,6 +69,7 @@ function createPlayer(p: PlayerInit, settings: LobbySettings): Player {
     connected: true,
     disconnectedTick: -1,
     abandoned: false,
+    caretaker: false,
     alive: true,
     eliminatedTick: -1,
     placement: 0,
