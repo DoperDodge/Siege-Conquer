@@ -229,7 +229,10 @@ describe('snapshot codec', () => {
         const got = decoders[p.id].decode(frame.bytes);
         expect(got.ack).toBe(i);
         expect(got.full).toBe(frame.full);
-        expect(canon(got.view)).toEqual(canon(view));
+        // Exact comparison with the codec's own deepEqual (fast); toEqual only to print the difference.
+        const a = canon(got.view);
+        const b = canon(view);
+        if (!deepEqual(a, b)) expect(a).toEqual(b);
         bytes[p.id].push(frame.bytes.length);
         frames++;
       }

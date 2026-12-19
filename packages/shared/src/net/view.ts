@@ -5,8 +5,9 @@
 // queues, plans out of vision, other players' Locator results, hidden units. Everything private lives
 // in `ViewSnapshot.you` and is built only from the viewer's own Player record.
 //
-// Visibility comes exclusively from sim/visibility.ts (tileVisible / tileExplored / canSee), so the
-// vision module stays the single source of truth for fog, stealth, veils and Disciple shroud.
+// Visibility comes exclusively from sim/visibility.ts (teamFogStates — the whole-map form of tileVisible /
+// tileExplored — and canSee), so the vision module stays the single source of truth for fog, stealth, veils
+// and Disciple shroud.
 //
 // Wire semantics (shared with the binary codec in M2):
 //  - Positions are sim sub-units (1 px = 256, 1 tile = 4096). Clients round to whole native px.
@@ -26,7 +27,7 @@ import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
 import type { Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { QUEUE_CATEGORIES } from '../sim/types';
-import { canSee, tileExplored, tileVisible } from '../sim/visibility';
+import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
@@ -552,19 +553,21 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   let fogChanged = state.fogVersion === 0 || state.resync;
   let patches: number[] | null = null;
   const { terrain, ore, oreAmount, oreCap } = world.map;
+  const { knownTerrain, knownOre, knownBucket } = state;
+  teamFogStates(world, team, scratch);
   for (let i = 0; i < n; i++) {
-    let v: number;
-    if (tileVisible(world, team, i)) {
-      v = FOG_VISIBLE;
-      const b = oreBucket(ore[i], oreAmount[i], oreCap[i]);
-      if (terrain[i] !== state.knownTerrain[i] || ore[i] !== state.knownOre[i] || b !== state.knownBucket[i]) {
-        state.knownTerrain[i] = terrain[i];
-        state.knownOre[i] = ore[i];
-        state.knownBucket[i] = b;
-        (patches ??= []).push(i, terrain[i], ore[i], b);
+    const v = scratch[i];
+    if (v === FOG_VISIBLE) {
+      const t = terrain[i];
+      const o = ore[i];
+      const b = o === 0 ? 0 : oreBucket(o, oreAmount[i], oreCap[i]);
+      if (t !== knownTerrain[i] || o !== knownOre[i] || b !== knownBucket[i]) {
+        knownTerrain[i] = t;
+        knownOre[i] = o;
+        knownBucket[i] = b;
+        (patches ??= []).push(i, t, o, b);
       }
-    } else v = tileExplored(world, team, i) ? FOG_EXPLORED : FOG_SHROUD;
-    scratch[i] = v;
+    }
     if (v !== prevFog[i]) fogChanged = true;
   }
   let fogOut: Uint8Array | null = null;

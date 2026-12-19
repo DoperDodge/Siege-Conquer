@@ -19,6 +19,7 @@ import {
   isStealthed,
   registerShroudProvider,
   seenVeils,
+  teamFogStates,
   tileExplored,
   tileVisible,
   unregisterShroudProvider,
@@ -723,6 +724,31 @@ describe('vision performance (§21.4)', () => {
     const avg = total / calls;
     console.log(`[vision perf] 500 units, sandbox 256²: avg ${avg.toFixed(3)} ms / update, worst ${worst.toFixed(3)} ms (${calls} updates)`);
     expect(avg).toBeLessThan(2);
+  });
+});
+
+// ------------------------------------------------------------------------------------------ whole-map form
+describe('teamFogStates (whole-map tileVisible / tileExplored)', () => {
+  it('matches the per-tile queries for every tile, fog setting and team, veils included', () => {
+    for (const fog of ['standard', 'explored', 'off'] as const) {
+      for (const live of [false, true]) {
+        const w = makeSim({ fog, live }).world;
+        unitAt(w, 'rifleman', 0, 40, 40);
+        unitAt(w, 'strike_jet', 1, 120, 60);
+        vision(w);
+        const n = w.map.width * w.map.height;
+        for (const team of [-1, 0, 1, 7]) {
+          const out = new Uint8Array(n).fill(9);
+          teamFogStates(w, team, out);
+          let mismatches = 0;
+          for (let i = 0; i < n; i++) {
+            const want = tileVisible(w, team, i) ? 2 : tileExplored(w, team, i) ? 1 : 0;
+            if (out[i] !== want) mismatches++;
+          }
+          expect(mismatches, `fog ${fog}, live ${live}, team ${team}`).toBe(0);
+        }
+      }
+    }
   });
 });
 

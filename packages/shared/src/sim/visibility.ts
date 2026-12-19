@@ -26,6 +26,32 @@ export function tileExplored(world: World, team: number, tile: number): boolean 
   return tv !== undefined && tv.explored[tile] !== 0;
 }
 
+/**
+ * Whole-map form of tileVisible / tileExplored, for passes that walk every tile (interest management builds one
+ * view per client every 2 ticks): writes 2 (visible), 1 (explored) or 0 (shroud) per tile into `out`, reading the
+ * team arrays directly. Same rules as the per-tile queries (a test keeps them in step).
+ */
+export function teamFogStates(world: World, team: number, out: Uint8Array): void {
+  const n = Math.min(out.length, world.map.width * world.map.height);
+  if (team < 0) {
+    out.fill(2, 0, n);
+    return;
+  }
+  const tv = world.vision[team];
+  const explored = tv ? tv.explored : null;
+  if (world.settings.fog === 'off') {
+    const st = visionState(world);
+    for (let i = 0; i < n; i++) out[i] = !veiledFor(st, team, i) ? 2 : explored !== null && explored[i] !== 0 ? 1 : 0;
+    return;
+  }
+  if (!tv) {
+    out.fill(0, 0, n);
+    return;
+  }
+  const vc = tv.visCount;
+  for (let i = 0; i < n; i++) out[i] = vc[i] > 0 ? 2 : explored![i] !== 0 ? 1 : 0;
+}
+
 /** Can the owner (player id) see this entity right now (fog + stealth/detection + veils)? Own/allied entities: true. */
 export function canSee(world: World, viewer: number, e: Entity): boolean {
   if (viewer < 0) return true; // neutral guardians/sentinels have no fog (D-VIS-7)
