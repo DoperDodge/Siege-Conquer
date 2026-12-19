@@ -35,6 +35,7 @@ function makeCtx(units: UnitView[], structures: StructureView[]): RenderCtx {
       out.y = u.y / 256;
       return out;
     },
+    displayFacing: (u: UnitView) => u.facing,
   } as unknown as GameClient;
   return {
     client,

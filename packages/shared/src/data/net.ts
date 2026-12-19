@@ -50,6 +50,18 @@ export const NET = {
   rejoinAlertSec: 15,
   /** Client reconnect backoff (§22.4): 0.5, 1, 2, 4 s, then every 5 s. */
   reconnectBackoffMs: [500, 1000, 2000, 4000, 5000],
+  /**
+   * While waiting out a backoff step longer than this, the client probes /healthz this often and reconnects as soon
+   * as it answers, so a player whose network returns is back in control within ~1–2 s (M2 ✅: < 3 s), not up to 5.
+   */
+  reconnectProbeMs: 1000,
+  /** Client-side send budgets, a little under the server's buckets so jitter never makes the server drop input. */
+  clientCmdRatePerSec: 28,
+  clientCmdBurst: 50,
+  clientStickRatePerSec: 18,
+  clientStickBurst: 6,
+  clientChatRatePerSec: 0.9,
+  clientChatBurst: 3,
   /** A stored rejoin token is offered (Rejoin banner) and auto-used this long after the disconnect. */
   rejoinWindowMs: 10 * 60 * 1000,
   /** Handoff codes: 6 characters, valid 2 minutes (§22.4). */

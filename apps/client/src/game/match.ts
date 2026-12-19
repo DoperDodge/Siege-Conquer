@@ -90,7 +90,11 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
     if (centred || !client.ready) return;
     const core = client.core();
     const cm = client.commander();
-    if (core) {
+    if (client.initialCamera) {
+      // A rejoin after a reload: where this player was looking (§22.4).
+      st.camera.x = client.initialCamera.x;
+      st.camera.y = client.initialCamera.y;
+    } else if (core) {
       st.camera.x = Math.round((core.tx + core.w / 2) * 16);
       st.camera.y = Math.round((core.ty + core.h / 2) * 16);
     } else if (cm) {

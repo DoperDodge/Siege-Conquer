@@ -213,7 +213,7 @@ export class EntityLayers {
       const ramp = ctx.ramp(u.owner);
       let lift = 0;
       if (a) {
-        const dir = sheetDir(a.dirs, u.facing);
+        const dir = sheetDir(a.dirs, client.displayFacing(u, now));
         unitAnim(a.anims, u.flags, a.air, ch);
         const n = a.anims[ch.anim] ?? 1;
         const fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(u.id)) : 0;

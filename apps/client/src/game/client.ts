@@ -12,10 +12,11 @@
 //
 // Ownership: the client mutates `state`; it never mutates `view` objects after materialization.
 import { SUB_PER_PX, TICK_MS, type Command } from '@fallpoint/shared';
-import type { GhostView, MatchInfo, PickupView, ProjectileView, PublicPlayer, StructureView, UnitView, ViewEvent, ViewSnapshot } from '@fallpoint/shared/net/index';
-import type { MatchTransport, TransportStatus } from '../net/transport';
+import { UF, type GhostView, type MatchInfo, type PickupView, type ProjectileView, type PublicPlayer, type StructureView, type UnitView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import type { InitExtras, MatchTransport, TransportStatus } from '../net/transport';
 import { IntentBus } from './intents';
 import { SnapshotTimeline } from './interp';
+import { CommanderPredictor, commanderState, facingOf } from './predict';
 import { ALERTS_MAX, BANNER_MS, CHAT_MAX, KILL_FEED_MAX, type ClientState } from './state';
 
 export type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
@@ -25,9 +26,18 @@ export interface GameClientOptions {
   state: ClientState;
   /** Wall clock (performance.now by default; tests inject their own). */
   now?: () => number;
+  /**
+   * Predict the own commander (§21.7). Default: on for remote transports (the server is a round trip away),
+   * off offline (the local sim answers within a tick).
+   */
+  predict?: boolean;
 }
 
 type Fn<T> = (v: T) => void;
+
+/** Camera reports to the server (remote): at most this often, and only after moving this far (native px). */
+const CAMERA_REPORT_MS = 2000;
+const CAMERA_REPORT_PX = 32;
 
 export class GameClient {
   readonly transport: MatchTransport;
@@ -42,8 +52,19 @@ export class GameClient {
   prevView: ViewSnapshot | null = null;
   viewTime = 0;
   prevViewTime = 0;
-  /** Last transport status (pause/speed/errors). */
+  /** Last transport status (pause/speed/errors; remote: link state, RTT, bandwidth). */
   status: TransportStatus | null = null;
+  /** Highest command seq the server had applied in the newest snapshot (remote only). */
+  ack = 0;
+  /** Commander prediction (remote matches), null when off. */
+  readonly predictor: CommanderPredictor | null;
+  /**
+   * Camera centre (native px) the server stored for this player, from a remote MATCH_INIT (a rejoin after a
+   * reload restores it, §22.4). The match view uses it instead of centring on the Core; null otherwise.
+   */
+  initialCamera: { x: number; y: number } | null = null;
+  /** How many times the match stream was re-synchronized (reconnects). */
+  resyncs = 0;
 
   /** Entity lookups for the newest snapshot (id → view). Rebuilt per snapshot; don't keep references across frames. */
   readonly units = new Map<number, UnitView>();
@@ -84,11 +105,18 @@ export class GameClient {
     this.transport = opts.transport;
     this.state = opts.state;
     this.now = opts.now ?? (() => performance.now());
+    const remote = this.transport.kind === 'remote';
+    this.predictor = (opts.predict ?? remote) ? new CommanderPredictor() : null;
+    // Network snapshots arrive at 10 Hz with jitter: let the render delay adapt (§21.7).
+    this.unitTimeline.adaptive = remote;
+    this.projectileTimeline.adaptive = remote;
     this.unsubs.push(
-      this.transport.onInit((info) => this.receiveInit(info)),
-      this.transport.onView((v) => this.receiveView(v)),
+      this.transport.onInit((info, extras) => this.receiveInit(info, extras)),
+      this.transport.onView((v, ack) => this.receiveView(v, ack)),
       this.transport.onStatus((s) => this.receiveStatus(s)),
     );
+    const stick = this.transport.onStick?.((seq, cmd, at) => this.predictor?.input(seq, cmd.fx, cmd.fy, cmd.boost, at));
+    if (stick) this.unsubs.push(stick);
   }
 
   // ------------------------------------------------------------------------------------------ public API
@@ -148,6 +176,22 @@ export class GameClient {
     }
     this.frameNow = now;
     this.frameTick = this.unitTimeline.renderTick(now);
+    if (this.transport.kind === 'remote') this.reportCamera(now);
+  }
+
+  private camReportAt = -Infinity;
+  private camReportX = NaN;
+  private camReportY = NaN;
+
+  /** Remote matches: tell the server where we look now and then, so a rejoin after a reload restores it (§22.4). */
+  private reportCamera(now: number): void {
+    if (!this.ready || now - this.camReportAt < CAMERA_REPORT_MS) return;
+    const { x, y } = this.state.camera;
+    if (Math.abs(x - this.camReportX) + Math.abs(y - this.camReportY) < CAMERA_REPORT_PX) return;
+    this.camReportAt = now;
+    this.camReportX = x;
+    this.camReportY = y;
+    this.send({ t: 'camera', x: Math.round(x * SUB_PER_PX), y: Math.round(y * SUB_PER_PX) });
   }
 
   /** Fractional sim tick being rendered (≈100 ms behind the newest snapshot). */
@@ -161,12 +205,25 @@ export class GameClient {
    */
   interpolatedPos(unitId: number, now: number, out?: { x: number; y: number }): { x: number; y: number } | null {
     const o = out ?? this.scratch;
-    if (this.unitTimeline.sample(unitId, this.renderTick(now), o)) return o;
-    const u = this.units.get(unitId);
-    if (!u) return null;
-    o.x = Math.round(u.x / SUB_PER_PX);
-    o.y = Math.round(u.y / SUB_PER_PX);
+    if (!this.unitTimeline.sample(unitId, this.renderTick(now), o)) {
+      const u = this.units.get(unitId);
+      if (!u) return null;
+      o.x = Math.round(u.x / SUB_PER_PX);
+      o.y = Math.round(u.y / SUB_PER_PX);
+    }
+    // The own commander is predicted ahead of the interpolated world (§21.7).
+    if (this.predictor && unitId === this.view?.you.commanderId) this.predictor.apply(now, o);
     return o;
+  }
+
+  /** Facing to draw a unit with: the predicted ship turns with the stick at once, everything else as the server says. */
+  displayFacing(u: UnitView, now: number): number {
+    const p = this.predictor;
+    if (p && u.id === this.view?.you.commanderId && p.active(now)) {
+      const c = p.current();
+      if (c && (c.fx !== 0 || c.fy !== 0)) return facingOf(c.fx, c.fy);
+    }
+    return u.facing;
   }
 
   /** Interpolated projectile position in whole native px (same rules as units). */
@@ -212,17 +269,60 @@ export class GameClient {
 
   // ------------------------------------------------------------------------------------------ receive
   /** MATCH_INIT handler (public for tests / alternative transports). */
-  receiveInit(info: MatchInfo): void {
+  receiveInit(info: MatchInfo, extras?: InitExtras): void {
+    const resync = !!extras?.resync && this.info !== null;
     this.info = info;
     this.fog = new Uint8Array(info.mapW * info.mapH);
     this.terrainVersion++;
+    this.predictor?.reset();
+    this.predictor?.setMap(info.mapW, info.mapH);
+    this.ack = 0;
+    if (resync) {
+      // A reconnect: a fresh stream follows (FULL_SYNC). Positions restart from it; the new Build Area version is
+      // taken whatever its number (a restored match may reuse one we saw).
+      this.resyncs++;
+      this.unitTimeline.clear();
+      this.projectileTimeline.clear();
+      this.buildableVersion = -1;
+      if (extras) this.mergeChat(extras.chat);
+    } else if (extras) {
+      // Rejoin after a reload: the server's camera, the last chat lines and the active alerts (§22.4).
+      const cam = extras.camera;
+      this.initialCamera = cam.x > 0 || cam.y > 0 ? { x: Math.round(cam.x / SUB_PER_PX), y: Math.round(cam.y / SUB_PER_PX) } : null;
+      const now = this.now();
+      for (const e of extras.chat) this.applyEventToState(e, now - 60_000);
+      for (const e of extras.alerts) this.applyEventToState(e, now);
+    }
     for (const fn of this.initFns.slice()) fn(info);
     this.notifyUi();
   }
 
-  /** SNAPSHOT handler: materialize deltas, rebuild lookups, feed interpolation, queue events. */
-  receiveView(v: ViewSnapshot): void {
+  /** After a reconnect: append the chat lines we missed (the server resends its last 50; ours end somewhere in them). */
+  private mergeChat(lines: ViewEvent[]): void {
+    const chat = this.state.chat;
+    const server = lines.filter((e): e is Extract<ViewEvent, { t: 'chat' }> => e.t === 'chat');
+    let from = 0;
+    if (chat.length) {
+      // Find where our newest lines sit in the server's list (match the last up-to-3 lines).
+      const k = Math.min(3, chat.length);
+      const tail = chat.slice(-k);
+      for (let j = server.length - k; j >= 0; j--) {
+        let ok = true;
+        for (let m = 0; m < k && ok; m++) ok = server[j + m].from === tail[m].from && server[j + m].text === tail[m].text && server[j + m].team === tail[m].team;
+        if (ok) {
+          from = j + k;
+          break;
+        }
+      }
+    }
     const now = this.now();
+    for (let i = from; i < server.length; i++) this.applyEventToState(server[i], now);
+  }
+
+  /** SNAPSHOT handler: materialize deltas, rebuild lookups, feed interpolation, queue events. */
+  receiveView(v: ViewSnapshot, ack?: number): void {
+    const now = this.now();
+    if (ack !== undefined) this.ack = ack;
     const info = this.info;
     // ---- materialize fog / Build Area (sent only when changed) ----
     if (v.fog) {
@@ -257,6 +357,15 @@ export class GameClient {
     fillMap(this.pickups, v.pickups);
     this.unitTimeline.push(v.tick, now, v.units);
     this.projectileTimeline.push(v.tick, now, v.projectiles);
+    // ---- commander prediction: re-base on the server's position ----
+    const pr = this.predictor;
+    if (pr && info) {
+      const cm = v.you.commanderId ? this.units.get(v.you.commanderId) : undefined;
+      if (cm && cm.hp > 0 && !(cm.flags & UF.INSIDE)) {
+        pr.viewLagMs = this.unitTimeline.delayMs + this.unitTimeline.tickMs * 2;
+        pr.snapshot(commanderState(cm, info.players[info.you].faction, v.tick, this.ack, now, v.you.abilities.boost), now);
+      } else pr.clearBase();
+    }
     // ---- selection hygiene: drop ids that died or left vision ----
     const sel = this.state.selection;
     if (sel.size) {
@@ -295,6 +404,7 @@ export class GameClient {
     }
     this.state.paused = s.paused;
     this.state.speed = (s.speed === 2 || s.speed === 4 ? s.speed : 1) as 1 | 2 | 4;
+    if (s.net && this.predictor && s.net.rtt > 0) this.predictor.rtt = s.net.rtt;
     this.notifyUi();
   }
 

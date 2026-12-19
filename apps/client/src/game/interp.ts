@@ -12,6 +12,9 @@ export const INTERP_DELAY_MS = 100;
 export const RESYNC_MS = 250;
 /** Moves longer than this between two snapshots (teleport, respawn, relaunch) snap instead of sliding. */
 export const TELEPORT_SUB = 6 * 4096;
+/** Adaptive delay (network matches): upper bound at 10 Hz, and the largest change per snapshot. */
+export const MAX_ADAPTIVE_DELAY_MS = 150;
+const ADAPT_STEP_MS = 2;
 const RING = 8;
 
 interface Frame {
@@ -43,6 +46,16 @@ export class SnapshotTimeline {
   /** Wall ms per sim tick (50 at 1×; 25 at 2×; 12.5 at 4×). */
   tickMs = TICK_MS;
   delayMs = INTERP_DELAY_MS;
+  /**
+   * Network matches: adapt delayMs to the snapshot interval plus arrival jitter (§21.7 "100–150 ms behind the newest
+   * snapshot (adaptive to jitter)"; weak links at 5 Hz get up to interval + 50 ms). Changes are rate-limited to
+   * ADAPT_STEP_MS per snapshot, so playback speed never visibly changes.
+   */
+  adaptive = false;
+  maxDelayMs = MAX_ADAPTIVE_DELAY_MS;
+  /** EWMA of how late snapshots arrive versus the earliest (ms), and of the tick spacing between snapshots. */
+  jitterMs = 0;
+  private gapTicks = 2;
   /** Render clock frozen at this tick while paused (NaN = running). */
   private frozenTick = NaN;
 
@@ -79,6 +92,7 @@ export class SnapshotTimeline {
       this.fill(this.frames[this.head], items);
       return;
     }
+    const prevTick = this.count ? this.frames[this.head].tick : -1;
     this.head = (this.head + 1) % RING;
     this.count = Math.min(RING, this.count + 1);
     const f = this.frames[this.head];
@@ -86,10 +100,23 @@ export class SnapshotTimeline {
     this.fill(f, items);
 
     const sample = recvTime - tick * this.tickMs;
-    if (Number.isNaN(this.offset) || recvTime - this.lastRecv > RESYNC_MS + this.delayMs) this.offset = sample;
+    const resync = Number.isNaN(this.offset) || recvTime - this.lastRecv > RESYNC_MS + this.delayMs;
+    if (this.adaptive && !resync && prevTick >= 0) this.adapt(sample - this.offset, tick - prevTick);
+    if (resync) this.offset = sample;
     else if (sample < this.offset) this.offset = sample;
     else this.offset += (sample - this.offset) * 0.05; // adapt slowly to added latency
     this.lastRecv = recvTime;
+  }
+
+  /** Nudge delayMs toward snapshot interval + 2 × jitter (+ a small margin), within [INTERP_DELAY_MS, max]. */
+  private adapt(late: number, gap: number): void {
+    this.jitterMs += (Math.max(0, late) - this.jitterMs) * 0.1;
+    if (gap > 0 && gap < 40) this.gapTicks += (gap - this.gapTicks) * 0.2;
+    const interval = this.gapTicks * this.tickMs;
+    const hi = Math.max(this.maxDelayMs, interval + 50);
+    const target = Math.min(hi, Math.max(INTERP_DELAY_MS, interval + 2 * this.jitterMs + 10));
+    const d = target - this.delayMs;
+    this.delayMs += d > ADAPT_STEP_MS ? ADAPT_STEP_MS : d < -ADAPT_STEP_MS ? -ADAPT_STEP_MS : d;
   }
 
   private fill(f: Frame, items: readonly Positioned[]): void {
