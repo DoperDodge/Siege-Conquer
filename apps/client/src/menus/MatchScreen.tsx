@@ -93,6 +93,15 @@ export function MatchScreen({ config, settings, onSettingsChange, onQuit, bench 
     client?.intents.emit({ t: 'Menu', open: false });
   };
 
+  // The menu can also close from the keyboard (Esc → Menu intent): the next open starts at the main menu again.
+  const menuOpen = !!st?.menuOpen;
+  useEffect(() => {
+    if (!menuOpen) {
+      setShowSettings(false);
+      setConfirmSurrender(false);
+    }
+  }, [menuOpen]);
+
   return (
     <div className="fp-match">
       <div ref={hostRef} className="fp-canvas-host" />

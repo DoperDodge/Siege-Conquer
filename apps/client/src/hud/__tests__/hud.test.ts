@@ -1,0 +1,376 @@
+// HUD integration in node (no rendering): createHud on a fake Application/canvas + a GameClient fed
+// synthetic snapshots. Checks the contract (hitTest true over panels, false over the game view, layout
+// switches), and that pointer gestures on HUD buttons emit the right intents.
+import '@fallpoint/shared';
+import { MATERIALS, defaultSettings, type Command, type MaterialId } from '@fallpoint/shared';
+import { FOG_VISIBLE, SF, UF, type BuildableView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { Container, type Application } from 'pixi.js';
+import { describe, expect, it } from 'vitest';
+import { GameClient } from '../../game/client';
+import { GameController } from '../../game/controller';
+import type { Intent } from '../../game/intents';
+import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
+import { createClientState } from '../../game/state';
+import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
+import { HudImpl, createHud } from '../index';
+import type { DesktopLayout, PhoneLayout, Rect } from '../layout';
+
+const W = 64;
+const H = 64;
+const PX = 256;
+
+class FakeTransport implements MatchTransport {
+  readonly kind = 'local' as const;
+  sent: Command[] = [];
+  inits = new Listeners<MatchInfo>(true);
+  views = new Listeners<ViewSnapshot>(false);
+  statuses = new Listeners<TransportStatus>(true);
+  send(cmd: Command) {
+    this.sent.push(cmd);
+  }
+  onInit(cb: (i: MatchInfo) => void) {
+    return this.inits.add(cb);
+  }
+  onView(cb: (v: ViewSnapshot) => void) {
+    return this.views.add(cb);
+  }
+  onStatus(cb: (s: TransportStatus) => void) {
+    return this.statuses.add(cb);
+  }
+  setPaused() {}
+  setSpeed() {}
+  close() {}
+}
+
+type Listener = (e: unknown) => void;
+
+/** Enough of an HTMLCanvasElement for the HUD pointer router. */
+class FakeCanvas {
+  private readonly ls = new Map<string, Listener[]>();
+  constructor(
+    public cssW: number,
+    public cssH: number,
+  ) {}
+  addEventListener(t: string, fn: Listener) {
+    this.ls.set(t, [...(this.ls.get(t) ?? []), fn]);
+  }
+  removeEventListener(t: string, fn: Listener) {
+    this.ls.set(
+      t,
+      (this.ls.get(t) ?? []).filter((f) => f !== fn),
+    );
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, width: this.cssW, height: this.cssH };
+  }
+  setPointerCapture() {}
+  releasePointerCapture() {}
+  get listenerCount(): number {
+    let n = 0;
+    for (const l of this.ls.values()) n += l.length;
+    return n;
+  }
+  fire(type: string, x: number, y: number, o: Record<string, unknown> = {}) {
+    const e = { clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', button: 0, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {}, ...o };
+    for (const fn of this.ls.get(type) ?? []) fn(e);
+  }
+}
+
+function info(): MatchInfo {
+  const n = W * H;
+  return {
+    version: 1, mapId: 't', mapName: 'T', seed: 1, settings: defaultSettings(),
+    players: [
+      { id: 0, name: 'Me', faction: 'plunder', team: 0, color: 0, isBot: false },
+      { id: 1, name: 'Foe', faction: 'bulwark', team: 1, color: 1, isBot: true },
+    ],
+    you: 0, team: 0, mapW: W, mapH: H,
+    terrain: new Uint8Array(n), elevation: new Uint8Array(n), ore: new Uint8Array(n), oreAmount: new Uint8Array(n), coreRadius: 18, tick: 0,
+  } as MatchInfo;
+}
+
+function unit(id: number, owner: number, def: string, tx: number, ty: number, flags = 0): UnitView {
+  const rel = owner === 0 ? UF.OWN | UF.SELECTABLE : UF.HOSTILE;
+  return { id, owner, def, x: (tx * 16 + 8) * PX, y: (ty * 16 + 8) * PX, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: flags | rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null } as UnitView;
+}
+
+function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number): StructureView {
+  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0 } as StructureView;
+}
+
+function b(id: string, kind: 'unit' | 'structure', tab: string, o: Partial<BuildableView> = {}): BuildableView {
+  return { id, kind, tab, cat: kind === 'unit' ? 'infantry' : null, cost: { cash: 100 }, enabled: true, reason: null, afford: true, hotkey: id[0].toUpperCase(), queued: 0, progress: 0, ...o } as BuildableView;
+}
+
+function zeros(): Record<MaterialId, number> {
+  const o = {} as Record<MaterialId, number>;
+  for (const m of MATERIALS) o[m] = 0;
+  return o;
+}
+
+function view(tick: number): ViewSnapshot {
+  const n = W * H;
+  const materials = zeros();
+  materials.copper = 300_000;
+  const you = {
+    pid: 0, alive: true, placement: 0, cash: 4_350_000, cashRate: 42_000, materials, materialRates: zeros(), storageCap: 0, waterCap: 0,
+    power: { gen: 100_000, demand: 50_000, stored: 0, cap: 0, satisfaction: 1000 }, supply: { used: 4, cap: 20 }, harvesters: 0,
+    coreTier: 1, coreId: 50, coreUpgrade: null, commanderId: 1, commanderRespawnTick: -1, commanderDeaths: 0,
+    abilities: { boost: 0, flare: 100, signature: 0, payload: 0 }, signature: 'x', cmdr: { assist: true, priority: 0, mineTile: -1 },
+    queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
+    buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
+    buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
+    relics: [], pings: [], locatorNextTick: -1, superweapon: null, stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 },
+  } as unknown as PrivateState;
+  return {
+    tick, phase: 'grace', matchSec: 12, touchdownTick: 0, graceEndTick: 20 * 300, night: false, winnerTeam: -1,
+    players: [
+      { id: 0, alive: true, placement: 0, connected: true },
+      { id: 1, alive: true, placement: 0, connected: true },
+    ],
+    units: [unit(1, 0, 'commander_t1', 10, 10, UF.COMMANDER | UF.AIR), unit(2, 0, 'rifleman', 12, 10), unit(3, 0, 'rifleman', 13, 10), unit(9, 1, 'rifleman', 30, 30)],
+    structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 0, 'barracks', 20, 4, 2, 3)],
+    ghosts: [], projectiles: [], pickups: [], fogVersion: tick, fog: new Uint8Array(n).fill(FOG_VISIBLE), tilePatches: null, events: [], you,
+  } as unknown as ViewSnapshot;
+}
+
+function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1) {
+  const t = new FakeTransport();
+  const scale = Math.max(1, Math.floor(Math.min(w / 640, h / 360)));
+  const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr }, scale, scale);
+  let now = 1000;
+  const client = new GameClient({ transport: t, state, now: () => now });
+  new GameController(client);
+  t.inits.emit(info());
+  t.views.emit(view(1));
+  now += 50;
+  t.views.emit(view(2));
+  client.beginFrame(now);
+  const history: Intent[] = [];
+  client.intents.history = history;
+  const canvas = new FakeCanvas(w / dpr, h / dpr);
+  const app = { stage: new Container(), canvas } as unknown as Application;
+  const hud = createHud(app, client) as HudImpl;
+  const frame = (dt = 16) => {
+    now += dt;
+    client.beginFrame(now);
+    hud.update(now);
+  };
+  frame();
+  /** Centre of a HUD rect in CSS px (for pointer events). */
+  const at = (r: Rect) => {
+    const g = hud.layout!.canvas;
+    return { x: (g.ox + (r.x + r.w / 2) * g.scale) / dpr, y: (g.oy + (r.y + r.h / 2) * g.scale) / dpr };
+  };
+  /** Centre of a HUD rect in physical px (hitTest). */
+  const phys = (r: Rect) => {
+    const g = hud.layout!.canvas;
+    return { x: g.ox + (r.x + r.w / 2) * g.scale, y: g.oy + (r.y + r.h / 2) * g.scale };
+  };
+  const click = (r: Rect, o: Record<string, unknown> = {}) => {
+    const p = at(r);
+    canvas.fire('pointerdown', p.x, p.y, o);
+    canvas.fire('pointerup', p.x, p.y, o);
+    frame();
+  };
+  return { t, client, state, hud, canvas, app, history, frame, at, phys, click, advance: (ms: number) => (now += ms) };
+}
+
+describe('HUD contract', () => {
+  it('builds the desktop HUD on the stage at the integer hudScale', () => {
+    const { hud, app } = setup();
+    expect(app.stage.children).toContain(hud.root);
+    expect(hud.root.scale.x).toBe(2);
+    expect(hud.layout!.kind).toBe('desktop');
+    expect(hud.regions.size).toBeGreaterThan(40);
+  });
+
+  it('hitTest is true over panels / buttons and false over the game view', () => {
+    const { hud, phys } = setup();
+    const l = hud.layout as DesktopLayout;
+    const sb = phys(l.sidebar.rect);
+    expect(hud.hitTest(sb.x, sb.y)).toBe(true);
+    const menu = phys(l.controls.menu);
+    expect(hud.hitTest(menu.x, menu.y)).toBe(true);
+    const g1 = phys(l.groups[0]);
+    expect(hud.hitTest(g1.x, g1.y)).toBe(true);
+    expect(hud.hitTest(640, 360)).toBe(false); // middle of the game view
+    // Nothing selected: the selection panel is hidden, so its area is game view.
+    const sel = phys(l.selection);
+    expect(hud.hitTest(sel.x, sel.y)).toBe(false);
+  });
+
+  it('shows the selection panel (and blocks the pointer there) once something is selected', () => {
+    const { hud, client, frame, phys } = setup();
+    client.intents.emit({ t: 'Select', id: 50 });
+    frame();
+    const l = hud.layout as DesktopLayout;
+    const sel = phys(l.selection);
+    expect(hud.hitTest(sel.x, sel.y)).toBe(true);
+  });
+
+  it('rebuilds for the phone layout and back without leaking regions or listeners', () => {
+    const { hud, state, frame, canvas, phys } = setup();
+    const desktopRegions = hud.regions.size;
+    const listeners = canvas.listenerCount;
+    state.layout = 'phone';
+    frame();
+    expect(hud.layout!.kind).toBe('phone');
+    expect(hud.phone).not.toBeNull();
+    const l = hud.layout as PhoneLayout;
+    const bp = phys(l.buildPanel);
+    expect(hud.hitTest(bp.x, bp.y)).toBe(true);
+    expect(hud.hitTest(640, 200)).toBe(false);
+    state.layout = 'desktop';
+    frame();
+    expect(hud.regions.size).toBe(desktopRegions);
+    expect(canvas.listenerCount).toBe(listeners);
+  });
+
+  it('destroy removes the root and the canvas listeners', () => {
+    const { hud, app, canvas } = setup();
+    hud.destroy();
+    expect(app.stage.children).not.toContain(hud.root);
+    expect(canvas.listenerCount).toBe(0);
+  });
+});
+
+describe('HUD interactions → intents', () => {
+  it('structure cameo press starts placement; unit cameo tap queues; Shift queues 5', () => {
+    const { hud, state, history, click, frame } = setup();
+    const l = hud.layout as DesktopLayout;
+    const g = l.sidebar.grid;
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH }); // CMD tab, first cameo = barracks
+    expect(history.some((i) => i.t === 'Build' && i.id === 'barracks')).toBe(true);
+    expect(state.placement?.defId).toBe('barracks');
+    expect(state.mode).toBe('place');
+    // Disabled cameo: no Build.
+    history.length = 0;
+    click({ x: g.x + g.cellW + g.gap, y: g.y, w: g.cellW, h: g.cellH });
+    expect(history.filter((i) => i.t === 'Build')).toHaveLength(0);
+    // INF tab → rifleman.
+    click(l.sidebar.tabs[4]);
+    expect(state.sidebar.tab).toBe('INF');
+    frame();
+    history.length = 0;
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH });
+    expect(history).toContainEqual({ t: 'Build', id: 'rifleman', count: 1 });
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH }, { shiftKey: true });
+    expect(history).toContainEqual({ t: 'Build', id: 'rifleman', count: 5 });
+    // Right click cancels one.
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH }, { button: 2 });
+    expect(history).toContainEqual({ t: 'Build', id: 'rifleman', cancel: true });
+  });
+
+  it('tabs, sidebar buttons, clock controls and the radar emit their intents', () => {
+    const { hud, state, history, click } = setup();
+    const l = hud.layout as DesktopLayout;
+    click(l.sidebar.tabs[2]);
+    expect(history).toContainEqual({ t: 'SidebarTab', tab: 'PWR' });
+    click(l.sidebar.buttons[1]);
+    expect(state.mode).toBe('sell');
+    click(l.sidebar.buttons[2]);
+    expect(history).toContainEqual({ t: 'ToggleOverlay', overlay: 'grid' });
+    click(l.controls.speeds[2]);
+    expect(history).toContainEqual({ t: 'Speed', speed: 4 });
+    click(l.controls.pause);
+    expect(history).toContainEqual({ t: 'Pause' });
+    click(l.controls.menu);
+    expect(history).toContainEqual({ t: 'Menu' });
+    history.length = 0;
+    click(l.sidebar.radar);
+    const pan = history.find((i) => i.t === 'PanTo');
+    expect(pan).toBeDefined();
+  });
+
+  it('tablet: a structure cameo dragged onto the map is left to the input module (D-CLIENT-22)', () => {
+    const { hud, history, canvas, at, state } = setup('tablet', 1366, 1024, 1);
+    const l = hud.layout as DesktopLayout;
+    expect(l.kind).toBe('tablet');
+    const g = l.sidebar.grid;
+    const p = at({ x: g.x, y: g.y, w: g.cellW, h: g.cellH });
+    canvas.fire('pointerdown', p.x, p.y, { pointerType: 'touch' });
+    expect(state.placement?.defId).toBe('barracks');
+    canvas.fire('pointermove', p.x - 60, p.y, { pointerType: 'touch' });
+    canvas.fire('pointermove', 400, 500, { pointerType: 'touch' });
+    canvas.fire('pointerup', 400, 500, { pointerType: 'touch' });
+    // The HUD neither places nor cancels: input's CameoDrag places at the lifted ghost (input/__tests__/frame.test.ts).
+    expect(history.some((i) => i.t === 'PlacePlan')).toBe(false);
+    expect(state.placement?.defId).toBe('barracks');
+  });
+
+  it('control groups: tap recalls, double-tap centres, long-press assigns', () => {
+    const { hud, history, canvas, at, frame, advance } = setup();
+    const l = hud.layout as DesktopLayout;
+    const p = at(l.groups[2]);
+    canvas.fire('pointerdown', p.x, p.y);
+    canvas.fire('pointerup', p.x, p.y);
+    expect(history).toContainEqual({ t: 'ControlGroup', index: 3, op: 'recall' });
+    canvas.fire('pointerdown', p.x, p.y);
+    canvas.fire('pointerup', p.x, p.y);
+    expect(history).toContainEqual({ t: 'ControlGroup', index: 3, op: 'center' });
+    // Long-press: held past Settings.longPressMs (the HUD polls each frame).
+    advance(1000);
+    canvas.fire('pointerdown', p.x, p.y, { pointerType: 'touch' });
+    advance(400);
+    frame(0);
+    expect(history).toContainEqual({ t: 'ControlGroup', index: 3, op: 'assign' });
+    canvas.fire('pointerup', p.x, p.y, { pointerType: 'touch' });
+  });
+
+  it('touch long-press on a disabled cameo opens the info card; any press dismisses it', () => {
+    const { hud, state, canvas, at, frame, advance } = setup();
+    const l = hud.layout as DesktopLayout;
+    const g = l.sidebar.grid;
+    const p = at({ x: g.x + g.cellW + g.gap, y: g.y, w: g.cellW, h: g.cellH }); // refinery (disabled)
+    canvas.fire('pointerdown', p.x, p.y, { pointerType: 'touch' });
+    advance(400);
+    frame(0);
+    canvas.fire('pointerup', p.x, p.y, { pointerType: 'touch' });
+    expect(state.infoCard?.defId).toBe('refinery');
+    frame();
+    canvas.fire('pointerdown', 300, 300, { pointerType: 'touch' });
+    expect(state.infoCard).toBeNull();
+  });
+
+  it('phone: tap a cameo then OK; clusters emit their intents', () => {
+    const { hud, state, history, click, frame, phys } = setup('phone', 2556, 1179, 3);
+    const l = hud.layout as PhoneLayout;
+    expect(l.kind).toBe('phone');
+    const g = l.grid;
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH }, { pointerType: 'touch' });
+    expect(state.placement).toMatchObject({ defId: 'barracks', confirm: true });
+    click(l.clusters.rot, { pointerType: 'touch' });
+    expect(history).toContainEqual({ t: 'Rotate', dir: 1 });
+    click(l.clusters.diag, { pointerType: 'touch' });
+    expect(history).toContainEqual({ t: 'ToggleDiagonal' });
+    click(l.clusters.pause, { pointerType: 'touch' });
+    expect(history).toContainEqual({ t: 'QueuePause', cat: 'plans', paused: true });
+    click(l.clusters.x, { pointerType: 'touch' });
+    expect(history).toContainEqual({ t: 'CancelPlans' });
+    expect(state.placement).toBeNull();
+    click(l.clusters.units, { pointerType: 'touch' });
+    expect(state.mode).toBe('command');
+    frame();
+    // Command mode shows the compact command card.
+    const card = phys(l.command);
+    expect(hud.hitTest(card.x, card.y)).toBe(true);
+    click(l.clusters.brk, { pointerType: 'touch' });
+    expect(state.mode).toBe('sell');
+  });
+
+  it('phone: minimap opens the full map (modal), tapping it jumps and closes', () => {
+    const { hud, history, click, frame, phys } = setup('phone', 2556, 1179, 3);
+    const l = hud.layout as PhoneLayout;
+    click(l.minimap, { pointerType: 'touch' });
+    frame();
+    // The modal scrim blocks the whole screen while the full map is open.
+    expect(hud.hitTest(10, 600)).toBe(true);
+    history.length = 0;
+    click(l.fullMap, { pointerType: 'touch' });
+    expect(history.some((i) => i.t === 'PanTo')).toBe(true);
+    frame();
+    const mid = phys({ x: 300, y: 150, w: 0, h: 0 });
+    expect(hud.hitTest(mid.x, mid.y)).toBe(false);
+  });
+});

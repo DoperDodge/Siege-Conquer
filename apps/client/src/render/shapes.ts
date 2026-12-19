@@ -1,0 +1,140 @@
+// Pixel-exact raster shapes for overlays and effects (§19.1: 1-px lines, dithered circles, no anti-aliasing). Pure.
+//
+// Lines are Bresenham runs (horizontal spans merged so a line costs few rectangles); circles are midpoint-circle
+// outlines in angular order, optionally dotted (every other outline pixel) so rings read as "transparent"
+// without alpha (§19.1 rule 8). Dotting by outline index, not by a checkerboard: a checkerboard would keep or
+// drop whole 45° diagonal stretches of a circle.
+import { TRANSPARENT } from '@fallpoint/shared/data/palette';
+import type { IndexedImage } from '@fallpoint/shared/art/index';
+
+/** Receives one horizontal run of a line: `len` pixels starting at (x, y). */
+export type RunFn = (x: number, y: number, len: number) => void;
+
+/**
+ * Bresenham line from (x0, y0) to (x1, y1) inclusive (rounded to whole px), emitted as horizontal runs. With
+ * `dash` > 0 only pixels whose step index i satisfies (i + phase) mod (2·dash) < dash are kept (dashed lines).
+ * Allocation-free.
+ */
+export function lineRuns(x0: number, y0: number, x1: number, y1: number, run: RunFn, dash = 0, phase = 0): void {
+  x0 = Math.round(x0);
+  y0 = Math.round(y0);
+  x1 = Math.round(x1);
+  y1 = Math.round(y1);
+  const dx = Math.abs(x1 - x0);
+  const dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  const period = 2 * dash;
+  const ph = dash > 0 ? ((phase % period) + period) % period : 0;
+  let err = dx + dy;
+  let x = x0;
+  let y = y0;
+  // Current run: start x (first pixel visited), row, length.
+  let rx = 0;
+  let ry = 0;
+  let rl = 0;
+  const steps = Math.max(dx, -dy);
+  for (let i = 0; i <= steps; i++) {
+    const on = dash <= 0 || (i + ph) % period < dash;
+    if (on && rl > 0 && ry === y && rx + sx * rl === x) rl++;
+    else {
+      if (rl > 0) run(sx > 0 ? rx : rx - rl + 1, ry, rl);
+      rl = 0;
+      if (on) {
+        rx = x;
+        ry = y;
+        rl = 1;
+      }
+    }
+    const e2 = 2 * err;
+    if (e2 >= dy) {
+      err += dy;
+      x += sx;
+    }
+    if (e2 <= dx) {
+      err += dx;
+      y += sy;
+    }
+  }
+  if (rl > 0) run(sx > 0 ? rx : rx - rl + 1, ry, rl);
+}
+
+const outlineCache = new Map<number, Int16Array>();
+
+/**
+ * Midpoint-circle outline of an integer radius ≥ 0 as (dx, dy) pairs in angular order (clockwise on screen from
+ * east), without duplicates. Cached per radius.
+ */
+export function circleOutline(r: number): Int16Array {
+  r = Math.max(0, Math.round(r));
+  const hit = outlineCache.get(r);
+  if (hit) return hit;
+  // First octant (east → south-east on a y-down screen): x from r down, y from 0 up, while x ≥ y.
+  const ox: number[] = [];
+  const oy: number[] = [];
+  let x = r;
+  let y = 0;
+  let err = 1 - r;
+  while (x >= y) {
+    ox.push(x);
+    oy.push(y);
+    y++;
+    if (err < 0) err += 2 * y + 1;
+    else {
+      x--;
+      err += 2 * (y - x) + 1;
+    }
+  }
+  const n = ox.length;
+  const pts: number[] = [];
+  const seen = new Set<number>();
+  const add = (dx: number, dy: number) => {
+    const k = (dx + 32768) * 65536 + (dy + 32768);
+    if (seen.has(k)) return;
+    seen.add(k);
+    pts.push(dx, dy);
+  };
+  // Eight octants, alternating direction so consecutive points stay adjacent around the circle.
+  for (let i = 0; i < n; i++) add(ox[i], oy[i]);
+  for (let i = n - 1; i >= 0; i--) add(oy[i], ox[i]);
+  for (let i = 0; i < n; i++) add(-oy[i], ox[i]);
+  for (let i = n - 1; i >= 0; i--) add(-ox[i], oy[i]);
+  for (let i = 0; i < n; i++) add(-ox[i], -oy[i]);
+  for (let i = n - 1; i >= 0; i--) add(-oy[i], -ox[i]);
+  for (let i = 0; i < n; i++) add(oy[i], -ox[i]);
+  for (let i = n - 1; i >= 0; i--) add(ox[i], -oy[i]);
+  const out = Int16Array.from(pts);
+  if (outlineCache.size > 256) outlineCache.clear();
+  outlineCache.set(r, out);
+  return out;
+}
+
+/**
+ * Indexed image of a circle outline of radius r (canvas (2r+1)², centre at (r, r)) in palette index `color`.
+ * `dotted` keeps every other outline pixel.
+ */
+export function ringImage(r: number, color: number, dotted: boolean): IndexedImage {
+  r = Math.max(0, Math.round(r));
+  const w = 2 * r + 1;
+  const px = new Uint8Array(w * w).fill(TRANSPARENT);
+  const o = circleOutline(r);
+  for (let k = 0; k < o.length; k += 2) {
+    if (dotted && (k >> 1) % 2 === 1) continue;
+    px[(r + o[k + 1]) * w + r + o[k]] = color;
+  }
+  return { w, h: w, px };
+}
+
+/** Indexed image from string art: '.' transparent, any other character mapped through `colors`. */
+export function stringImage(rows: readonly string[], colors: Readonly<Record<string, number>>): IndexedImage {
+  const h = rows.length;
+  const w = rows.reduce((m, r) => Math.max(m, r.length), 0);
+  const px = new Uint8Array(w * h).fill(TRANSPARENT);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < rows[y].length; x++) {
+      const c = colors[rows[y][x]];
+      if (c !== undefined) px[y * w + x] = c;
+    }
+  }
+  return { w, h, px };
+}

@@ -198,8 +198,9 @@ export class GameController {
     if (ax !== undefined && ay !== undefined && z !== ZOOM_TACTICAL && before !== ZOOM_TACTICAL) {
       const s0 = effectiveScale(before, st.hudScale);
       const s1 = effectiveScale(z, st.hudScale);
-      const ox = ax - st.screen.w / 2;
-      const oy = ay - st.screen.h / 2;
+      // The renderer centres the camera on floor(W / 2) (render/view.ts): same anchor, or odd sizes drift by ½ px.
+      const ox = ax - Math.floor(Math.max(1, Math.floor(st.screen.w)) / 2);
+      const oy = ay - Math.floor(Math.max(1, Math.floor(st.screen.h)) / 2);
       const wx = cam.x + ox / s0;
       const wy = cam.y + oy / s0;
       if (!cam.follow) this.setCamera(wx - ox / s1, wy - oy / s1);
@@ -320,10 +321,16 @@ export class GameController {
       case 'PlaceLine':
         return this.placeLine(i);
       case 'ConfirmPlans': {
+        // Send the pending plans that are still valid (a ShiftPlans may have moved some onto blocked tiles);
+        // the others stay pending (drawn red) to be shifted or removed.
         const pl = st.placement;
-        if (pl && pl.ghosts.length) {
-          c.send({ t: 'plan_add', plans: pl.ghosts.slice() });
+        if (pl && pl.ghosts.length && c.info && c.view) {
+          const ok: PlanSpec[] = [];
+          const bad: PlanSpec[] = [];
+          for (const g of pl.ghosts) (previewPlacement(c.info, c.view, g.def, g.tx, g.ty, g.rot, { pending: ok }).ok ? ok : bad).push(g);
+          if (ok.length) c.send({ t: 'plan_add', plans: ok });
           pl.ghosts.length = 0;
+          pl.ghosts.push(...bad);
         }
         return;
       }

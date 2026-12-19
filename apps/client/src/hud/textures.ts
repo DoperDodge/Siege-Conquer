@@ -1,0 +1,190 @@
+// HUD-only generated textures, built once per page from palette-indexed images (so every pixel is
+// on-palette, §19.1 rule 6) and cached: dither overlays (disabled cameos, §18.3), clock-wipe frames
+// (producing cameos and cooldowns, §18.3/§18.7), the phone button pixel icons (§18.4 hammer, arrows,
+// check, cross...), joystick rings, lookups of the shared 8×8 / 12×12 icon sheets, and mini-icons
+// (cameo crops, §18.7 group grid / production queue).
+import { cameoKey, createImage, iconKey, outline, setPx, type IndexedImage } from '@fallpoint/shared/art/index';
+import { P, type RampDef } from '@fallpoint/shared/data/palette';
+import { Rectangle, Texture } from 'pixi.js';
+import { getArt, indexedTexture } from '../assets/art';
+import { MINI_H, MINI_W } from './layout';
+import { wipeCovered } from './model';
+
+const cache = new Map<string, Texture>();
+
+function cached(key: string, build: () => IndexedImage): Texture {
+  let t = cache.get(key);
+  if (!t) {
+    t = indexedTexture(build());
+    cache.set(key, t);
+  }
+  return t;
+}
+
+/** 50% checkerboard of `color` (dithered transparency, §19.1 rule 8). `phase` 0/1 picks the parity. */
+export function ditherTexture(w: number, h: number, color: number, phase = 0): Texture {
+  return cached(`dither:${w}x${h}:${color}:${phase}`, () => {
+    const img = createImage(w, h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x + y + phase) & 1) === 0) setPx(img, x, y, color);
+    return img;
+  });
+}
+
+/** Clock-wipe frames: steps per full turn (§18.3 producing cameos, §18.7 ability cooldowns). */
+export const WIPE_STEPS = 32;
+
+/** Frame `step` (0..WIPE_STEPS) of a w×h clock wipe: the unfinished sector is dithered dark. */
+export function wipeTexture(w: number, h: number, step: number): Texture {
+  const s = Math.max(0, Math.min(WIPE_STEPS, step | 0));
+  return cached(`wipe:${w}x${h}:${s}`, () => {
+    const img = createImage(w, h);
+    const frac = s / WIPE_STEPS;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!wipeCovered(x, y, w, h, frac)) continue;
+        if (((x + y) & 1) === 0) setPx(img, x, y, P.ink);
+      }
+    }
+    return img;
+  });
+}
+
+// ------------------------------------------------------------------------------------------ icons
+/** 8×8 string-art icons for HUD buttons ('a' primary, 'b' secondary); a 1-px ink outline is added (10×10). */
+const ICONS: Record<string, { t: string; a: number; b?: number }> = {
+  pause: { t: '........|.aa..aa.|.aa..aa.|.aa..aa.|.aa..aa.|.aa..aa.|.aa..aa.|........', a: P.mist },
+  play: { t: '.a......|.aa.....|.aaa....|.aaaa...|.aaaa...|.aaa....|.aa.....|.a......', a: P.brightGreen },
+  hammer: { t: '.aaaaaa.|.aaaaaa.|...bb...|...bb...|...bb...|...bb...|...bb...|...bb...', a: P.steel, b: P.copper },
+  rotate: { t: '..aaa.a.|.a...aa.|a....aaa|a.......|a.......|a......a|.a....a.|..aaaa..', a: P.skyLight },
+  diag: { t: '......aa|......aa|....aa..|....aa..|..aa....|..aa....|aa......|aa......', a: P.skyLight },
+  cross: { t: 'aa....aa|aaa..aaa|.aaaaaa.|..aaaa..|..aaaa..|.aaaaaa.|aaa..aaa|aa....aa', a: P.brightRed },
+  check: { t: '......aa|.....aaa|....aaa.|aa.aaa..|aaaaa...|.aaa....|..a.....|........', a: P.brightGreen },
+  units: { t: '.aa..bb.|.aa..bb.|aaaabbbb|.aa..bb.|.aa..bb.|.a.a.b.b|.a.a.b.b|........', a: P.mist, b: P.steel },
+  menu: { t: '........|aaaaaaaa|........|aaaaaaaa|........|aaaaaaaa|........|........', a: P.mist },
+  up: { t: '........|........|...aa...|..aaaa..|.aaaaaa.|aaaaaaaa|........|........', a: P.mist },
+  down: { t: '........|........|aaaaaaaa|.aaaaaa.|..aaaa..|...aa...|........|........', a: P.mist },
+  relic: { t: '...a....|..aab...|.aaabb..|aaaabbb.|.bbbbb..|..bbb...|...b....|........', a: P.pinkPale, b: P.lavender },
+  more: { t: '........|.a......|.aa.....|.aaa....|.aaa....|.aa.....|.a......|........', a: P.mist },
+  less: { t: '........|......a.|.....aa.|....aaa.|....aaa.|.....aa.|......a.|........', a: P.mist },
+  amove: { t: 'a.......|aa......|aaa.....|aaaa..b.|aaa..bbb|aa....b.|a.....b.|........', a: P.brightRed, b: P.salmon },
+  queue: { t: 'aaaaaa..|........|aaaaaa..|........|aaaaaa..|.....b..|....bbb.|.....b..', a: P.mist, b: P.yellow },
+  army: { t: 'a.a.a.a.|aaaaaaaa|.a.a.a.a|........|a.a.a.a.|aaaaaaaa|.a.a.a.a|........', a: P.brightRed },
+  lockon: { t: '..aaaa..|.a....a.|.a....a.|aaaaaaaa|abbbbbba|abbaabba|abbbbbba|aaaaaaaa', a: P.yellow, b: P.amber },
+  patrol: { t: '..a.....|.aaaaaa.|..a...a.|......a.|.a......|.a...a..|.aaaaaa.|.....a..', a: P.sky },
+};
+
+function parseIcon(spec: { t: string; a: number; b?: number }): IndexedImage {
+  const rows = spec.t.split('|');
+  const img = createImage(10, 10);
+  for (let y = 0; y < 8; y++) {
+    for (let x = 0; x < 8; x++) {
+      const ch = rows[y]?.[x] ?? '.';
+      if (ch === 'a') setPx(img, x + 1, y + 1, spec.a);
+      else if (ch === 'b') setPx(img, x + 1, y + 1, spec.b ?? spec.a);
+    }
+  }
+  return outline(img, P.ink);
+}
+
+export type HudIcon = keyof typeof ICONS;
+
+/** 10×10 HUD icon (8×8 art + ink outline). */
+export function hudIcon(name: HudIcon): Texture {
+  return cached(`icon:${name}`, () => parseIcon(ICONS[name]));
+}
+
+export function hudIconNames(): HudIcon[] {
+  return Object.keys(ICONS) as HudIcon[];
+}
+
+/** Shared 8×8 icon sheet (art/ui.ts: materials, stances, commands, ranks...), or null if missing. */
+export function sharedIcon(name: string, size: 8 | 12 = 8): Texture | null {
+  return getArt().frame(iconKey(name, size), 'idle', 0, 0)?.texture ?? null;
+}
+
+// ------------------------------------------------------------------------------------------ joystick
+/** Joystick base: 1-px ring + dithered dark disc (no alpha, §19.1 rule 8). */
+export function joystickBase(r: number): Texture {
+  return cached(`joy:base:${r}`, () => {
+    const d = 2 * r + 1;
+    const img = createImage(d, d);
+    for (let y = 0; y < d; y++) {
+      for (let x = 0; x < d; x++) {
+        const dx = x - r;
+        const dy = y - r;
+        const q = dx * dx + dy * dy;
+        if (q > r * r) continue;
+        if (q > (r - 1) * (r - 1)) setPx(img, x, y, P.mist);
+        else if (q > (r - 2) * (r - 2)) setPx(img, x, y, P.ink);
+        else if (((x + y) & 1) === 0) setPx(img, x, y, P.ink);
+      }
+    }
+    return img;
+  });
+}
+
+export function joystickKnob(r: number): Texture {
+  return cached(`joy:knob:${r}`, () => {
+    const d = 2 * r + 1;
+    const img = createImage(d, d);
+    for (let y = 0; y < d; y++) {
+      for (let x = 0; x < d; x++) {
+        const dx = x - r;
+        const dy = y - r;
+        const q = dx * dx + dy * dy;
+        if (q > r * r) continue;
+        const c = q > (r - 1) * (r - 1) ? P.ink : dx + dy < -r / 2 ? P.white : dx + dy > r / 2 ? P.lavGrey : P.steel;
+        setPx(img, x, y, c);
+      }
+    }
+    return img;
+  });
+}
+
+// ------------------------------------------------------------------------------------------ mini-icons
+const minis = new Map<string, Texture | null>();
+
+/**
+ * MINI_W×MINI_H crop from the centre of a def's cameo art (§18.7 group grid / queue): a sub-texture of
+ * the shared atlas page (no new pixels, no scaling). Null when the def has no cameo.
+ */
+export function miniCameo(def: string, ramp: RampDef): Texture | null {
+  const k = `${def}|${ramp.id}`;
+  const hit = minis.get(k);
+  if (hit !== undefined) return hit;
+  const f = getArt().frame(cameoKey(def), 'idle', 0, 0, ramp);
+  let t: Texture | null = null;
+  if (f) {
+    const fr = f.texture.frame;
+    // Cameo art area is (2, 2)–(54, 29) (art/ui.ts cameoImage); centre the crop on it.
+    const x = fr.x + Math.floor((f.w - MINI_W) / 2);
+    const y = fr.y + Math.max(0, Math.floor((29 + 2 - MINI_H) / 2));
+    t = new Texture({ source: f.texture.source, frame: new Rectangle(x, y, MINI_W, MINI_H) });
+  }
+  minis.set(k, t);
+  return t;
+}
+
+// ------------------------------------------------------------------------------------------ status chips
+/** Status effect (STATUS_BITS order, §11.7) → shared icon, or a letter chip with a palette colour. */
+export const STATUS_CHIPS: Record<string, { icon?: string; letter: string; color: number }> = {
+  slow: { letter: 'S', color: P.sky },
+  stun: { letter: '!', color: P.yellow },
+  chill: { icon: 'freeze', letter: 'C', color: P.skyLight },
+  frozen: { icon: 'freeze', letter: 'F', color: P.foam },
+  burning: { icon: 'fire', letter: 'B', color: P.orange },
+  emp: { icon: 'power', letter: 'E', color: P.yellow },
+  revealed: { icon: 'scan', letter: 'R', color: P.white },
+  clouded: { letter: 'C', color: P.lavGrey },
+  haunted: { letter: 'H', color: P.violet },
+  hacked: { letter: 'K', color: P.brightGreen },
+  corroded: { letter: 'A', color: P.lime },
+  entrenched: { icon: 'guard', letter: 'N', color: P.sky },
+  tether_lost: { letter: 'T', color: P.amber },
+  glitched: { letter: 'G', color: P.magenta },
+};
+
+/** Number of cached HUD textures (tests). */
+export function hudTextureCount(): number {
+  return cache.size;
+}

@@ -1,0 +1,305 @@
+// Tactical View (§18.6, camera.zoom 0): a clean strategic map drawn straight at screen resolution.
+//
+//  - Terrain as flat palette colors (TERRAIN[t].color, ore tiles in their ore color), 1 tile = k screen px with
+//    k = 2..4 (layout.tacticalScale): one texel per tile in a map-sized texture, shown at the integer scale k and
+//    an integer screen origin, so every tile is an exact k×k block. Fog is baked into the texels (§12.1): shroud =
+//    palette index 0, explored-but-not-visible = FOG_LUT, and NIGHT_LUT on visible tiles at night (§12.7).
+//  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
+//    with an ink outline (white when selected); structures as 1-px team-colored outlines (plans and ghosts in the
+//    darker ramp shade); cache / vault beacons as gold diamonds.
+//  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
+//    placing) the Build Area edge.
+// Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
+// and commands keep working (§18.6 "fully playable"). Blip pixels are scaled by the device pixel ratio (1..3)
+// so they keep the same CSS size on phones.
+import { ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
+import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
+import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
+import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
+import { indexedTexture } from '../assets/art';
+import { MARKER_TTL_MS } from '../game/state';
+import type { BlipClass, RenderCtx } from './context';
+import { buildAreaEdges } from './overlays';
+import { stringImage } from './shapes';
+import { SpriteLayer } from './sprites';
+import type { TileSource } from './tiles';
+
+/** Flat Tactical View color (master index) of a tile; never index 0, which is reserved for shroud. */
+export function tacticalTileColor(terrain: number, ore: number, bucket: number): number {
+  let c = ore > 0 && bucket > 0 ? (ORE_COLOR[ore] ?? 0) || P.charcoal : (TERRAIN[terrain]?.color ?? P.night);
+  if (c === 0) c = P.night;
+  return c;
+}
+
+/** RGBA (little-endian Uint32) of a master palette index. */
+function rgba(i: number): number {
+  const c = MASTER_PALETTE[i] ?? MASTER_PALETTE[0];
+  return ((255 << 24) | ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255)) >>> 0;
+}
+
+/** Master palette index of each Tactical View texel: terrain color through the fog state (null fog = all visible). */
+export function tacticalTexelIndex(src: TileSource, fog: ArrayLike<number> | null, night: boolean, i: number): number {
+  const f = fog ? fog[i] : FOG_VISIBLE;
+  if (f !== FOG_VISIBLE && f !== FOG_EXPLORED) return 0;
+  const c = tacticalTileColor(src.terrain[i], src.ore[i], src.oreAmount[i]);
+  if (f === FOG_EXPLORED) return FOG_LUT[c];
+  return night ? NIGHT_LUT[c] : c;
+}
+
+/** Bake the whole map into `out` (one RGBA texel per tile). */
+export function bakeTacticalTerrain(src: TileSource, fog: ArrayLike<number> | null, night: boolean, out: Uint32Array): void {
+  const n = src.mapW * src.mapH;
+  for (let i = 0; i < n; i++) out[i] = rgba(tacticalTexelIndex(src, fog, night, i));
+}
+
+/** Blip string art ('o' outline, 'x' fill) per class, plus the pickup beacon diamond. */
+export const BLIP_ART: Readonly<Record<BlipClass | 'beacon', readonly string[]>> = {
+  infantry: ['oooo', 'oxxo', 'oxxo', 'oooo'],
+  vehicle: ['ooooo', 'oxxxo', 'oxxxo', 'oxxxo', 'ooooo'],
+  aircraft: ['...o...', '..oxo..', '.oxxxo.', 'oxxxxxo', 'ooooooo'],
+  commander: ['...o...', '..oxo..', '.oxxxo.', 'oxxxxxo', '.oxxxo.', '..oxo..', '...o...'],
+  beacon: ['..o..', '.oxo.', 'oxxxo', '.oxo.', '..o..'],
+};
+const BLIP_CLASSES: readonly (BlipClass | 'beacon')[] = ['infantry', 'vehicle', 'aircraft', 'commander', 'beacon'];
+
+interface Blip {
+  tex: Texture;
+  w: number;
+  h: number;
+}
+
+export class TacticalView {
+  readonly root = new Container();
+  private readonly terrain = new Sprite();
+  private readonly layer = new SpriteLayer();
+  private tex: Texture | null = null;
+  private data: Uint32Array | null = null;
+  private texW = 0;
+  private texH = 0;
+  private terrainVersion = -1;
+  private fogVersion = -1;
+  private night = false;
+  private info: unknown = null;
+  private readonly blips = new Map<number, Blip>();
+  private edges: Int32Array = new Int32Array(0);
+  private edgeVersion = -1;
+  private ctx: RenderCtx | null = null;
+  private readonly pos = { x: 0, y: 0 };
+
+  constructor() {
+    this.root.addChild(this.terrain, this.layer.container);
+    this.root.visible = false;
+  }
+
+  /** Sprites drawn this frame (stats). */
+  get count(): number {
+    return this.root.visible ? this.layer.count + 1 : 0;
+  }
+
+  /** New map: force a re-bake. */
+  reset(): void {
+    this.terrainVersion = -1;
+    this.fogVersion = -1;
+    this.edgeVersion = -1;
+    this.info = null;
+  }
+
+  private blip(cls: BlipClass | 'beacon', fill: number, outline: number): Blip {
+    const k = BLIP_CLASSES.indexOf(cls) * 65536 + fill * 256 + outline;
+    let b = this.blips.get(k);
+    if (!b) {
+      const img = stringImage(BLIP_ART[cls], { o: outline, x: fill });
+      b = { tex: indexedTexture(img), w: img.w, h: img.h };
+      this.blips.set(k, b);
+    }
+    return b;
+  }
+
+  private rect(x: number, y: number, w: number, h: number, color: number): void {
+    if (w <= 0 || h <= 0) return;
+    this.layer.tex(this.ctx!.swatch.get(color), x, y, w, h);
+  }
+
+  private outline(x: number, y: number, w: number, h: number, color: number): void {
+    this.rect(x, y, w, 1, color);
+    if (h > 1) this.rect(x, y + h - 1, w, 1, color);
+    this.rect(x, y + 1, 1, h - 2, color);
+    if (w > 1) this.rect(x + w - 1, y + 1, 1, h - 2, color);
+  }
+
+  /** Ring in screen px (textures from the shared ring cache). */
+  private ring(sx: number, sy: number, r: number, color: number, dotted: boolean): void {
+    const rr = Math.max(1, Math.round(r));
+    this.layer.tex(this.ctx!.rings.get(rr, color, dotted), Math.round(sx) - rr, Math.round(sy) - rr);
+  }
+
+  private updateTerrain(ctx: RenderCtx): void {
+    const { client } = ctx;
+    const info = client.info!;
+    const night = !!client.view?.night;
+    if (!this.tex || this.texW !== info.mapW || this.texH !== info.mapH) {
+      this.tex?.destroy(true);
+      this.texW = info.mapW;
+      this.texH = info.mapH;
+      const bytes = new Uint8Array(info.mapW * info.mapH * 4);
+      this.data = new Uint32Array(bytes.buffer);
+      this.tex = new Texture({ source: new BufferImageSource({ resource: bytes, width: info.mapW, height: info.mapH, scaleMode: 'nearest', alphaMode: 'premultiplied-alpha' }) });
+      this.terrain.texture = this.tex;
+      this.terrainVersion = -1;
+    }
+    if (client.terrainVersion !== this.terrainVersion || client.fogVersion !== this.fogVersion || night !== this.night || this.info !== info) {
+      this.terrainVersion = client.terrainVersion;
+      this.fogVersion = client.fogVersion;
+      this.night = night;
+      this.info = info;
+      bakeTacticalTerrain(info, client.fog, night, this.data!);
+      this.tex.source.update();
+    }
+  }
+
+  /** Draw the Tactical View for this frame (ctx.geom is a tactical geometry). */
+  draw(ctx: RenderCtx): void {
+    this.ctx = ctx;
+    const { client, st, geom: g, now } = ctx;
+    const layer = this.layer;
+    layer.begin();
+    if (!client.info || !client.view) {
+      this.terrain.visible = false;
+      layer.end();
+      return;
+    }
+    this.updateTerrain(ctx);
+    const k = g.scale;
+    const ppw = g.pxPerWorld;
+    this.terrain.visible = true;
+    this.terrain.position.set(g.originX, g.originY);
+    this.terrain.scale.set(k);
+    const W = g.screenW;
+    const H = g.screenH;
+    const ox = g.originX;
+    const oy = g.originY;
+    const bu = Math.max(1, Math.min(3, Math.round(st.screen.dpr || 1)));
+    const view = client.view;
+    const sel = st.selection;
+
+    // Build Area edge (O overlay or while placing).
+    if ((st.overlays.grid || st.placement) && client.buildable) {
+      if (client.buildableVersion !== this.edgeVersion) {
+        this.edgeVersion = client.buildableVersion;
+        this.edges = buildAreaEdges(client.buildable, client.info.mapW, client.info.mapH);
+      }
+      const e = this.edges;
+      for (let i = 0; i < e.length; i += 4) {
+        const vertical = e[i + 3] === 1;
+        const at = vertical ? e[i] : e[i + 1];
+        const tb = Math.round(at / PX_PER_TILE);
+        const inner = at % PX_PER_TILE === PX_PER_TILE - 1 ? -1 : 0;
+        const from = Math.round(((vertical ? e[i + 1] : e[i]) / PX_PER_TILE) * k);
+        const len = Math.round((e[i + 2] / PX_PER_TILE) * k);
+        if (vertical) this.rect(ox + tb * k + inner, oy + from, 1, len, P.white);
+        else this.rect(ox + from, oy + tb * k + inner, len, 1, P.white);
+      }
+    }
+
+    // Structures, then ghosts, as outlines.
+    for (const s of view.structures) {
+      const x = ox + s.tx * k;
+      const y = oy + s.ty * k;
+      const w = s.w * k;
+      const h = s.h * k;
+      if (x + w < 0 || y + h < 0 || x > W || y > H) continue;
+      const ramp = ctx.ramp(s.owner);
+      const c = sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
+      this.outline(x, y, w, h, c);
+      if ((s.flags & SF.SEVERED) !== 0 && st.overlays.grid) this.rect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2), P.brightRed);
+    }
+    for (const gh of view.ghosts) {
+      if (client.structures.has(gh.id)) continue;
+      const x = ox + gh.tx * k;
+      const y = oy + gh.ty * k;
+      if (x + gh.w * k < 0 || y + gh.h * k < 0 || x > W || y > H) continue;
+      this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[1]);
+    }
+
+    // Cache / vault beacons.
+    for (const pk of view.pickups) {
+      if (!pk.beacon && !pk.relic) continue;
+      const b = this.blip('beacon', P.yellow, P.ink);
+      this.place(b, ox + Math.floor((pk.x / SUB_PER_PX) * ppw), oy + Math.floor((pk.y / SUB_PER_PX) * ppw), bu, W, H);
+    }
+
+    // Units: ground first, then aircraft and commanders on top.
+    for (let pass = 0; pass < 2; pass++) {
+      for (const u of view.units) {
+        if (u.flags & UF.INSIDE) continue;
+        const a = ctx.art.unit(u.def);
+        const cls: BlipClass = a ? a.blip : u.flags & UF.COMMANDER ? 'commander' : u.flags & UF.AIR ? 'aircraft' : 'vehicle';
+        const air = cls === 'aircraft' || cls === 'commander';
+        if ((pass === 0) === air) continue;
+        if (!client.interpolatedPos(u.id, now, this.pos)) continue;
+        const ramp: RampDef = ctx.ramp(u.owner);
+        const b = this.blip(cls, cls === 'commander' ? ramp.indices[3] : ramp.indices[2], sel.has(u.id) ? P.white : P.ink);
+        this.place(b, ox + Math.floor(this.pos.x * ppw), oy + Math.floor(this.pos.y * ppw), bu, W, H);
+      }
+    }
+
+    // Placement footprint (k×k tiles in the §9.1 colors).
+    const pl = st.placement;
+    if (pl) {
+      const n = pl.linePreview.length;
+      for (let i = 0; i < Math.max(1, n); i++) {
+        const pv = n ? pl.linePreview[i] : pl.preview;
+        if (!pv) continue;
+        for (let j = 0; j < pv.h; j++) {
+          for (let q = 0; q < pv.w; q++) {
+            const t = pv.tiles[j * pv.w + q];
+            this.rect(ox + (pv.tx + q) * k, oy + (pv.ty + j) * k, k, k, t === PLACE_BLOCKED ? P.brightRed : t === PLACE_NO_GRID ? P.yellow : P.white);
+          }
+        }
+      }
+    }
+
+    // Markers, pings, box select.
+    for (const mk of st.markers) {
+      const age = now - mk.time;
+      if (age < 0 || age > MARKER_TTL_MS) continue;
+      const sx = ox + mk.x * ppw;
+      const sy = oy + mk.y * ppw;
+      const r = mk.kind === 'ping' ? 3 + (age / MARKER_TTL_MS) * 10 : 4 - Math.floor((age / MARKER_TTL_MS) * 3);
+      this.ring(sx, sy, r * bu, mk.kind === 'attack' || mk.kind === 'attack_move' ? P.brightRed : mk.kind === 'ping' ? P.yellow : P.brightGreen, false);
+    }
+    for (const p of view.you.pings) {
+      const sx = ox + (p.x / SUB_PER_PX) * ppw;
+      const sy = oy + (p.y / SUB_PER_PX) * ppw;
+      this.ring(sx, sy, Math.max(3 * bu, (p.r / SUB_PER_PX) * ppw), P.amber, true);
+    }
+    const db = st.dragBox;
+    if (db) {
+      const x0 = Math.round(ox + Math.min(db.x0, db.x1) * ppw);
+      const y0 = Math.round(oy + Math.min(db.y0, db.y1) * ppw);
+      const x1 = Math.round(ox + Math.max(db.x0, db.x1) * ppw);
+      const y1 = Math.round(oy + Math.max(db.y0, db.y1) * ppw);
+      if (x1 > x0 && y1 > y0) this.outline(x0, y0, x1 - x0 + 1, y1 - y0 + 1, P.white);
+    }
+    layer.end();
+  }
+
+  /** Blip centred on screen px (sx, sy), scaled by the integer `bu`. */
+  private place(b: Blip, sx: number, sy: number, bu: number, W: number, H: number): void {
+    const x = sx - Math.floor((b.w * bu) / 2);
+    const y = sy - Math.floor((b.h * bu) / 2);
+    if (x > W || y > H || x + b.w * bu < 0 || y + b.h * bu < 0) return;
+    this.layer.tex(b.tex, x, y, bu, bu);
+  }
+
+  destroy(): void {
+    this.layer.destroy();
+    this.root.destroy({ children: true });
+    this.tex?.destroy(true);
+    this.tex = null;
+    this.data = null;
+    for (const b of this.blips.values()) b.tex.destroy(true);
+    this.blips.clear();
+    this.ctx = null;
+  }
+}

@@ -73,6 +73,7 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   canvas.style.touchAction = 'none';
   canvas.style.display = 'block';
   canvas.tabIndex = 0;
+  canvas.style.outline = 'none'; // the browser's focus ring is off-palette (§19.1)
   canvas.setAttribute('aria-label', 'FALLPOINT match view');
   host.appendChild(canvas);
 

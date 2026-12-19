@@ -1,0 +1,244 @@
+// Pure HUD layout math (§18.2–§18.4, §19.1 rule 5 integer scaling): canvas + hudScale per screen size,
+// rect budgets per layout (desktop / tablet / phone, left-handed), cameo grid cells and scrolling.
+import { describe, expect, it } from 'vitest';
+import { computeHudScale } from '../../game/layout';
+import type { Layout } from '../../game/settings';
+import {
+  CAMEO_H,
+  CAMEO_W,
+  SIDEBAR_W,
+  cellAt,
+  cellRect,
+  clampScroll,
+  computeLayout,
+  contains,
+  gridRect,
+  gridRows,
+  hudCanvas,
+  maxScroll,
+  mirrorRect,
+  overlaps,
+  selectionLayout,
+  selectionPanelSize,
+  staticRects,
+  toHud,
+  type DesktopLayout,
+  type GridSpec,
+  type HudLayout,
+  type PhoneLayout,
+  type Rect,
+} from '../layout';
+
+const SIZES: [string, number, number][] = [
+  ['1280x720', 1280, 720],
+  ['1920x1080', 1920, 1080],
+  ['2560x1440', 2560, 1440],
+  ['iPad 2732x2048', 2732, 2048],
+  ['phone 2556x1179', 2556, 1179],
+];
+
+function layoutFor(w: number, h: number, layout: Layout, leftHanded = false): HudLayout {
+  return computeLayout({ screenW: w, screenH: h, hudScale: computeHudScale(w, h), layout, leftHanded });
+}
+
+function inside(outer: Rect, r: Rect): boolean {
+  return r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h;
+}
+
+function canvasRect(l: HudLayout): Rect {
+  return { x: 0, y: 0, w: l.canvas.W, h: l.canvas.H };
+}
+
+function expectNoOverlaps(rects: Rect[], label: string): void {
+  for (let i = 0; i < rects.length; i++) {
+    for (let k = i + 1; k < rects.length; k++) {
+      if (overlaps(rects[i], rects[k])) throw new Error(`${label}: rect ${i} ${JSON.stringify(rects[i])} overlaps ${k} ${JSON.stringify(rects[k])}`);
+    }
+  }
+}
+
+function expectInteger(rects: Rect[]): void {
+  for (const r of rects) for (const v of [r.x, r.y, r.w, r.h]) expect(Number.isInteger(v)).toBe(true);
+}
+
+describe('HUD canvas and integer hudScale', () => {
+  it.each([
+    [1280, 720, 2, 640, 360],
+    [1920, 1080, 3, 640, 360],
+    [2560, 1440, 4, 640, 360],
+    [2732, 2048, 4, 683, 512],
+    [2556, 1179, 3, 852, 393],
+  ])('%i x %i → scale %i, %i x %i HUD px', (w, h, s, W, H) => {
+    const scale = computeHudScale(w, h);
+    expect(scale).toBe(s);
+    const c = hudCanvas(w, h, scale);
+    expect(c).toMatchObject({ W, H, scale: s, oy: 0 });
+    // Right-aligned: the sidebar is flush with the right edge; the slack (< scale px) is on the left.
+    expect(c.ox).toBe(w - W * s);
+    expect(c.ox).toBeGreaterThanOrEqual(0);
+    expect(c.ox).toBeLessThan(s);
+  });
+
+  it('maps physical px to HUD px through the canvas', () => {
+    const c = hudCanvas(1281, 720, 2); // 1 px of slack on the left
+    expect(c.ox).toBe(1);
+    expect(toHud(c, 1, 0)).toEqual({ x: 0, y: 0 });
+    expect(toHud(c, 1281, 720)).toEqual({ x: 640, y: 360 });
+    expect(toHud(c, 21, 10)).toEqual({ x: 10, y: 5 });
+  });
+});
+
+describe('desktop / tablet layout', () => {
+  for (const [name, w, h] of SIZES) {
+    for (const kind of ['desktop', 'tablet'] as const) {
+      it(`${kind} at ${name}: sidebar column, panels inside the canvas, no overlaps`, () => {
+        const l = layoutFor(w, h, kind) as DesktopLayout;
+        expect(l.kind).toBe(kind);
+        const C = canvasRect(l);
+        const sb = l.sidebar;
+        expect(sb.rect).toEqual({ x: l.canvas.W - SIDEBAR_W, y: 0, w: SIDEBAR_W, h: l.canvas.H });
+        const parts = [sb.radar, sb.credits, sb.materials, sb.more, sb.power, ...sb.buttons, ...sb.tabs, gridRect(sb.grid), sb.scrollUp, sb.scrollDown];
+        for (const p of parts) expect(inside(sb.rect, p)).toBe(true);
+        expectInteger(parts);
+        expectNoOverlaps(parts, `${kind} ${name} sidebar`);
+        expect(sb.tabs).toHaveLength(8);
+        expect(sb.grid.cols).toBe(2);
+        expect(sb.grid.cellW).toBe(CAMEO_W);
+        expect(sb.grid.cellH).toBe(CAMEO_H);
+        expect(sb.grid.rows).toBeGreaterThanOrEqual(4);
+        expect(sb.radar.h).toBeGreaterThanOrEqual(64);
+        // Game-view furniture stays left of the sidebar and inside the canvas.
+        const view = l.view;
+        expect(view.w).toBe(l.canvas.W - SIDEBAR_W);
+        const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.controls.pause, ...l.controls.speeds, l.controls.menu];
+        for (const r of furniture) {
+          expect(inside(view, r)).toBe(true);
+          expect(inside(C, r)).toBe(true);
+        }
+        expectNoOverlaps(furniture, `${kind} ${name} furniture`);
+        expectNoOverlaps(staticRects(l), `${kind} ${name} static`);
+        // Control groups sit right above the selection panel; tablet targets are bigger.
+        for (const g of l.groups) expect(g.y + g.h).toBeLessThanOrEqual(l.selection.y);
+        expect(l.groups[0].w).toBe(kind === 'tablet' ? 20 : 14);
+        expect(l.sel.touchRow.length).toBe(kind === 'tablet' ? 3 : 0);
+      });
+    }
+  }
+
+  it('gives taller screens more cameo rows and a bigger radar (iPad vs 640x360)', () => {
+    const small = layoutFor(1280, 720, 'desktop') as DesktopLayout;
+    const ipad = layoutFor(2732, 2048, 'tablet') as DesktopLayout;
+    expect(small.sidebar.grid.rows).toBe(4);
+    expect(ipad.sidebar.grid.rows).toBeGreaterThan(small.sidebar.grid.rows);
+    expect(ipad.sidebar.radar.h).toBeGreaterThanOrEqual(small.sidebar.radar.h);
+  });
+});
+
+describe('selection panel layout', () => {
+  for (const touch of [false, true]) {
+    it(`keeps every rect inside the panel (touch=${touch})`, () => {
+      const s = selectionLayout(touch);
+      const size = selectionPanelSize(touch);
+      const panel = { x: 0, y: 0, w: size.w, h: size.h };
+      const rects = [s.portrait, s.hpBar, ...s.stances, ...s.abilities, ...s.orders, ...s.toggles, ...s.touchRow, gridRect(s.group), gridRect(s.queue)];
+      for (const r of rects) expect(inside(panel, r)).toBe(true);
+      expectNoOverlaps([s.portrait, ...s.stances, ...s.abilities, ...s.orders, ...s.touchRow], 'command card');
+      expect(s.abilities).toHaveLength(3);
+      expect(s.orders).toHaveLength(4);
+      expect(s.stances).toHaveLength(4);
+    });
+  }
+});
+
+describe('phone layout', () => {
+  for (const [name, w, h] of SIZES) {
+    for (const lh of [false, true]) {
+      it(`${name}${lh ? ' left-handed' : ''}: everything inside, no overlaps`, () => {
+        const l = layoutFor(w, h, 'phone', lh) as PhoneLayout;
+        expect(l.kind).toBe('phone');
+        expect(l.mirrored).toBe(lh);
+        const C = canvasRect(l);
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        for (const r of all) expect(inside(C, r)).toBe(true);
+        expectInteger(all);
+        expectNoOverlaps(staticRects(l), `phone ${name}`);
+        // Clusters, cash and power stay clear of the build panel and the compact command card.
+        const left = [...Object.values(l.clusters), l.cash, l.power];
+        for (const r of left) {
+          expect(overlaps(r, l.buildPanel)).toBe(false);
+          expect(overlaps(r, l.command)).toBe(false);
+        }
+        expect(overlaps(l.command, l.buildPanel)).toBe(false);
+        // Build panel: 4x3 cameo grid + 8 categories, all inside the panel.
+        expect(l.grid).toMatchObject({ cols: 4, rows: 3, cellW: CAMEO_W, cellH: CAMEO_H });
+        for (const r of [gridRect(l.grid), ...l.cats, l.info, l.scrollUp, l.scrollDown]) expect(inside(l.buildPanel, r)).toBe(true);
+        expect(l.cats).toHaveLength(8);
+        // Bottom corner on the dominant-hand side; minimap in the opposite top corner.
+        if (lh) {
+          expect(l.buildPanel.x).toBe(2);
+          expect(l.minimap.x).toBe(2);
+        } else {
+          expect(l.buildPanel.x + l.buildPanel.w).toBe(l.canvas.W - 2);
+          expect(l.minimap.x + l.minimap.w).toBe(l.canvas.W - 2);
+        }
+        expect(l.buildPanel.y + l.buildPanel.h).toBe(l.canvas.H - 2);
+      });
+    }
+  }
+
+  it('mirrors every rect for left-handed mode', () => {
+    const a = layoutFor(2556, 1179, 'phone', false) as PhoneLayout;
+    const b = layoutFor(2556, 1179, 'phone', true) as PhoneLayout;
+    const W = a.canvas.W;
+    for (const k of ['buildPanel', 'minimap', 'menu', 'relic', 'cash', 'power', 'command'] as const) expect(b[k]).toEqual(mirrorRect(a[k], W));
+    for (const k of Object.keys(a.clusters) as (keyof PhoneLayout['clusters'])[]) expect(b.clusters[k]).toEqual(mirrorRect(a.clusters[k], W));
+    expect(gridRect(b.grid)).toEqual(mirrorRect(gridRect(a.grid), W));
+  });
+
+  it('uses thumb-sized cluster buttons (>= 28 HUD px = 28 CSS px at hudScale 3 / dpr 3)', () => {
+    const l = layoutFor(2556, 1179, 'phone') as PhoneLayout;
+    for (const r of Object.values(l.clusters)) expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(28);
+  });
+});
+
+describe('cameo grid math', () => {
+  const g: GridSpec = { x: 10, y: 20, cols: 2, rows: 4, cellW: 56, cellH: 40, gap: 2 };
+
+  it('counts rows and clamps scrolling', () => {
+    expect(gridRows(0, 2)).toBe(0);
+    expect(gridRows(7, 2)).toBe(4);
+    expect(maxScroll(7, 2, 4)).toBe(0);
+    expect(maxScroll(13, 2, 4)).toBe(3);
+    expect(clampScroll(-2, 13, 2, 4)).toBe(0);
+    expect(clampScroll(9, 13, 2, 4)).toBe(3);
+    expect(clampScroll(2, 13, 2, 4)).toBe(2);
+  });
+
+  it('places cells with gaps and hides rows scrolled out', () => {
+    expect(cellRect(g, 0, 0)).toEqual({ x: 10, y: 20, w: 56, h: 40 });
+    expect(cellRect(g, 3, 0)).toEqual({ x: 68, y: 62, w: 56, h: 40 });
+    expect(cellRect(g, 1, 1)).toBeNull(); // row 0 scrolled out
+    expect(cellRect(g, 2, 1)).toEqual({ x: 10, y: 20, w: 56, h: 40 });
+    expect(cellRect(g, 8, 0)).toBeNull(); // row 4 below the visible 4
+    expect(gridRect(g)).toEqual({ x: 10, y: 20, w: 114, h: 166 });
+  });
+
+  it('hit-tests cells (gaps and empty cells miss)', () => {
+    expect(cellAt(g, 10, 20, 0, 5)).toBe(0);
+    expect(cellAt(g, 68, 30, 0, 5)).toBe(1);
+    expect(cellAt(g, 67, 30, 0, 5)).toBe(-1); // gap column
+    expect(cellAt(g, 20, 63, 0, 5)).toBe(2);
+    expect(cellAt(g, 70, 63, 0, 3)).toBe(-1); // cell 3 doesn't exist
+    expect(cellAt(g, 20, 30, 1, 5)).toBe(2); // scrolled one row
+    expect(cellAt(g, 9, 30, 0, 5)).toBe(-1);
+  });
+
+  it('contains / overlaps / mirror helpers', () => {
+    const r = { x: 2, y: 3, w: 4, h: 5 };
+    expect(contains(r, 2, 3)).toBe(true);
+    expect(contains(r, 6, 3)).toBe(false);
+    expect(overlaps(r, { x: 6, y: 3, w: 2, h: 2 })).toBe(false);
+    expect(overlaps(r, { x: 5, y: 7, w: 2, h: 2 })).toBe(true);
+    expect(mirrorRect(r, 100)).toEqual({ x: 94, y: 3, w: 4, h: 5 });
+  });
+});

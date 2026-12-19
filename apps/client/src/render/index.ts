@@ -1,171 +1,260 @@
-// STUB renderer (written by the client-core module so the match loop runs end to end).
-// The renderer module replaces these internals (native-resolution render target, chunked tile
-// layer, sprites, dithered fog shader... §21.7) but MUST keep the factory signature:
-//   createRenderer(app: Application, client: GameClient): Renderer   (see game/contracts.ts)
-// This stub draws flat palette colours: 1 texel per tile scaled ×16, rectangles for entities.
-import { ORE_COLOR, PX_PER_TILE, TERRAIN } from '@fallpoint/shared';
-import { PLAYER_RAMPS, NEUTRAL_RAMP, paletteRGB } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_SHROUD, PLACE_BLOCKED, PLACE_NO_GRID, UF } from '@fallpoint/shared/net/index';
-import { Container, Graphics, Sprite, Texture, type Application } from 'pixi.js';
+// The pixel renderer (§19.1–§19.4, §21.7, §18.6): createRenderer(app, client) per game/contracts.ts.
+//
+// Pixel zoom (camera.zoom 1..6), every frame (§21.7):
+//   1. view.ts turns camera + screen into a native target of ceil(screen / s) + 2 px whose texel (0, 0) is world px
+//      (viewX, viewY), the camera rounded to whole native pixels (§19.1 rule 3);
+//   2. the world container (offset by −viewX, −viewY) is rendered into the world target: chunked tile layer
+//      (chunks.ts), decals, y-sorted ground entities, aircraft shadows, aircraft / commanders (entities.ts, plus
+//      the benchmark scene), effects (effects.ts);
+//   3. the fog pass (fog.ts) copies it into the final target through the dithered fog / palette-LUT shader;
+//   4. overlays (overlays.ts) are drawn on top of the final target, unaffected by fog;
+//   5. one stage sprite shows the final target scaled by the integer s at an integer screen offset, nearest
+//      sampling: every native pixel is an exact s×s block (§21.7 step 8). The HUD is drawn above it (§21.7 step 9).
+// Tactical View (zoom 0, §18.6) skips the targets and draws the strategic map straight on screen (tactical.ts).
+//
+// screenToWorld / worldToScreen / nativeSize recompute the same geometry from the current camera and screen, so
+// input, controller and hit-testing always agree with what is (or is about to be) drawn, in both modes.
+// Stats for the benchmark (§26 M0) are published on globalThis.__fpRender every frame.
+import { MASTER_PALETTE } from '@fallpoint/shared/data/palette';
+import { FOG_VISIBLE } from '@fallpoint/shared/net/index';
+import { Container, RenderTexture, Sprite, type Application } from 'pixi.js';
+import { getArt } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { Renderer } from '../game/contracts';
-import { effectiveScale } from '../game/layout';
+import { BenchScene } from './bench';
+import { ChunkLayer } from './chunks';
+import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from './context';
+import { EffectsLayer } from './effects';
+import { EntityLayers } from './entities';
+import { FogLayer } from './fog';
+import { OverlayLayer } from './overlays';
+import { DitherCache, FrameCache, Swatches } from './sprites';
+import { TacticalView } from './tactical';
+import { computeView, createViewGeom, nativeSizeOf, screenToWorld, visibleWorldRect, worldToScreen, type ViewGeom } from './view';
 
-function rampColor(client: GameClient, owner: number, shade = 2): number {
-  const p = owner >= 0 ? client.player(owner) : undefined;
-  const ramp = p ? PLAYER_RAMPS[p.color % PLAYER_RAMPS.length] : NEUTRAL_RAMP;
-  return paletteRGB(ramp.indices[shade]);
+/** Per-frame renderer stats (globalThis.__fpRender). */
+export interface RenderStats {
+  /** Sprites drawn this frame (all layers, including tile chunks, overlays and the screen sprite). */
+  sprites: number;
+  /** Tile chunks built since the renderer started. */
+  chunksBuilt: number;
+  /** Tile chunks currently cached. */
+  chunksCached: number;
+  /** Entities (units, structures, ghosts, pickups, benchmark sprites) drawn this frame. */
+  drawnEntities: number;
+  /** CPU time of renderer.update this frame (ms). */
+  ms: number;
 }
+
+/** World px around the visible rect still processed (sprites reaching in from outside: tall structures, lifts). */
+const CULL_MARGIN = 24;
+const CLEAR = MASTER_PALETTE[0];
+/** Fog version used for the benchmark's all-visible fog (never a real GameClient version). */
+const BENCH_FOG_VERSION = -1000;
 
 export function createRenderer(app: Application, client: GameClient): Renderer {
   const st = client.state;
-  const world = new Container();
-  app.stage.addChild(world);
-  const terrainCanvas = document.createElement('canvas');
-  const fogCanvas = document.createElement('canvas');
-  let terrainTex: Texture | null = null;
-  let fogTex: Texture | null = null;
-  const terrainSprite = new Sprite();
-  const fogSprite = new Sprite();
-  const structs = new Graphics();
-  const units = new Graphics();
-  const overlay = new Graphics();
-  world.addChild(terrainSprite, structs, units, fogSprite, overlay);
+  const pixi = app.renderer;
+  const lib = getArt();
+  const frames = new FrameCache(lib);
+  const dither = new DitherCache(lib);
+  const swatch = new Swatches();
+  const rings = new RingCache();
+  const art = new ArtKeys(lib);
+  const marks = new MarkList();
+  const geom = createViewGeom();
+  const apiGeom = createViewGeom();
+  const ctx: RenderCtx = {
+    client,
+    st,
+    lib,
+    frames,
+    dither,
+    swatch,
+    rings,
+    art,
+    marks,
+    geom,
+    cull: { x0: 0, y0: 0, x1: 0, y1: 0 },
+    now: 0,
+    ramp: (owner) => rampForOwner(client, owner),
+  };
+
+  const chunks = new ChunkLayer(pixi, frames, dither);
+  const entities = new EntityLayers();
+  const effects = new EffectsLayer(st.layout !== 'desktop' || st.settings.batterySaver);
+  const overlays = new OverlayLayer();
+  const tactical = new TacticalView();
+  const bench = new BenchScene();
+  const fog = new FogLayer();
+
+  // Offscreen roots (never on the stage): world → world target, fog → final target, overlays → final target.
+  const worldRoot = new Container();
+  worldRoot.addChild(chunks.layer.container, effects.decals.container, entities.ground.container, entities.shadows.container, entities.air.container, effects.layer.container);
+  const fogRoot = new Container();
+  fogRoot.addChild(fog.mesh);
+  const overlayRoot = new Container();
+  overlayRoot.addChild(overlays.layer.container);
+
+  // On the stage, under the HUD (the renderer is created first; addChildAt(0) keeps it at the bottom anyway).
+  const stageRoot = new Container();
+  const screenSprite = new Sprite();
+  screenSprite.visible = false;
+  stageRoot.addChild(screenSprite, tactical.root);
+  app.stage.addChildAt(stageRoot, 0);
+
+  let worldRT: RenderTexture | null = null;
+  let finalRT: RenderTexture | null = null;
+  let screenW = Math.max(1, st.screen.w || pixi.width);
+  let screenH = Math.max(1, st.screen.h || pixi.height);
+  let lastInfo: unknown = null;
   let terrainVersion = -1;
-  let fogVersion = -1;
-  let screenW = app.renderer.width;
-  let screenH = app.renderer.height;
-  const p = { x: 0, y: 0 };
+  let destroyed = false;
 
-  const paintTerrain = () => {
-    const info = client.info!;
-    terrainCanvas.width = info.mapW;
-    terrainCanvas.height = info.mapH;
-    const ctx = terrainCanvas.getContext('2d')!;
-    const img = ctx.createImageData(info.mapW, info.mapH);
-    for (let i = 0; i < info.terrain.length; i++) {
-      const ore = info.ore[i];
-      const rgb = ore && info.oreAmount[i] ? paletteRGB(ORE_COLOR[ore] || 18) : paletteRGB(TERRAIN[info.terrain[i]]?.color ?? 0);
-      img.data[i * 4] = rgb >> 16;
-      img.data[i * 4 + 1] = (rgb >> 8) & 255;
-      img.data[i * 4 + 2] = rgb & 255;
-      img.data[i * 4 + 3] = 255;
-    }
-    ctx.putImageData(img, 0, 0);
-    if (!terrainTex) {
-      terrainTex = Texture.from(terrainCanvas);
-      terrainSprite.texture = terrainTex;
-    } else terrainTex.source.update();
-    terrainSprite.scale.set(PX_PER_TILE);
+  const stats: RenderStats = { sprites: 0, chunksBuilt: 0, chunksCached: 0, drawnEntities: 0, ms: 0 };
+  const g = globalThis as { __fpRender?: RenderStats };
+  g.__fpRender = stats;
+
+  /** (Re)create the two native targets when the size changes (resize or zoom change). */
+  const ensureTargets = (w: number, h: number): void => {
+    if (worldRT && finalRT && worldRT.width === w && worldRT.height === h) return;
+    const oldWorld = worldRT;
+    const oldFinal = finalRT;
+    worldRT = RenderTexture.create({ width: w, height: h, scaleMode: 'nearest', antialias: false });
+    finalRT = RenderTexture.create({ width: w, height: h, scaleMode: 'nearest', antialias: false });
+    screenSprite.texture = finalRT;
+    fog.releaseWorld();
+    oldWorld?.destroy(true);
+    oldFinal?.destroy(true);
   };
 
-  const paintFog = () => {
-    const info = client.info!;
-    const fog = client.fog!;
-    // 2 texels per tile so fogged tiles get an on/off checker (no alpha gradients, §19.1 rule 8).
-    fogCanvas.width = info.mapW * 2;
-    fogCanvas.height = info.mapH * 2;
-    const ctx = fogCanvas.getContext('2d')!;
-    const img = ctx.createImageData(fogCanvas.width, fogCanvas.height);
-    const W2 = fogCanvas.width;
-    for (let y = 0; y < fogCanvas.height; y++) {
-      for (let x = 0; x < W2; x++) {
-        const f = fog[(y >> 1) * info.mapW + (x >> 1)];
-        const a = f === FOG_SHROUD ? 255 : f === FOG_EXPLORED && ((x + y) & 1) === 0 ? 255 : 0;
-        img.data[(y * W2 + x) * 4 + 3] = a; // black (rgb 0) is fine for a stub; real fog uses the palette LUT
-        img.data[(y * W2 + x) * 4] = 0x2e;
-        img.data[(y * W2 + x) * 4 + 1] = 0x22;
-        img.data[(y * W2 + x) * 4 + 2] = 0x2f;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    if (!fogTex) {
-      fogTex = Texture.from(fogCanvas);
-      fogSprite.texture = fogTex;
-    } else fogTex.source.update();
-    fogSprite.scale.set(PX_PER_TILE / 2);
+  /** Geometry of the current camera / screen (shared by the frame and the coordinate API). */
+  const currentGeom = (out: ViewGeom): ViewGeom => computeView(out, screenW, screenH, st.camera.x, st.camera.y, st.camera.zoom, st.hudScale);
+
+  let benchFogStates: Uint8Array | null = null;
+  const benchFog = (w: number, h: number): Uint8Array => {
+    if (!benchFogStates || benchFogStates.length !== w * h) benchFogStates = new Uint8Array(w * h).fill(FOG_VISIBLE);
+    return benchFogStates;
   };
 
-  const scale = () => effectiveScale(st.camera.zoom, st.hudScale);
+  const drawPixelZoom = (): void => {
+    const info = client.info!;
+    ensureTargets(geom.rtW, geom.rtH);
+    const wrt = worldRT!;
+    const frt = finalRT!;
+    worldRoot.position.set(-geom.viewX, -geom.viewY);
+    chunks.draw(info, geom.viewX, geom.viewY, geom.viewX + geom.rtW, geom.viewY + geom.rtH);
+    entities.draw(ctx, st.bench > 0 ? bench : null);
+    effects.draw(ctx, entities.beams, entities.beamCount);
+    // The benchmark scene is a renderer stress test: its sprites orbit the whole view, so the fog pass runs (same
+    // cost) with everything visible instead of hiding most of them in shroud.
+    const fogStates = st.bench > 0 ? benchFog(info.mapW, info.mapH) : client.fog;
+    if (fogStates) {
+      pixi.render({ container: worldRoot, target: wrt, clear: true, clearColor: CLEAR });
+      fog.updateFog(fogStates, info.mapW, info.mapH, st.bench > 0 ? BENCH_FOG_VERSION : client.fogVersion);
+      fog.setView(wrt.source, geom.viewX, geom.viewY, geom.rtW, geom.rtH, !!client.view?.night);
+      pixi.render({ container: fogRoot, target: frt, clear: true, clearColor: CLEAR });
+    } else {
+      // No fog information (yet): nothing is hidden.
+      pixi.render({ container: worldRoot, target: frt, clear: true, clearColor: CLEAR });
+    }
+    overlayRoot.position.set(-geom.viewX, -geom.viewY);
+    overlays.draw(ctx);
+    pixi.render({ container: overlayRoot, target: frt, clear: false });
+    screenSprite.texture = frt;
+    screenSprite.position.set(geom.offX, geom.offY);
+    screenSprite.scale.set(geom.scale);
+    screenSprite.visible = true;
+    tactical.root.visible = false;
+  };
 
   const r: Renderer = {
     update(now) {
-      if (!client.ready) return;
+      if (destroyed) return;
+      const t0 = performance.now();
+      ctx.now = now;
+      rings.sweep();
+      marks.begin();
+      const info = client.info;
+      if (!client.ready || !info) {
+        screenSprite.visible = false;
+        tactical.root.visible = false;
+        stats.sprites = 0;
+        stats.drawnEntities = 0;
+        stats.ms = performance.now() - t0;
+        return;
+      }
+      if (info !== lastInfo) {
+        // New match / map: drop everything map-specific.
+        lastInfo = info;
+        chunks.reset();
+        tactical.reset();
+        effects.reset();
+        terrainVersion = -1;
+      }
       if (client.terrainVersion !== terrainVersion) {
         terrainVersion = client.terrainVersion;
-        client.takeDirtyTiles();
-        paintTerrain();
+        chunks.invalidate(client.takeDirtyTiles(), info.mapW, info.mapH);
       }
-      if (client.fogVersion !== fogVersion && client.fog) {
-        fogVersion = client.fogVersion;
-        paintFog();
+      currentGeom(geom);
+      visibleWorldRect(geom, CULL_MARGIN, ctx.cull);
+      let drawn: number;
+      if (geom.tactical) {
+        screenSprite.visible = false;
+        tactical.root.visible = true;
+        tactical.draw(ctx);
+        drawn = client.view ? client.view.units.length + client.view.structures.length : 0;
+      } else {
+        drawPixelZoom();
+        drawn = entities.drawn;
       }
-      const s = scale();
-      world.scale.set(s);
-      world.position.set(Math.round(screenW / 2 - st.camera.x * s), Math.round(screenH / 2 - st.camera.y * s));
-      const v = client.view!;
-      structs.clear();
-      for (const sv of v.structures) {
-        const c = rampColor(client, sv.owner, sv.state === 'plan' ? 0 : 2);
-        structs.rect(sv.tx * 16 + 1, sv.ty * 16 + 1, sv.w * 16 - 2, sv.h * 16 - 2).fill(c);
-        if (st.selection.has(sv.id)) structs.rect(sv.tx * 16, sv.ty * 16, sv.w * 16, sv.h * 16).stroke({ width: 1, color: 0xffffff, alignment: 1 });
-      }
-      for (const g of v.ghosts) structs.rect(g.tx * 16 + 2, g.ty * 16 + 2, g.w * 16 - 4, g.h * 16 - 4).fill(rampColor(client, g.owner, 0));
-      units.clear();
-      if (st.bench > 0) {
-        const t = now / 1000;
-        for (let i = 0; i < st.bench; i++) {
-          const x = Math.round(st.camera.x + Math.cos(i * 1.7 + t * (0.2 + (i % 7) * 0.05)) * (40 + (i % 50) * 6));
-          const y = Math.round(st.camera.y + Math.sin(i * 2.3 + t * (0.2 + (i % 5) * 0.05)) * (30 + (i % 40) * 5));
-          units.rect(x - 3, y - 3, 6, 6).fill(paletteRGB(PLAYER_RAMPS[i % 12].indices[2]));
-        }
-      }
-      for (const u of v.units) {
-        if (u.flags & UF.INSIDE) continue;
-        if (!client.interpolatedPos(u.id, now, p)) continue;
-        const size = u.flags & UF.COMMANDER ? 10 : u.flags & UF.AIR ? 8 : 6;
-        const h = size >> 1;
-        units.rect(p.x - h, p.y - h, size, size).fill(rampColor(client, u.owner, u.flags & UF.COMMANDER ? 3 : 2));
-        if (st.selection.has(u.id)) units.rect(p.x - h - 1, p.y - h - 1, size + 2, size + 2).stroke({ width: 1, color: 0xffffff, alignment: 1 });
-      }
-      for (const pr of v.projectiles) {
-        if (client.interpolatedProjectilePos(pr.id, now, p)) units.rect(p.x, p.y, 1, 1).fill(0xfbff86);
-      }
-      overlay.clear();
-      const pl = st.placement;
-      const previews = pl ? (pl.linePreview.length ? pl.linePreview : pl.preview ? [pl.preview] : []) : [];
-      for (const pv of previews) {
-        for (let y = 0; y < pv.h; y++) {
-          for (let x = 0; x < pv.w; x++) {
-            const t = pv.tiles[y * pv.w + x];
-            const c = t === PLACE_BLOCKED ? 0xe83b3b : t === PLACE_NO_GRID ? 0xf9c22b : 0xffffff;
-            overlay.rect((pv.tx + x) * 16 + 1, (pv.ty + y) * 16 + 1, 14, 14).stroke({ width: 1, color: c, alignment: 1 });
-          }
-        }
-      }
-      for (const g of pl?.ghosts ?? []) overlay.rect(g.tx * 16, g.ty * 16, 16, 16).stroke({ width: 1, color: 0x8ff8e2, alignment: 1 });
-      for (const m of st.markers) overlay.rect(Math.round(m.x) - 2, Math.round(m.y) - 2, 4, 4).stroke({ width: 1, color: m.kind === 'attack' ? 0xe83b3b : 0x1ebc73, alignment: 1 });
+      stats.sprites = (geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + effects.spriteCount + overlays.count + 1);
+      stats.chunksBuilt = chunks.built;
+      stats.chunksCached = chunks.cached;
+      stats.drawnEntities = drawn;
+      stats.ms = performance.now() - t0;
     },
+
     resize(w, h) {
-      screenW = w;
-      screenH = h;
+      screenW = Math.max(1, Math.floor(w));
+      screenH = Math.max(1, Math.floor(h));
     },
+
     screenToWorld(sx, sy) {
-      const s = scale();
-      return { x: st.camera.x + (sx - screenW / 2) / s, y: st.camera.y + (sy - screenH / 2) / s };
+      return screenToWorld(currentGeom(apiGeom), sx, sy, { x: 0, y: 0 });
     },
+
     worldToScreen(wx, wy) {
-      const s = scale();
-      return { x: Math.round((wx - st.camera.x) * s + screenW / 2), y: Math.round((wy - st.camera.y) * s + screenH / 2) };
+      return worldToScreen(currentGeom(apiGeom), wx, wy, { x: 0, y: 0 });
     },
+
     nativeSize() {
-      const s = scale();
-      return { w: Math.ceil(screenW / s), h: Math.ceil(screenH / s), scale: s };
+      return nativeSizeOf(currentGeom(apiGeom), { w: 0, h: 0, scale: 1 });
     },
+
     destroy() {
-      world.destroy({ children: true });
-      terrainTex?.destroy(true);
-      fogTex?.destroy(true);
+      if (destroyed) return;
+      destroyed = true;
+      // Off the stage first, so app.destroy({ texture: true }) never reaches the shared art textures.
+      stageRoot.removeFromParent();
+      chunks.destroy();
+      entities.destroy();
+      effects.destroy();
+      overlays.destroy();
+      tactical.destroy();
+      fog.destroy();
+      worldRoot.destroy({ children: true });
+      fogRoot.destroy({ children: true });
+      overlayRoot.destroy({ children: true });
+      stageRoot.destroy({ children: true });
+      worldRT?.destroy(true);
+      finalRT?.destroy(true);
+      worldRT = null;
+      finalRT = null;
+      swatch.destroy();
+      dither.destroy();
+      rings.clear();
+      if (g.__fpRender === stats) delete g.__fpRender;
     },
   };
   return r;

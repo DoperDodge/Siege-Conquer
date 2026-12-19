@@ -166,6 +166,18 @@ describe('GameController', () => {
     const add = t.sent.at(-1) as Extract<Command, { t: 'plan_add' }>;
     expect(add.t).toBe('plan_add');
     expect(add.plans.length).toBe(4);
+    // Plans shifted onto blocked tiles stay pending instead of being sent (the server would reject them).
+    client.intents.emit({ t: 'PlaceLine', x0: 20 * 16 + 8, y0: 26 * 16 + 8, x1: 21 * 16 + 8, y1: 26 * 16 + 8 });
+    expect(state.placement?.ghosts.length).toBe(2);
+    client.intents.emit({ t: 'ShiftPlans', dx: -10_000, dy: 0 }); // off the map
+    const sent = t.sent.length;
+    client.intents.emit({ t: 'ConfirmPlans' });
+    expect(t.sent.length).toBe(sent);
+    expect(state.placement?.ghosts.length).toBe(2);
+    client.intents.emit({ t: 'ShiftPlans', dx: 10_000, dy: 0 });
+    client.intents.emit({ t: 'ConfirmPlans' });
+    expect((t.sent.at(-1) as Extract<Command, { t: 'plan_add' }>).plans.length).toBe(2);
+    expect(state.placement?.ghosts.length).toBe(0);
     client.intents.emit({ t: 'Cancel' });
     expect(state.placement).toBeNull();
   });

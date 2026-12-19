@@ -1,0 +1,449 @@
+// Phone layout (§18.4 Mindustry style, §17.4 touch controls), drawn when state.layout === 'phone':
+//   top row: [MENU] clock · phase timer · alive (timers on a 2nd line) · [RELIC] (top centre, opens the
+//   relic slots) · pause/speed (local skirmish) · minimap top-right (tap = full map, tap the full map to
+//   jump, long-press = ping);
+//   bottom-right build panel: 4×3 cameo grid that scrolls (unit categories live here too), category
+//   column on the far right, selected-item info row with cost + hotkey (tap = Build 1, long-press = 5);
+//   bottom-left clusters as pixel icons: [Q][E](+LOCK) · [BREAK][ROTATE][DIAG] · [X][PAUSE][UNITS][OK]
+//   → SetMode sell, Rotate, ToggleDiagonal, CancelPlans, QueuePause plans, SetMode command, ConfirmPlans;
+//   cash + income and a compact power bar under them; a compact command card (bottom centre) while own
+//   units are selected or command mode is on. Settings.leftHanded mirrors everything (layout.ts).
+import { relicDef } from '@fallpoint/shared';
+import { P, paletteRGB } from '@fallpoint/shared/data/palette';
+import type { BuildableView } from '@fallpoint/shared/net/index';
+import { Container, Graphics, Sprite } from 'pixi.js';
+import { CameoGrid, cameoGestures, costText } from './cameos';
+import { defName, type HudCtx } from './context';
+import { TABS, clampScroll, maxScroll, rowRects, type PhoneLayout } from './layout';
+import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type PowerModel } from './model';
+import { INK, STYLE, drawPanel } from './panel';
+import { Radar } from './radar';
+import { Region, Z_POPUP, Z_POPUP_BUTTON } from './regions';
+import { CommanderBar, ownUnitsSelected, useRelic } from './selection';
+import { TAB_NAMES } from './sidebar';
+import { fitWidth, PixelText } from './text';
+import { ClockControls, TopText } from './topbar';
+import { ditherTexture, hudIcon, sharedIcon } from './textures';
+import { PanelBox, type Button } from './widgets';
+
+/** Compact power bar: segment pitch (3 px lit + 1 px gap). */
+const PSEG = 4;
+
+type Popup = 'none' | 'map' | 'relic';
+
+export class PhoneHud {
+  private readonly view = new Container();
+  private readonly ctx: HudCtx;
+  private l: PhoneLayout | null = null;
+  // ---- top row ----
+  private readonly menu: Button;
+  private readonly top: TopText;
+  private readonly relic: Button;
+  private readonly clock: ClockControls;
+  private readonly minimap: Radar;
+  // ---- popups ----
+  private popup: Popup = 'none';
+  private readonly scrim: Region;
+  private readonly shade = new Sprite();
+  private readonly fullMap: Radar;
+  private readonly fullClose: Button;
+  private readonly relicBg: PanelBox;
+  private readonly relicSlots: Button[];
+  // ---- build panel ----
+  private readonly panel: PanelBox;
+  private readonly cats: Button[];
+  readonly grid: CameoGrid;
+  private readonly infoBg = new Graphics();
+  private readonly info = new PixelText({ color: INK.text });
+  private readonly up: Button;
+  private readonly down: Button;
+  private picked: string | null = null;
+  private infoId: string | null | undefined = undefined;
+  private infoFlags = -2;
+  private readonly items: BuildableView[] = [];
+  // ---- clusters ----
+  private readonly cmdr: CommanderBar;
+  private readonly brk: Button;
+  private readonly rot: Button;
+  private readonly diag: Button;
+  private readonly cancel: Button;
+  private readonly pause: Button;
+  private readonly units: Button;
+  private readonly ok: Button;
+  // ---- cash / power ----
+  private readonly cashBg: PanelBox;
+  private readonly cash = new PixelText({ color: INK.accent });
+  private readonly rate = new PixelText({ color: INK.good, align: 'right' });
+  private readonly powerBg: PanelBox;
+  private readonly powerLabel = new PixelText({ color: INK.dim });
+  private readonly powerBar = new Graphics();
+  private readonly pm: PowerModel = { gen: 0, demand: 0, state: 'ok', satisfaction: 1000 };
+  private cashKey = -1;
+  private rateKey = NaN;
+  private powerKey = -1;
+  private okKey = -1;
+  // ---- compact command card ----
+  private readonly cardBg: PanelBox;
+  private readonly cardButtons: Button[];
+  private readonly cardCount = new PixelText({ color: INK.white, shadow: P.ink });
+  private cardKey = -1;
+  private readonly relicKeys: (string | null | undefined)[] = [undefined, undefined];
+  // Own-unit count of the selection, recomputed only when the selection or the snapshot changes.
+  private selFor: unknown = null;
+  private selVersion = -1;
+  private selUnits = 0;
+
+  constructor(ctx: HudCtx) {
+    this.ctx = ctx;
+    const base = ctx.layers.base;
+    const st = ctx.st;
+    base.addChild(this.view);
+    const v = this.view;
+
+    // ---- top row ----
+    this.menu = ctx.button(v, { name: 'menu', label: 'MENU', tap: () => ctx.emit({ t: 'Menu' }) });
+    this.top = new TopText(ctx, { shadow: true, align: 'left', twoLines: true });
+    v.addChild(this.top.text);
+    this.relic = ctx.button(v, {
+      name: 'relic',
+      icon: hudIcon('relic'),
+      label: 'RELIC',
+      tap: () => this.toggle('relic'),
+    });
+    this.clock = new ClockControls(ctx, v, false);
+    this.minimap = new Radar(ctx.client, ctx.regions, 'minimap', {
+      tap: () => this.toggle('map'),
+      longPress: (x, y) => ctx.emit({ t: 'Ping', x, y }),
+    });
+    v.addChild(this.minimap.view);
+
+    // ---- build panel ----
+    this.panel = new PanelBox(ctx.regions, 'build-panel', STYLE.panel);
+    v.addChild(this.panel.view);
+    this.cats = TABS.map((tab) =>
+      ctx.button(v, {
+        name: `cat-${tab}`,
+        label: tab,
+        tap: () => ctx.emit({ t: 'SidebarTab', tab }),
+        tooltip: () => ({ title: TAB_NAMES[tab] }),
+      }),
+    );
+    this.grid = new CameoGrid(
+      ctx.regions,
+      'phone-cameos',
+      cameoGestures(ctx, true, (b) => {
+        this.picked = b.id;
+      }),
+    );
+    v.addChild(this.grid.view, this.infoBg, this.info);
+    this.up = ctx.button(v, { name: 'scroll-up', icon: hudIcon('up'), tap: () => ctx.emit({ t: 'SidebarScroll', delta: -1 }) });
+    this.down = ctx.button(v, { name: 'scroll-down', icon: hudIcon('down'), tap: () => ctx.emit({ t: 'SidebarScroll', delta: 1 }) });
+
+    // ---- clusters (pixel icons at 2×, §18.4) ----
+    this.cmdr = new CommanderBar(ctx, v, { iconScale: 2, lock: true, relics: false });
+    const icon = (name: Parameters<typeof hudIcon>[0]) => hudIcon(name);
+    this.brk = ctx.button(v, { name: 'break', icon: icon('hammer'), iconScale: 2, tap: () => ctx.emit({ t: 'SetMode', mode: st.mode === 'sell' ? 'normal' : 'sell' }) });
+    this.rot = ctx.button(v, { name: 'rotate', icon: icon('rotate'), iconScale: 2, tap: () => ctx.emit({ t: 'Rotate', dir: 1 }) });
+    this.diag = ctx.button(v, { name: 'diagonal', icon: icon('diag'), iconScale: 2, tap: () => ctx.emit({ t: 'ToggleDiagonal' }) });
+    this.cancel = ctx.button(v, { name: 'cancel-plans', icon: icon('cross'), iconScale: 2, tap: () => ctx.emit({ t: 'CancelPlans' }) });
+    this.pause = ctx.button(v, {
+      name: 'pause-building',
+      icon: icon('pause'),
+      iconScale: 2,
+      // Pausing building = the commander stops assisting plans (controller: QueuePause 'plans').
+      tap: () => ctx.emit({ t: 'QueuePause', cat: 'plans', paused: !!ctx.client.view?.you.cmdr.assist }),
+    });
+    this.units = ctx.button(v, { name: 'units', icon: icon('units'), iconScale: 2, tap: () => ctx.emit({ t: 'SetMode', mode: st.mode === 'command' ? 'normal' : 'command' }) });
+    this.ok = ctx.button(v, { name: 'confirm-plans', icon: icon('check'), iconScale: 2, tap: () => ctx.emit({ t: 'ConfirmPlans' }) });
+
+    // ---- cash + power ----
+    this.cashBg = new PanelBox(ctx.regions, 'cash', STYLE.panel);
+    this.powerBg = new PanelBox(ctx.regions, 'power', STYLE.panel);
+    this.powerLabel.setText('PWR');
+    v.addChild(this.cashBg.view, this.cash, this.rate, this.powerBg.view, this.powerLabel, this.powerBar);
+
+    // ---- compact command card ----
+    this.cardBg = new PanelBox(ctx.regions, 'command-card', STYLE.panel);
+    v.addChild(this.cardBg.view);
+    this.cardButtons = [
+      ctx.button(v, { name: 'card-army', icon: icon('army'), iconScale: 2, tap: () => ctx.emit({ t: 'SelectSpecial', what: 'army' }) }),
+      ctx.button(v, { name: 'card-amove', icon: icon('amove'), iconScale: 2, tap: () => ctx.emit({ t: 'SetMode', mode: st.mode === 'attack_move' ? 'command' : 'attack_move' }) }),
+      ctx.button(v, { name: 'card-queue', icon: icon('queue'), iconScale: 2, tap: () => ctx.emit({ t: 'QueueToggle' }) }),
+      ctx.button(v, { name: 'card-stop', icon: sharedIcon('stop'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'stop' }) }),
+      ctx.button(v, { name: 'card-hold', icon: sharedIcon('hold'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'hold' }) }),
+    ];
+    v.addChild(this.cardCount);
+
+    // ---- popups: modal scrim (tap outside closes), full map, relic slots ----
+    const pop = ctx.layers.popup;
+    this.shade.eventMode = 'none';
+    this.shade.visible = false;
+    pop.addChild(this.shade);
+    this.scrim = ctx.regions.add(new Region('scrim', { tap: () => this.toggle('none') }));
+    this.scrim.z = Z_POPUP - 1;
+    this.fullMap = new Radar(ctx.client, ctx.regions, 'full-map', {
+      tap: (x, y) => {
+        ctx.emit({ t: 'PanTo', x, y });
+        this.toggle('none');
+      },
+      longPress: (x, y) => ctx.emit({ t: 'Ping', x, y }),
+    });
+    this.fullMap.region.z = Z_POPUP;
+    this.fullMap.setVisible(false);
+    pop.addChild(this.fullMap.view);
+    this.fullClose = ctx.button(pop, { name: 'full-map-close', icon: hudIcon('cross'), z: Z_POPUP_BUTTON, tap: () => this.toggle('none') });
+    this.relicBg = new PanelBox(ctx.regions, 'relic-menu', STYLE.panel, Z_POPUP);
+    pop.addChild(this.relicBg.view);
+    this.relicSlots = [0, 1].map((slot) =>
+      ctx.button(pop, {
+        name: `relic-slot-${slot}`,
+        label: 'EMPTY',
+        z: Z_POPUP_BUTTON,
+        tap: () => {
+          useRelic(ctx, slot as 0 | 1);
+          this.toggle('none');
+        },
+        longPress: (e) => {
+          const id = ctx.client.view?.you.relics[slot];
+          if (id) ctx.st.infoCard = { defId: id, ...ctx.toScreen(e.hx, e.hy) };
+        },
+      }),
+    );
+    this.toggle('none');
+  }
+
+  /** Open / close the full map or the relic menu (opening one closes the other). */
+  private toggle(p: Popup): void {
+    this.popup = this.popup === p ? 'none' : p;
+    const l = this.l;
+    const open = this.popup !== 'none';
+    if (l) this.scrim.set(0, 0, l.canvas.W, l.canvas.H, open);
+    else this.scrim.active = false;
+    const map = this.popup === 'map';
+    this.shade.visible = map;
+    this.fullMap.setVisible(map);
+    this.fullClose.setVisible(map);
+    const relic = this.popup === 'relic';
+    this.relicBg.set(relic && l ? l.relicMenu : null);
+    for (const b of this.relicSlots) b.setVisible(relic);
+    this.relic.active = relic;
+  }
+
+  layout(l: PhoneLayout): void {
+    this.l = l;
+    const W = l.canvas.W;
+    const H = l.canvas.H;
+    this.menu.setRect(l.menu);
+    this.top.text.position.set(l.topText.x, l.topText.y);
+    this.top.text.setAlign(l.topText.align);
+    this.relic.setRect(l.relic);
+    this.clock.layout(l.controls);
+    this.minimap.layout(l.minimap);
+    // Build panel.
+    this.panel.set(l.buildPanel);
+    this.cats.forEach((b, i) => b.setRect(l.cats[i]));
+    this.grid.layout(l.grid);
+    this.infoBg.clear();
+    drawPanel(this.infoBg, l.info.x, l.info.y, l.info.w, l.info.h, STYLE.inset);
+    this.info.position.set(l.info.x + 3, l.info.y + 4);
+    this.up.setRect(l.scrollUp);
+    this.down.setRect(l.scrollDown);
+    // Clusters.
+    const c = l.clusters;
+    this.cmdr.layout(c.q, c.e, c.lock, []);
+    this.brk.setRect(c.brk);
+    this.rot.setRect(c.rot);
+    this.diag.setRect(c.diag);
+    this.cancel.setRect(c.x);
+    this.pause.setRect(c.pause);
+    this.units.setRect(c.units);
+    this.ok.setRect(c.ok);
+    // Cash + power.
+    this.cashBg.set(l.cash);
+    this.cash.position.set(l.cash.x + 3, l.cash.y + 2);
+    this.rate.position.set(l.cash.x + l.cash.w - 3, l.cash.y + 2);
+    this.powerBg.set(l.power);
+    this.powerLabel.position.set(l.power.x + 3, l.power.y + 2);
+    // Compact command card: 5 icon buttons.
+    const cr = l.command;
+    rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, this.cardButtons.length, 2).forEach((r, i) => this.cardButtons[i].setRect(r));
+    this.cardCount.position.set(cr.x + 2, cr.y - 9);
+    // Popups.
+    this.shade.texture = ditherTexture(W, H, P.ink);
+    this.fullMap.layout(l.fullMap);
+    this.fullClose.setRect({ x: l.fullMap.x + l.fullMap.w - 16, y: l.fullMap.y + 2, w: 14, h: 14 });
+    const rm = l.relicMenu;
+    rowRects(rm.x + 3, rm.y + 3, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[0].setRect(r));
+    rowRects(rm.x + 3, rm.y + 25, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[1].setRect(r));
+    // Re-apply the open popup to the new rects.
+    const p = this.popup;
+    this.popup = 'none';
+    this.toggle(p);
+    this.cashKey = -1;
+    this.rateKey = NaN;
+    this.powerKey = -1;
+    this.infoId = undefined;
+    this.cardKey = -1;
+    this.relicKeys[0] = this.relicKeys[1] = undefined;
+    this.okKey = -1;
+  }
+
+  update(now: number): void {
+    const l = this.l;
+    const c = this.ctx.client;
+    const st = this.ctx.st;
+    const v = c.view;
+    if (!l || !v) return;
+    const you = v.you;
+    this.top.update();
+    this.clock.update();
+    this.minimap.update(now);
+    if (this.popup === 'map') this.fullMap.update(now);
+
+    // ---- RELIC button + slots ----
+    const nRel = you.relics.length;
+    this.relic.muted = nRel === 0;
+    this.relic.setBadge(nRel ? String(nRel) : '', INK.accent);
+    if (this.popup === 'relic') {
+      for (let i = 0; i < 2; i++) {
+        const id = you.relics[i] ?? null;
+        if (id === this.relicKeys[i]) continue;
+        this.relicKeys[i] = id;
+        const d = id ? relicDef(id) : undefined;
+        this.relicSlots[i].setLabel(d ? fitWidth(d.name.toUpperCase(), l.relicMenu.w - 10) : 'EMPTY');
+        this.relicSlots[i].disabled = !id;
+      }
+    }
+
+    // ---- build panel ----
+    const all = you.buildables;
+    for (let i = 0; i < TABS.length; i++) {
+      const tab = TABS[i];
+      const b = this.cats[i];
+      b.active = st.sidebar.tab === tab;
+      let any = false;
+      let busy = false;
+      for (let k = 0; k < all.length; k++) {
+        const x = all[k];
+        if (x.tab !== tab) continue;
+        if (x.enabled) any = true;
+        if (x.kind === 'unit' && x.queued > 0) busy = true;
+      }
+      b.muted = !any;
+      b.setBadge(busy ? '\u2022' : '', INK.good);
+    }
+    const items = tabItems(all, st.sidebar.tab, this.items);
+    const rows = this.grid.visibleRows;
+    const scroll = clampScroll(st.sidebar.scroll, items.length, this.grid.cols, rows);
+    if (scroll !== st.sidebar.scroll) st.sidebar.scroll = scroll;
+    const blink = (Math.floor(now / 250) & 1) === 1;
+    this.grid.setHover(NaN, NaN);
+    this.grid.update(items, scroll, you.queues, st.placement?.defId ?? null, this.ctx.myRamp(), blink);
+    const ms = maxScroll(items.length, this.grid.cols, rows);
+    this.up.disabled = scroll <= 0;
+    this.down.disabled = scroll >= ms;
+    this.updateInfo(all);
+
+    // ---- clusters ----
+    this.cmdr.update();
+    const pl = st.placement;
+    this.brk.active = st.mode === 'sell';
+    this.rot.disabled = !pl;
+    this.diag.disabled = !pl;
+    this.diag.active = !!pl?.diagonal;
+    this.pause.active = !you.cmdr.assist;
+    this.units.active = st.mode === 'command' || st.mode === 'attack_move';
+    const ghosts = pl ? pl.ghosts.length : 0;
+    this.ok.disabled = ghosts === 0;
+    if (ghosts !== this.okKey) {
+      this.okKey = ghosts;
+      this.ok.setBadge(ghosts > 0 ? String(ghosts) : '', INK.accent);
+    }
+
+    // ---- cash + power ----
+    const cash = Math.floor(you.cash / 1000);
+    if (cash !== this.cashKey) {
+      this.cashKey = cash;
+      this.cash.setText(`$${fmtInt(cash)}`);
+    }
+    if (you.cashRate !== this.rateKey) {
+      this.rateKey = you.cashRate;
+      this.rate.setText(fmtRate(you.cashRate), you.cashRate < 0 ? INK.bad : you.cashRate > 0 ? INK.good : INK.dim);
+    }
+    this.drawPower(now);
+
+    // ---- compact command card ----
+    if (this.selFor !== v || this.selVersion !== st.selectionVersion) {
+      this.selFor = v;
+      this.selVersion = st.selectionVersion;
+      this.selUnits = ownUnitsSelected(this.ctx);
+    }
+    const n = this.selUnits;
+    const card = n > 0 || st.mode === 'command' || st.mode === 'attack_move';
+    this.cardBg.set(card ? l.command : null);
+    for (const b of this.cardButtons) b.setVisible(card);
+    this.cardCount.visible = card;
+    if (card) {
+      this.cardButtons[1].active = st.mode === 'attack_move';
+      this.cardButtons[2].active = st.queueToggle;
+      this.cardButtons[3].disabled = n === 0;
+      this.cardButtons[4].disabled = n === 0;
+      if (n !== this.cardKey) {
+        this.cardKey = n;
+        this.cardCount.setText(n > 0 ? `${n} UNIT${n === 1 ? '' : 'S'}` : 'COMMAND MODE');
+      }
+    }
+  }
+
+  /** Info row: the placing item, else the last tapped one: name, cost, hotkey (§18.4). */
+  private updateInfo(all: readonly BuildableView[]): void {
+    const st = this.ctx.st;
+    const id = st.placement?.defId ?? this.picked;
+    let b: BuildableView | undefined;
+    if (id) for (let i = 0; i < all.length && !b; i++) if (all[i].id === id) b = all[i];
+    // Keyed on the fields shown (rebuilt only on change; no per-frame strings when steady).
+    const flags = b ? (b.afford ? 1 : 0) + (b.enabled ? 2 : 0) : -1;
+    const shownId = b ? b.id : null;
+    if (shownId === this.infoId && flags === this.infoFlags) return;
+    this.infoId = shownId;
+    this.infoFlags = flags;
+    const l = this.l!;
+    if (!b) {
+      this.info.setText(fitWidth('TAP A CATEGORY, THEN AN ITEM', l.info.w - 6), INK.dim);
+      return;
+    }
+    const hk = b.hotkey ? ` [${b.hotkey}]` : '';
+    const text = `${defName(b.id).toUpperCase()}  ${costText(b.cost)}${hk}`;
+    this.info.setText(fitWidth(text, l.info.w - 6), !b.enabled ? INK.dim : b.afford ? INK.text : INK.bad);
+  }
+
+  private drawPower(now: number): void {
+    const l = this.l!;
+    const p = this.ctx.client.view!.you.power;
+    const r = l.power;
+    const x0 = r.x + 22;
+    const n = Math.max(1, Math.floor((r.x + r.w - 3 - x0 + 1) / PSEG));
+    const lit = powerSegments(p, n);
+    const pm = powerModel(p, n, this.pm);
+    const flashOn = pm.state !== 'critical' || this.ctx.st.settings.reduceFlashing || (Math.floor(now / 300) & 1) === 0;
+    const state = pm.state === 'ok' ? 0 : pm.state === 'low' ? 1 : 2;
+    const key = ((n * 128 + lit) * 4 + state) * 2 + (flashOn ? 1 : 0);
+    if (key === this.powerKey) return;
+    this.powerKey = key;
+    const g = this.powerBar;
+    g.clear();
+    const color = state === 0 ? P.brightGreen : state === 1 ? P.yellow : flashOn ? P.brightRed : P.bloodDark;
+    for (let i = 0; i < n; i++) g.rect(x0 + i * PSEG, r.y + 3, PSEG - 1, r.h - 6).fill(paletteRGB(i < lit ? color : P.night));
+  }
+
+  /** Hide every phone popup (layout switch). */
+  closePopups(): void {
+    if (this.popup !== 'none') this.toggle('none');
+  }
+
+  destroy(): void {
+    this.minimap.destroy();
+    this.fullMap.destroy();
+    this.view.destroy({ children: true });
+  }
+}
