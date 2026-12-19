@@ -2,7 +2,9 @@
 // with two instances sharing one store, version checks and abuse limits.
 import '@fallpoint/shared';
 import { afterEach, describe, expect, it } from 'vitest';
-import { CLOSE, type LobbyState } from '@fallpoint/shared/net/protocol';
+import WebSocket from 'ws';
+import { CLOSE, PROTOCOL_VERSION, type LobbyState } from '@fallpoint/shared/net/protocol';
+import { dataHash } from '@fallpoint/shared/net/version';
 import type { ServerConfig } from '../config';
 import { silentLog } from '../log';
 import { MemoryStore, keys, type Store } from '../persist/store';
@@ -250,6 +252,51 @@ describe('game server', () => {
     const y = resumed[0].y;
     const seq = y.commands([{ t: 'camera', x: 500, y: 500 }]);
     await y.until('ack after redeploy', () => y.frames.at(-1)!.ack >= seq);
+  });
+
+  it('a socket that closes while HELLO waits for its lobby leaves the slot offline', async () => {
+    const { url, s } = await server('S1', new MemoryStore());
+    const a = await connect(url, { name: 'Ann' });
+    a.send({ t: 'LOBBY_CREATE', name: 'Race', settings: { mapId: 'scrapyard_bowl', maxPlayers: 3 } });
+    const created = (await a.next('LOBBY_STATE')).lobby;
+    const b = await connect(url, { name: 'Bo' });
+    b.send({ t: 'LOBBY_JOIN', code: created.code });
+    await a.state((l) => l.slots[1].kind === 'human' && l.slots[1].connected);
+    const session = b.session!;
+    b.cut();
+    await a.state((l) => l.slots[1].kind === 'human' && !l.slots[1].connected);
+    // Bo's next HELLO has to wait for the lobby, as after a redeploy while the old instance still holds its lease.
+    const lobbies = s.lobbies;
+    const realOf = lobbies.lobbyOf.bind(lobbies);
+    const realEnsure = lobbies.ensure.bind(lobbies);
+    let first = true;
+    lobbies.lobbyOf = (sid) => {
+      if (first && sid) {
+        first = false;
+        return null;
+      }
+      return realOf(sid);
+    };
+    lobbies.ensure = async (id, ms) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return realEnsure(id, ms);
+    };
+    // ...and the socket goes away during that wait.
+    const ws = new WebSocket(url);
+    await new Promise<void>((res, rej) => {
+      ws.once('open', () => res());
+      ws.once('error', rej);
+    });
+    ws.send(JSON.stringify({ t: 'HELLO', v: PROTOCOL_VERSION, build: 'test', data: dataHash(), device: 'desktop', session }));
+    await new Promise((r) => setTimeout(r, 60));
+    ws.terminate();
+    await new Promise((r) => setTimeout(r, 500));
+    expect(first).toBe(false);
+    const slot = lobbyOf(a).slots[1];
+    expect(slot.kind).toBe('human');
+    expect(slot.connected).toBe(false);
+    // The member grace still runs out and frees the slot.
+    await a.state((l) => l.slots[1].kind === 'open', 5000);
   });
 
   it('refuses old clients and kicks abusive ones', async () => {

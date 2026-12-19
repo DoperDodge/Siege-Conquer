@@ -422,8 +422,13 @@ export class Gateway {
 
     if (s.rec.lobbyId) {
       const here = this.lobbies.lobbyOf(s.id) ?? ((await this.lobbies.ensure(s.rec.lobbyId, NET.leaseWaitMs).catch(() => false)) ? this.lobbies.lobbyOf(s.id) : null);
-      if (here) this.lobbies.connected(s.id);
-      else {
+      if (here) {
+        // The awaits above can outlive the socket: only a live connection that still owns the session revives the
+        // member. If this socket closed meanwhile (and none replaced it), the member grace starts now instead.
+        const live = this.bySession.get(s.id);
+        if (live === c && !c.closed) this.lobbies.connected(s.id);
+        else if (!live) this.lobbies.disconnected(s.id);
+      } else {
         s.rec.lobbyId = null;
         this.send(c, { t: 'LOBBY_LEFT', reason: 'closed' });
       }
