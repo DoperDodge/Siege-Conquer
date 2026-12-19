@@ -18,6 +18,11 @@
 //    crater. Craters are also stamped under every Core the client sees (fx only reach viewers who can see them,
 //    §21.5, so a base scouted later still sits in its crater). Core explosions shake the screen a little too.
 //  - Builder / mining beams recorded by the entity pass: 1-px marching-dash lines.
+//  - Battle-royale events (§13): expanding rings drawn as clipped runs (waves) in the event's colours. Orbital
+//    Strike: a beam from orbit, a ring out to its radius, explosions and a shake. Cloak Field, Comms Array Sweep,
+//    Locator pulses, Chrono Battery, Nanite Cloud, relic sites and Exile reboots: a ring out to the effect's
+//    radius plus sparkles. Cache impacts and Core Relaunch touchdowns: a shockwave, dust and a crater (the cache's
+//    smaller). Lift-off: fire and dust under the Core; thrusters warming up: smoke at its corners.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
 import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { projectileKey } from '@fallpoint/shared/art/index';
@@ -29,7 +34,7 @@ import { indexedTexture } from '../assets/art';
 import { loopFrame, phaseOf, sheetDir } from './anim';
 import type { RenderCtx } from './context';
 import type { Beam } from './entities';
-import { annulusRuns, lineRuns } from './shapes';
+import { annulusRuns, annulusRunsClipped, lineRuns } from './shapes';
 import { SpriteLayer, type Swatches } from './sprites';
 import { tileHash } from './tiles';
 
@@ -122,6 +127,14 @@ export function shockRadius(ageMs: number): number {
 export function shockColor(ageMs: number): number {
   return ageMs < SHOCK_WHITE_MS ? P.white : P.orange;
 }
+/** Radius (px) of a wave r0 → r1 over `ms` at `ageMs` (whole px, §19.1 rule 5), or −1 outside its life. */
+export function waveRadius(r0: number, r1: number, ms: number, ageMs: number): number {
+  if (ageMs < 0 || ageMs >= ms) return -1;
+  return Math.max(1, Math.round(r0 + ((r1 - r0) * ageMs) / ms));
+}
+/** Battle-royale screen shakes: an Orbital Strike, a Core Relaunch touchdown, a cache landing nearby. */
+export const STRIKE_SHAKE = { amp: 2, ms: 450 } as const;
+export const CACHE_SHAKE = { amp: 1, ms: 250 } as const;
 /** Landing crater radius (px): the 5×5-tile scorch of §4.4, permanent. */
 export const CRATER_R = (5 * PX_PER_TILE) / 2;
 /** Screen shakes (§4.4: 3 px → 0 over 0.6 s at impact; a Core explosion a bit less). */
@@ -183,10 +196,24 @@ interface Shock {
   t0: number;
 }
 
+/** An expanding ring (battle-royale events): radius r0 → r1 px over ms, color c0 for its first 40%, then c1. */
+interface Wave {
+  x: number;
+  y: number;
+  t0: number;
+  r0: number;
+  r1: number;
+  ms: number;
+  thick: number;
+  c0: number;
+  c1: number;
+}
+
 const MAX_ANIMS = 384;
 const MAX_LINES = 192;
 const MAX_SCORCH = 96;
 const MAX_SHOCKS = 16;
+const MAX_WAVES = 24;
 const MAX_CRATERS = 48;
 /** Particle caps (§21.7 "particle caps"): desktop / touch devices; halved by the battery saver. */
 export const PARTICLES_DESKTOP = 512;
@@ -289,6 +316,7 @@ export class EffectsLayer {
   private scorchHead = 0;
   private readonly scorchTex: Texture[][];
   private readonly shocks: Shock[] = [];
+  private readonly waves: Wave[] = [];
   private readonly craters: { x: number; y: number }[] = [];
   private craterHead = 0;
   private craterTex: Texture | null = null;
@@ -323,6 +351,7 @@ export class EffectsLayer {
     this.scorches.length = 0;
     this.scorchHead = 0;
     this.shocks.length = 0;
+    this.waves.length = 0;
     this.craters.length = 0;
     this.craterHead = 0;
     this.craterTick = -1;
@@ -413,6 +442,11 @@ export class EffectsLayer {
   private addShock(x: number, y: number, t0: number): void {
     if (this.shocks.length >= MAX_SHOCKS) this.shocks.shift();
     this.shocks.push({ x: Math.round(x), y: Math.round(y), t0 });
+  }
+
+  private addWave(x: number, y: number, t0: number, r0: number, r1: number, ms: number, thick: number, c0: number, c1: number): void {
+    if (this.waves.length >= MAX_WAVES) this.waves.shift();
+    this.waves.push({ x: Math.round(x), y: Math.round(y), t0, r0, r1, ms, thick, c0, c1 });
   }
 
   /** Start a screen shake unless the player turned shake off or a stronger one is still running. */
@@ -569,7 +603,94 @@ export class EffectsLayer {
           this.shake(ctx, IMPACT_SHAKE.amp, IMPACT_SHAKE.ms);
           break;
         case 'veil_shatter':
+        case 'exposure':
           break; // global (HUD banner / audio)
+        // ---- battle royale (§13)
+        case 'orbital_strike': {
+          // A beam from orbit, then the blast out to the strike radius.
+          const R = Math.max(1, r) * PX_PER_TILE;
+          this.addLine(x, y - 140, x, y, now, 260, P.white, P.skyLight, false);
+          this.addWave(x, y, now, 4, R, 380, 2, P.white, P.orange);
+          this.fx(ctx, 'fx/explosion_large', x, y, now + 60);
+          for (let k = 0; k < 4; k++) this.fx(ctx, 'fx/explosion_small', x + ((tileHash(k, Math.round(x), 5) % (R + 1)) - (R >> 1)), y + ((tileHash(k, Math.round(y), 6) % (R + 1)) - (R >> 1)), now + 120 + k * 70);
+          this.burst(x, y, 30, FIRE, 90, 800, 60);
+          this.burst(x, y, 14, DEBRIS, 80, 1000, 150, 20);
+          this.addScorch(x, y, 4, now);
+          this.shake(ctx, STRIKE_SHAKE.amp, STRIKE_SHAKE.ms);
+          break;
+        }
+        case 'cloak_field':
+          this.addWave(x, y, now, 2, Math.max(1, r) * PX_PER_TILE, 700, 1, P.lavender, P.violet);
+          this.burst(x, y, 16, VIOLET, 40, 700, -10, 10);
+          break;
+        case 'sweep':
+          this.addWave(x, y, now, 2, Math.max(1, r) * PX_PER_TILE, 800, 1, P.white, P.skyLight);
+          this.burst(x, y, 10, SHIELD, 30, 600);
+          break;
+        case 'locator_pulse':
+          this.addWave(x, y, now, 3, 72, 900, 1, P.aquaLight, P.teal);
+          this.addWave(x, y, now + 300, 3, 48, 700, 1, P.aquaLight, P.teal);
+          break;
+        case 'chrono_battery':
+          this.addWave(x, y, now, 4, 88, 700, 2, P.white, P.aqua);
+          this.burst(x, y, 14, SHIELD, 40, 700, -10, 10);
+          break;
+        case 'nanite_cloud':
+          this.addWave(x, y, now, 4, 96, 900, 1, P.paleLime, P.leaf);
+          this.burst(x, y, 24, HEAL, 35, 1100, -15, 12);
+          break;
+        case 'gold_seeder':
+          this.addWave(x, y, now, 2, 40, 600, 1, P.paleYellow, P.amber);
+          this.burst(x, y, 24, GOLD, 40, 900, -10, 16);
+          break;
+        case 'reinforce':
+          this.addLine(x, y - 100, x, y, now, 200, P.white, P.skyLight, false);
+          this.fx(ctx, 'fx/flare', x, y, now);
+          this.burst(x, y, 8, SHIELD, 35, 450);
+          break;
+        case 'relic_site_armed':
+        case 'relic_site_cleared':
+          this.addWave(x, y, now, 3, ev.id === 'relic_site_armed' ? 64 : 40, 700, 1, P.pinkPale, P.violet);
+          this.burst(x, y, 12, VIOLET, 35, 700, -10, 10);
+          break;
+        case 'core_reboot':
+          this.fx(ctx, 'fx/shockwave', x, y, now);
+          this.addWave(x, y, now, 6, Math.max(2, r) * PX_PER_TILE + 24, 600, 2, P.white, P.sky);
+          this.burst(x, y, 24, SHIELD, 60, 800);
+          break;
+        case 'thrusters': {
+          // Relaunch prep (§13.8): smoke at the Core's corners as the thrusters warm up.
+          const h = (Math.max(2, r) * PX_PER_TILE) >> 1;
+          for (let k = 0; k < 4; k++) this.fx(ctx, 'fx/smoke', x + (k & 1 ? h - 2 : 2 - h), y + (k & 2 ? h - 2 : 2 - h), now + k * 120);
+          this.burst(x, y + h, 8, SMOKE, 14, 1200, -12, 8);
+          break;
+        }
+        case 'core_launch': {
+          const h = (Math.max(2, r) * PX_PER_TILE) >> 1;
+          this.burst(x, y + h - 2, 30, FIRE, 70, 700, 40);
+          this.burst(x, y + h, 24, DUST, 80, 900, 80);
+          this.addWave(x, y, now, h, h + 40, 450, 2, P.white, P.sand);
+          this.addScorch(x, y, 4, now);
+          this.shake(ctx, STRIKE_SHAKE.amp, STRIKE_SHAKE.ms);
+          break;
+        }
+        case 'core_land':
+          // Touchdown after a relaunch: the §4.4 impact (shockwave, dust, a new crater, shake).
+          this.addShock(x, y, now);
+          this.fx(ctx, 'fx/dust_plume', x, y, now);
+          this.burst(x, y, 28, DUST, 95, 800, 90);
+          this.burst(x, y, 10, DEBRIS, 70, 900, 160, 20);
+          this.addCrater(x, y);
+          this.shake(ctx, IMPACT_SHAKE.amp, IMPACT_SHAKE.ms);
+          break;
+        case 'cache_impact':
+          // A cache pod lands (§13.2): a small shockwave, dust, a scorch; a bump if it is on screen.
+          this.addWave(x, y, now, 3, 30, 320, 2, P.white, P.amber);
+          this.burst(x, y, 16, DUST, 70, 700, 90);
+          this.burst(x, y, 6, DEBRIS, 50, 800, 160, 15);
+          this.addScorch(x, y, 2, now);
+          this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
+          break;
         default:
           // Abilities and anything new: a generic flare at the point.
           this.fx(ctx, 'fx/flare', x, y, now);
@@ -798,6 +919,21 @@ export class EffectsLayer {
       annulusRuns(sh.x, sh.y, r, SHOCK_THICK, this.run);
     }
     this.shocks.length = ws;
+
+    // Battle-royale waves: clipped runs, so a 10-tile ring costs what is on screen.
+    let ww = 0;
+    for (let i = 0; i < this.waves.length; i++) {
+      const wv = this.waves[i];
+      const age = now - wv.t0;
+      const r = waveRadius(wv.r0, wv.r1, wv.ms, age);
+      if (r < 0 && age >= 0) continue;
+      this.waves[ww++] = wv;
+      if (r < 0) continue;
+      this.runLayer = layer;
+      this.runColor = age < wv.ms * 0.4 ? wv.c0 : wv.c1;
+      annulusRunsClipped(wv.x, wv.y, r, wv.thick, Math.floor(c.x0), Math.floor(c.y0), Math.ceil(c.x1), Math.ceil(c.y1), this.run);
+    }
+    this.waves.length = ww;
 
     // Particles on top.
     const pt = this.particles;

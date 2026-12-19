@@ -352,6 +352,8 @@ export interface PhoneLayout {
   menu: Rect;
   /** Clock / alive / phase text origin. */
   topText: { x: number; y: number; align: 'left' | 'right' };
+  /** Widest the clock text may get (HUD px) before its least important timers are left out. */
+  topW: number;
   /** Lines of top text: 2 (timers on the second line) or 3 on a narrow portrait canvas (players alive on the second). */
   topLines: 2 | 3;
   relic: Rect;
@@ -606,6 +608,7 @@ function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     power,
     command,
     topText: mirrored ? { x: W - 40, y: 7, align: 'right' } : { x: 40, y: 7, align: 'left' },
+    topW: Math.max(60, relic.x - 46),
     topLines: 2,
     feed: mirrored ? { x: minimap.w + 6, y: 24, align: 'left', maxLines: 4 } : { x: minimap.x - 4, y: 24, align: 'right', maxLines: 4 },
     // Alerts under the top row, chat under them (3 alerts × 16 px from y 24), newest line lowest.
@@ -649,6 +652,7 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     power,
     command,
     topText: mirrored ? { x: W - 3, y: textY, align: 'right' } : { x: 3, y: textY, align: 'left' },
+    topW: Math.max(60, minimap.x - 7),
     topLines: 3,
     feed: mirrored ? { x: 3, y: minimap.y + mm + 4, align: 'left', maxLines: 4 } : { x: W - 3, y: minimap.y + mm + 4, align: 'right', maxLines: 4 },
     listY,
@@ -668,6 +672,7 @@ interface PhoneParts {
   power: Rect;
   command: Rect;
   topText: PhoneLayout['topText'];
+  topW: number;
   topLines: 2 | 3;
   feed: FeedAnchor;
   /** Top of the alerts list (chat goes under it). */
@@ -692,6 +697,7 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     view: rect(0, 0, W, H),
     menu: m(p.menu),
     topText: p.topText,
+    topW: p.topW,
     topLines: p.topLines,
     relic: m(p.relic),
     relicMenu: m(p.relicMenu),

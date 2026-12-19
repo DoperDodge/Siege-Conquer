@@ -137,6 +137,45 @@ export function annulusRuns(cx: number, cy: number, r: number, thick: number, ru
 }
 
 /**
+ * annulusRuns limited to the clip rect x0..x1 × y0..y1 (inclusive): only rows inside it are walked and runs are cut
+ * to it, so a ring hundreds of px wide (a Locator ping, §6.2) costs what is on screen. Same pixels as annulusRuns
+ * inside the rect.
+ */
+export function annulusRunsClipped(cx: number, cy: number, r: number, thick: number, x0: number, y0: number, x1: number, y1: number, run: RunFn): void {
+  cx = Math.round(cx);
+  cy = Math.round(cy);
+  r = Math.max(1, Math.round(r));
+  if (cx + r < x0 || cx - r > x1 || cy + r < y0 || cy - r > y1) return;
+  const ri = Math.max(0, r - Math.max(1, Math.round(thick)));
+  const ro2 = (r + 0.5) * (r + 0.5);
+  const ri2 = ri > 0 ? (ri + 0.5) * (ri + 0.5) : 0;
+  const top = Math.max(-r, Math.ceil(y0) - cy);
+  const bottom = Math.min(r, Math.floor(y1) - cy);
+  for (let dy = top; dy <= bottom; dy++) {
+    const y = cy + dy;
+    const yy = dy * dy;
+    const xo = Math.floor(Math.sqrt(ro2 - yy));
+    let a: number;
+    let b: number;
+    if (yy >= ri2) {
+      a = Math.max(cx - xo, x0);
+      b = Math.min(cx + xo, x1);
+      if (b >= a) run(a, y, b - a + 1);
+      continue;
+    }
+    const xin = Math.floor(Math.sqrt(ri2 - yy));
+    const len = xo - xin;
+    if (len <= 0) continue;
+    a = Math.max(cx - xo, x0);
+    b = Math.min(cx - xo + len - 1, x1);
+    if (b >= a) run(a, y, b - a + 1);
+    a = Math.max(cx + xin + 1, x0);
+    b = Math.min(cx + xin + len, x1);
+    if (b >= a) run(a, y, b - a + 1);
+  }
+}
+
+/**
  * Indexed image of a circle outline of radius r (canvas (2r+1)², centre at (r, r)) in palette index `color`.
  * `dotted` keeps every other outline pixel.
  */

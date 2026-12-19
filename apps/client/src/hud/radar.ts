@@ -15,6 +15,7 @@ import { FOG_LUT, P, PALETTE_RGBA32, type RampDef } from '@fallpoint/shared/data
 import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { rampOf } from '../assets/art';
+import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import type { GameClient } from '../game/client';
 import { effectiveScale } from '../game/layout';
 import { STYLE, OutlineBox, drawPanel } from './panel';
@@ -226,19 +227,30 @@ export class Radar {
     this.buf32.set(this.base32);
     const blink = Math.floor(now / 250) & 1;
     const ramp = (owner: number): RampDef => rampOf(owner >= 0 ? c.player(owner)?.color : -1);
-    // Last-known ghosts: dithered, darker shade.
+    // Battle Smoke (§13.7): a dithered grey puff under everything else.
+    const tpx = SUB_PER_PX * PX_PER_TILE * k;
+    for (const sm of v.you.smoke) {
+      if (sm.untilTick <= v.tick) continue;
+      const x = Math.floor(sm.x / tpx);
+      const y = Math.floor(sm.y / tpx);
+      this.fill(x - 1, y - 1, x + 1, y + 1, P.steel, true);
+    }
+    // Last-known ghosts: dithered, darker shade. A Most Wanted Core's ghost keeps its bounty frame (§13.6).
     for (const g of v.ghosts) {
       const r = ramp(g.owner);
       this.fill(Math.floor(g.tx / k), Math.floor(g.ty / k), Math.floor((g.tx + g.w - 1) / k), Math.floor((g.ty + g.h - 1) / k), r.indices[1], true);
+      if (g.def === 'core' && !c.structures.has(g.id) && coreReveal(v, g.owner, false) === 'wanted') this.revealFrame(g.tx, g.ty, g.w, g.h, P.yellow, blink);
     }
-    // Structures: footprint in the owner's colour (own a shade lighter).
+    // Structures: footprint in the owner's colour (own a shade lighter). Revealed Cores get a blinking frame.
     for (const s of v.structures) {
       const r = ramp(s.owner);
       const idx = s.owner < 0 ? P.lavGrey : s.owner === c.me ? r.indices[3] : r.indices[2];
       this.fill(Math.floor(s.tx / k), Math.floor(s.ty / k), Math.floor((s.tx + s.w - 1) / k), Math.floor((s.ty + s.h - 1) / k), idx, s.state === 'plan');
+      if (s.def !== 'core') continue;
+      const why = coreReveal(v, s.owner, c.relation(s.owner) === 'enemy');
+      if (why) this.revealFrame(s.tx, s.ty, s.w, s.h, why === 'wanted' ? P.yellow : P.brightRed, blink);
     }
     // Unit blips; commanders 2×2 (own in white).
-    const tpx = SUB_PER_PX * PX_PER_TILE * k;
     for (const u of v.units) {
       if (u.flags & UF.INSIDE) continue;
       const x = Math.floor(u.x / tpx);
@@ -249,10 +261,29 @@ export class Radar {
         this.fill(x, y, x + 1, y + 1, idx);
       } else this.plot(x, y, u.owner === c.me ? r.indices[3] : r.indices[2]);
     }
-    // Caches / relics (beacons) blink yellow.
-    if (blink) for (const p of v.pickups) if (p.beacon || p.relic) this.fill(Math.floor(p.x / tpx), Math.floor(p.y / tpx), Math.floor(p.x / tpx) + 1, Math.floor(p.y / tpx) + 1, P.yellow);
-    // Locator pings: circle outlines (sub-units).
-    for (const pg of v.you.pings) this.ring(pg.x / tpx, pg.y / tpx, Math.max(1, pg.r / tpx), P.brightRed);
+    // Caches / relics (beacons) blink yellow; an inbound cache's spot flashes white and yellow (§13.2).
+    for (const p of v.pickups) {
+      if (!p.beacon && !p.relic) continue;
+      const inbound = cacheInbound(p, v.tick);
+      if (!blink && !inbound) continue;
+      const x = Math.floor(p.x / tpx);
+      const y = Math.floor(p.y / tpx);
+      this.fill(x, y, x + 1, y + 1, inbound && blink ? P.white : P.yellow);
+    }
+    // Locator pings (§6.2), in the target's colours: a solid ring and a blinking centre while bright, then a
+    // dotted "last ping" outline. Superweapon detections are red.
+    for (const pg of v.you.pings) {
+      const r = ramp(pg.target);
+      const threat = pingIsThreat(pg);
+      const cx = pg.x / tpx;
+      const cy = pg.y / tpx;
+      const rr = Math.max(1, pg.r / tpx);
+      if (pingBright(pg, v.tick)) {
+        const col = threat ? P.brightRed : r.indices[3];
+        this.ring(cx, cy, rr, col);
+        if (blink) this.fill(Math.floor(cx), Math.floor(cy), Math.floor(cx) + 1, Math.floor(cy) + 1, col);
+      } else this.ring(cx, cy, rr, threat ? P.red : r.indices[1], true);
+    }
     // Local ping markers and fresh alerts flash.
     if (blink) {
       for (const m of c.state.markers) if (m.kind === 'ping') this.ring(m.x / (PX_PER_TILE * k), m.y / (PX_PER_TILE * k), 2, P.yellow);
@@ -265,9 +296,27 @@ export class Radar {
     }
   }
 
-  private ring(cx: number, cy: number, r: number, idx: number): void {
+  /** Revealed-Core frame: a 1-texel box around the footprint, every other composite. */
+  private revealFrame(tx: number, ty: number, w: number, h: number, idx: number, blink: number): void {
+    if (!blink) return;
+    const { k } = this.geom;
+    const x0 = Math.floor(tx / k) - 1;
+    const y0 = Math.floor(ty / k) - 1;
+    const x1 = Math.floor((tx + w - 1) / k) + 1;
+    const y1 = Math.floor((ty + h - 1) / k) + 1;
+    for (let x = x0; x <= x1; x++) {
+      this.plot(x, y0, idx);
+      this.plot(x, y1, idx);
+    }
+    for (let y = y0 + 1; y < y1; y++) {
+      this.plot(x0, y, idx);
+      this.plot(x1, y, idx);
+    }
+  }
+
+  private ring(cx: number, cy: number, r: number, idx: number, dotted = false): void {
     const n = Math.max(8, Math.ceil(r * 6));
-    for (let i = 0; i < n; i++) {
+    for (let i = dotted ? 1 : 0; i < n; i += dotted ? 3 : 1) {
       const a = (i / n) * Math.PI * 2;
       this.plot(Math.round(cx + Math.cos(a) * r), Math.round(cy + Math.sin(a) * r), idx);
     }

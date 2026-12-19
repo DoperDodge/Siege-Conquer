@@ -20,6 +20,7 @@ import {
   shockColor,
   shockRadius,
   tracerColors,
+  waveRadius,
   weaponById,
 } from '../effects';
 import { shakeOffset } from '../index';
@@ -126,5 +127,22 @@ describe('pod impact (§4.4)', () => {
     expect(shakeOffset(sh, 1600, o)).toEqual({ x: 0, y: 0 });
     expect(shakeOffset(sh, 999, o)).toEqual({ x: 0, y: 0 });
     expect(shakeOffset(null, 1100, o)).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('battle-royale waves', () => {
+  it('grow in whole px from r0 to r1 over their life, then end', () => {
+    expect(waveRadius(4, 48, 400, -1)).toBe(-1);
+    expect(waveRadius(4, 48, 400, 0)).toBe(4);
+    expect(waveRadius(4, 48, 400, 200)).toBe(26);
+    expect(waveRadius(4, 48, 400, 399)).toBe(48);
+    expect(waveRadius(4, 48, 400, 400)).toBe(-1);
+    let last = 0;
+    for (let t = 0; t < 400; t += 7) {
+      const r = waveRadius(2, 160, 400, t);
+      expect(Number.isInteger(r)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(last);
+      last = r;
+    }
   });
 });

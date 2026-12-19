@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { annulusRuns, circleOutline, lineRuns, ringImage, stringImage } from '../shapes';
+import { annulusRuns, annulusRunsClipped, circleOutline, lineRuns, ringImage, stringImage } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -155,5 +155,40 @@ describe('annulus runs (§4.4 impact shockwave)', () => {
       return `${x + 10},${y - 4}`;
     });
     expect(a).toEqual(new Set(b));
+  });
+});
+
+describe('clipped annulus runs (Locator pings, BR waves)', () => {
+  it('draws exactly the annulus pixels inside the clip rect, never a pixel outside it', () => {
+    const cases: [number, number, number, number, [number, number, number, number]][] = [
+      [0, 0, 30, 1, [-10, -40, 50, 5]],
+      [5, -3, 62, 2, [0, 0, 40, 40]],
+      [0, 0, 200, 1, [150, -20, 260, 20]],
+      [0, 0, 200, 1, [-50, -50, 50, 50]], // the view inside the hole: nothing
+      [0, 0, 13, 3, [-100, -100, 100, 100]], // the whole ring
+      [0, 0, 8, 1, [20, 20, 30, 30]], // off to the side
+    ];
+    for (const [cx, cy, r, thick, [x0, y0, x1, y1]] of cases) {
+      const want = new Set<string>();
+      annulusRuns(cx, cy, r, thick, (x, y, len) => {
+        for (let i = 0; i < len; i++) if (x + i >= x0 && x + i <= x1 && y >= y0 && y <= y1) want.add(`${x + i},${y}`);
+      });
+      const got = new Set<string>();
+      let rows = 0;
+      let lastY = NaN;
+      annulusRunsClipped(cx, cy, r, thick, x0, y0, x1, y1, (x, y, len) => {
+        expect(len).toBeGreaterThan(0);
+        expect(y >= y0 && y <= y1 && x >= x0 && x + len - 1 <= x1).toBe(true);
+        if (y !== lastY) rows++;
+        lastY = y;
+        for (let i = 0; i < len; i++) {
+          const k = `${x + i},${y}`;
+          expect(got.has(k)).toBe(false);
+          got.add(k);
+        }
+      });
+      expect(got).toEqual(want);
+      expect(rows).toBeLessThanOrEqual(y1 - y0 + 1);
+    }
   });
 });

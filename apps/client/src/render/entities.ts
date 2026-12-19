@@ -15,6 +15,7 @@
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
 import { DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, TICK_RATE } from '@fallpoint/shared';
 import { SF, UF } from '@fallpoint/shared/net/index';
+import { cacheInbound } from '../game/br';
 import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from './anim';
 import type { RenderCtx } from './context';
 import { SortedDraw, SpriteLayer } from './sprites';
@@ -277,7 +278,9 @@ export class EntityLayers {
 
   private drawPickups(ctx: RenderCtx): void {
     const { client, now, cull, frames } = ctx;
+    const rt = client.renderTick(now);
     for (const pk of client.view!.pickups) {
+      if (cacheInbound(pk, rt)) continue; // still in the sky: brmarks.ts draws its beacon and the mini drop
       const x = Math.round(pk.x / SUB_PER_PX);
       const y = Math.round(pk.y / SUB_PER_PX);
       if (x < cull.x0 || x > cull.x1 || y < cull.y0 || y > cull.y1 + 16) continue;

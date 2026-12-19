@@ -343,6 +343,22 @@ export function killFeedSegments(
     }
     return out;
   }
+  if (e.what === 'most_wanted') {
+    // §13.6: a bounty on the richest player.
+    out.push({ text: nameOf(e.victim), player: e.victim });
+    out.push({ text: ' IS MOST WANTED', player: -1 });
+    return out;
+  }
+  if (e.what === 'exile') {
+    // §13.5: the Core fell but its owner fights on as an Exile.
+    out.push({ text: nameOf(e.victim), player: e.victim });
+    out.push({ text: ' EXILED', player: -1 });
+    if (e.killer >= 0 && e.killer !== e.victim) {
+      out.push({ text: ' BY ', player: -1 });
+      out.push({ text: nameOf(e.killer), player: e.killer });
+    }
+    return out;
+  }
   if (e.killer >= 0) {
     out.push({ text: nameOf(e.killer), player: e.killer });
     out.push({ text: ' \u2192 ', player: -1 });

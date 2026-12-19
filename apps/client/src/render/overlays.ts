@@ -471,7 +471,7 @@ export class OverlayLayer {
   }
 
   private drawMarkers(ctx: RenderCtx): void {
-    const { st, frames, now, client } = ctx;
+    const { st, frames, now } = ctx;
     for (const mk of st.markers) {
       const age = now - mk.time;
       if (age < 0 || age > MARKER_TTL_MS) continue;
@@ -484,14 +484,7 @@ export class OverlayLayer {
       const f = frames.get(key, 'play', 0, Math.floor((age * 12) / 1000), null);
       if (f) this.layer.frame(f, mk.x, mk.y);
     }
-    // Locator pings (§21.5): a dotted uncertainty ring and a blinking centre.
-    const blink = Math.floor(now / 300) % 2 === 0;
-    for (const p of client.view!.you.pings) {
-      const x = p.x / SUB_PER_PX;
-      const y = p.y / SUB_PER_PX;
-      this.ring(x, y, Math.max(4, p.r / SUB_PER_PX), P.amber, true);
-      if (blink) this.rect(Math.round(x) - 1, Math.round(y) - 1, 3, 3, P.yellow);
-    }
+    // Locator pings, beacons, Battle Smoke and revealed Cores: brmarks.ts.
     // Box select (world px).
     const b = st.dragBox;
     if (b) {

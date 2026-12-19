@@ -4,25 +4,83 @@
 // superweapon state, §21.5). Local skirmish adds PAUSED / speed, plus small pause and 1×/2×/4× buttons
 // (Pause / Speed intents) and a MENU button (Menu intent) — desktop/tablet at the top-right of the game
 // view, phone left of the minimap (MENU is top-left there, §18.4).
-import type { Phase } from '@fallpoint/shared';
+import { TICK_RATE, hasMapDef, mapDef, type Phase } from '@fallpoint/shared';
+import type { MatchInfo, ViewSnapshot } from '@fallpoint/shared/net/index';
+import { nextCacheLandingTick } from '@fallpoint/shared/sim/royale/caches';
+import { exposureAtSec } from '@fallpoint/shared/sim/royale/exposure';
 import { P } from '@fallpoint/shared/data/palette';
 import type { HudCtx } from './context';
 import type { ControlRects, DesktopLayout } from './layout';
 import { aliveCount, fmtClock, secondsUntil } from './model';
 import { INK, STYLE } from './panel';
-import { PixelText, type TextSegment } from './text';
+import { PixelText, textWidth, type TextSegment } from './text';
 import { hudIcon } from './textures';
 import { PanelBox, type Button } from './widgets';
 import type { Container } from 'pixi.js';
 
 const PHASES: Phase[] = ['drop', 'landing', 'grace', 'live', 'ended'];
 
+/** A timer of the top bar's timers group; `prio` decides which are left out first when space runs short. */
+interface TopTimer {
+  text: string;
+  color: number;
+  prio: number;
+}
+
+/** Joined width (HUD px) of the widest line of segments. */
+export function segmentsWidth(segs: readonly TextSegment[]): number {
+  let w = 0;
+  for (const line of segs.map((g) => g.text).join('').split('\n')) w = Math.max(w, textWidth(line));
+  return w;
+}
+
+/**
+ * Join rows of pieces into `out` (two spaces between pieces, a line break between rows; empty rows skipped).
+ * Returns the width of the first row.
+ */
+export function composeRows(rows: readonly (readonly TextSegment[])[], out: TextSegment[]): number {
+  out.length = 0;
+  let first = -1;
+  for (const row of rows) {
+    if (!row.length) continue;
+    let line = '';
+    for (let i = 0; i < row.length; i++) {
+      const text = i === 0 ? row[i].text : `  ${row[i].text}`;
+      out.push({ text: i === 0 && first >= 0 ? `\n${text}` : text, color: row[i].color });
+      line += text;
+    }
+    if (first < 0) first = textWidth(line);
+  }
+  return Math.max(0, first);
+}
+
+/**
+ * Battle-royale countdowns for the top bar (§18.5), seconds (−1 = none): Exposure (0 once it hit, §13.1), the next
+ * Orbital Cache landing (an announced wave's own tick, else the lobby's schedule, §13.2; `airborne` once announced).
+ */
+export function brCountdowns(info: MatchInfo | null, v: ViewSnapshot): { exposure: number; cache: number; airborne: boolean } {
+  const out = { exposure: -1, cache: -1, airborne: false };
+  if (!info || (v.phase !== 'grace' && v.phase !== 'live')) return out;
+  const def = hasMapDef(info.mapId) ? mapDef(info.mapId) : null;
+  if (info.settings.exposure && def) out.exposure = v.exposure ? 0 : secondsUntil(v.touchdownTick + exposureAtSec(def) * TICK_RATE, v.tick);
+  let land = -1;
+  for (const p of v.pickups) {
+    if (p.kind === 'cache' && p.landTick > v.tick && (land < 0 || p.landTick < land)) land = p.landTick;
+  }
+  out.airborne = land >= 0;
+  if (land < 0 && def) land = nextCacheLandingTick(info.settings, def, v.touchdownTick, v.tick);
+  out.cache = land >= 0 ? secondsUntil(land, v.tick) : -1;
+  return out;
+}
+
 /** Top-bar text as coloured segments; rebuilt only when one of its numbers changes. */
 export class TopText {
   readonly text: PixelText;
-  private readonly vals = new Float64Array(11).fill(NaN);
-  private readonly next = new Float64Array(11);
+  private readonly vals = new Float64Array(18).fill(NaN);
+  private readonly next = new Float64Array(18);
   private readonly segs: TextSegment[] = [];
+  private readonly timers: TopTimer[] = [];
+  private maxW = Infinity;
 
   /** 1 line (desktop), 2 (phone: timers on the second line) or 3 (portrait phone: players alive on the second too). */
   private lines: 1 | 2 | 3;
@@ -41,6 +99,13 @@ export class TopText {
     this.vals.fill(NaN); // rebuild on the next update
   }
 
+  /** Widest the text may get (HUD px): the least important timers are left out beyond it. */
+  setMaxWidth(w: number): void {
+    if (w === this.maxW) return;
+    this.maxW = w;
+    this.vals.fill(NaN);
+  }
+
   /** Returns true when the text changed (callers resize their panel). */
   update(): boolean {
     const c = this.ctx.client;
@@ -52,6 +117,9 @@ export class TopText {
     const grace = v.phase === 'grace' ? secondsUntil(v.graceEndTick, v.tick) : -1;
     const loc = you.locatorNextTick > 0 ? secondsUntil(you.locatorNextTick, v.tick) : -1;
     const sw = you.superweapon ? secondsUntil(you.superweapon.readyTick, v.tick) : -1;
+    const br = brCountdowns(c.info, v);
+    const chrono = you.chronoUntil > v.tick ? secondsUntil(you.chronoUntil, v.tick) : -1;
+    const nanite = you.naniteUntil > v.tick ? secondsUntil(you.naniteUntil, v.tick) : -1;
     const next = this.next;
     next[0] = v.matchSec;
     next[1] = PHASES.indexOf(v.phase);
@@ -66,6 +134,13 @@ export class TopText {
     const net = c.status?.net;
     next[9] = net ? Math.round(net.rtt) : -1;
     next[10] = net ? (net.link === 'online' ? 1 : 0) : -1;
+    next[11] = br.exposure;
+    next[12] = br.cache;
+    next[13] = br.airborne ? 1 : 0;
+    next[14] = you.locatorPaused ? 1 : 0;
+    next[15] = chrono;
+    next[16] = nanite;
+    next[17] = this.maxW;
     let changed = false;
     for (let i = 0; i < next.length; i++) {
       if (this.vals[i] !== next[i]) {
@@ -74,36 +149,60 @@ export class TopText {
       }
     }
     if (!changed) return false;
-    const segs = this.segs;
-    segs.length = 0;
-    segs.push({ text: fmtClock(v.matchSec), color: INK.white });
+    // Pieces (no separators; rows are joined with two spaces): clock + phase, then players alive / pause / link
+    // (and the round trip), then timers.
+    const head: TextSegment[] = [];
+    head.push({ text: fmtClock(v.matchSec), color: INK.white });
     switch (v.phase) {
       case 'grace':
-        segs.push({ text: `  GRACE ${fmtClock(Math.max(0, grace))}`, color: INK.accent });
+        head.push({ text: `GRACE ${fmtClock(Math.max(0, grace))}`, color: INK.accent });
         break;
       case 'live':
-        segs.push({ text: '  WEAPONS FREE', color: INK.bad });
+        // §18.5: GRACE → WEAPONS FREE → EXPOSURE IN 12:00 (when the lobby has it on) → EXPOSURE.
+        if (br.exposure === 0) head.push({ text: 'EXPOSURE', color: INK.bad });
+        else if (br.exposure > 0) head.push({ text: `EXPOSURE IN ${fmtClock(br.exposure)}`, color: br.exposure <= 60 ? INK.bad : INK.warn });
+        else head.push({ text: 'WEAPONS FREE', color: INK.bad });
         break;
       case 'drop':
       case 'landing':
-        segs.push({ text: `  ${v.phase.toUpperCase()}`, color: INK.info });
+        head.push({ text: v.phase.toUpperCase(), color: INK.info });
         break;
       case 'ended':
-        segs.push({ text: '  MATCH OVER', color: INK.white });
+        head.push({ text: 'MATCH OVER', color: INK.white });
         break;
     }
-    segs.push({ text: `${this.lines === 3 ? '\n' : '  '}${aliveCount(v.players)} ALIVE`, color: INK.text });
-    if (local && st.paused) segs.push({ text: '  PAUSED', color: INK.warn });
-    else if (local && st.speed > 1) segs.push({ text: `  ${st.speed}\u00d7`, color: INK.warn });
-    if (net && net.link !== 'online') segs.push({ text: '  LINK LOST', color: INK.bad });
-    else if (net && net.rtt > 0) segs.push({ text: `  ${next[9]}MS`, color: net.rtt < 120 ? INK.good : net.rtt < 250 ? INK.warn : INK.bad });
-    // Timers: same line on desktop, a second line on phones (the top row is shared with RELIC).
-    let sep = this.lines > 1 ? '\n' : '  ';
-    if (loc >= 0) {
-      segs.push({ text: `${sep}LOC ${fmtClock(loc)}`, color: INK.info });
-      sep = '  ';
+    const status: TextSegment[] = [{ text: `${aliveCount(v.players)} ALIVE`, color: INK.text }];
+    if (local && st.paused) status.push({ text: 'PAUSED', color: INK.warn });
+    else if (local && st.speed > 1) status.push({ text: `${st.speed}\u00d7`, color: INK.warn });
+    if (net && net.link !== 'online') status.push({ text: 'LINK LOST', color: INK.bad });
+    const ms: TextSegment | null = net && net.link === 'online' && net.rtt > 0 ? { text: `${next[9]}MS`, color: net.rtt < 120 ? INK.good : net.rtt < 250 ? INK.warn : INK.bad } : null;
+    const timers = this.timers;
+    timers.length = 0;
+    if (loc >= 0) timers.push({ text: you.locatorPaused ? `LOC HOLD ${fmtClock(loc)}` : `LOC ${fmtClock(loc)}`, color: you.locatorPaused ? INK.warn : INK.info, prio: 4 });
+    if (br.cache >= 0) timers.push({ text: `CACHE ${fmtClock(br.cache)}`, color: br.airborne ? INK.accent : INK.dim, prio: br.airborne ? 3 : 1 });
+    if (sw >= 0) timers.push({ text: sw > 0 ? `SW ${fmtClock(sw)}` : 'SW READY', color: sw > 0 ? INK.warn : INK.bad, prio: 5 });
+    if (chrono >= 0) timers.push({ text: `CHRONO ${fmtClock(chrono)}`, color: INK.good, prio: 2 });
+    if (nanite >= 0) timers.push({ text: `NANITE ${fmtClock(nanite)}`, color: INK.good, prio: 2 });
+    // Rows: desktop one; phone landscape [clock, status] / [timers], with the status moving down to the timers'
+    // row when the first row would overrun; phone portrait [clock] / [status] / [timers]. Then, until the widest
+    // row fits, leave out the round trip and then the least important timers.
+    const order = timers.map((_t, i) => i).sort((a, b) => timers[a].prio - timers[b].prio || b - a);
+    const dropped = new Set<number>();
+    let keep = timers.length;
+    let withMs = !!ms;
+    let split = this.lines === 3;
+    const segs = this.segs;
+    for (;;) {
+      const t = timers.filter((_t, i) => !dropped.has(i));
+      const b = withMs && ms ? [...status, ms] : status;
+      const rows = this.lines === 1 ? [[...head, ...b, ...t]] : !split ? [[...head, ...b], t] : this.lines === 3 ? [head, b, t] : [head, [...b, ...t]];
+      const first = composeRows(rows, segs);
+      if (segmentsWidth(segs) <= this.maxW) break;
+      if (this.lines === 2 && !split && first > this.maxW) split = true;
+      else if (withMs) withMs = false;
+      else if (keep > 0) dropped.add(order[timers.length - keep--]);
+      else break;
     }
-    if (sw >= 0) segs.push({ text: sw > 0 ? `${sep}SW ${fmtClock(sw)}` : `${sep}SW READY`, color: sw > 0 ? INK.warn : INK.bad });
     return this.text.setSegments(segs, `${this.lines}|${next.join(',')}`);
   }
 }
@@ -177,6 +276,8 @@ export class TopBar {
   layout(l: DesktopLayout): void {
     this.origin = l.topBar;
     this.top.text.position.set(l.topBar.x + 4, l.topBar.y + 3);
+    // The strip (text + 8 px padding) stops 4 px short of the clock controls / MENU at the top-right.
+    this.top.setMaxWidth(Math.max(120, l.controls.pause.x - 4 - l.topBar.x - 8));
     this.controls.layout(l.controls);
     this.resize();
   }

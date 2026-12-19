@@ -5,13 +5,13 @@ import { CACHES, COMBAT, RELICS_MAX_HELD } from '../../data/constants';
 import { RELIC_IDS } from '../../data/relics';
 import { COMMON_ROSTER, GUARDIAN_ROSTER, rosterFor, unitDef, unitRole } from '../../data/registry';
 import { TERRAIN } from '../../data/terrain';
-import type { MaterialId } from '../../data/types';
+import type { MapDef, MaterialId } from '../../data/types';
 import { MILLI, SUB_PER_TILE, dist, secToTicks } from '../../math/fixed';
 import type { Rng } from '../../math/prng';
 import { damageArea } from '../damage';
 import { moveClassOf, nearestPassable } from '../nav';
 import { setPickupResolver, spawnCache } from '../pickups';
-import { brExtrasEnabled } from '../settings';
+import { brExtrasEnabled, type LobbySettings } from '../settings';
 import type { Pickup, World } from '../types';
 import { unitValueMilli, rankedMaxHp } from '../veterancy';
 import { coreOf, emit, matchSec, spawnUnit, vox, voxAll } from '../world';
@@ -19,24 +19,47 @@ import { intelPings } from './locator';
 
 const SUB = SUB_PER_TILE;
 
-export function cachesEnabled(world: World): boolean {
-  return world.settings.orbitalCaches !== 'off' && brExtrasEnabled(world.settings);
+/** Orbital Caches are on in this lobby (the setting, and only in modes with the battle-royale extras). */
+export function cachesOn(settings: LobbySettings): boolean {
+  return settings.orbitalCaches !== 'off' && brExtrasEnabled(settings);
 }
 
-function frequency(world: World): { intervalPct: number; extra: number } {
-  const f = world.settings.orbitalCaches;
+export function cachesEnabled(world: World): boolean {
+  return cachesOn(world.settings);
+}
+
+function frequency(settings: LobbySettings): { intervalPct: number; extra: number } {
+  const f = settings.orbitalCaches;
   return f === 'off' ? CACHES.frequency.normal : CACHES.frequency[f];
 }
 
-/** Ticks between waves (§13.2 by map class, scaled by the lobby's Orbital Caches setting). */
+/** Seconds between waves (§13.2 by map class, scaled by the lobby's Orbital Caches setting). */
+export function cacheIntervalSec(settings: LobbySettings, def: MapDef): number {
+  return Math.floor((CACHES.intervalSec[def.sizeClass] * frequency(settings).intervalPct) / 100);
+}
+
+/** Ticks between waves. */
 export function cacheIntervalTicks(world: World): number {
-  return secToTicks(Math.floor((CACHES.intervalSec[world.mapDef.sizeClass] * frequency(world).intervalPct) / 100));
+  return secToTicks(cacheIntervalSec(world.settings, world.mapDef));
 }
 
 /** Caches per wave (Worldscar 4). */
 export function cachesPerWave(world: World): number {
   const base = world.mapDef.isWorldscar ? CACHES.perWaveWorldscar : CACHES.perWave[world.mapDef.sizeClass];
-  return base + frequency(world).extra;
+  return base + frequency(world.settings).extra;
+}
+
+/**
+ * The tick the next cache wave lands (its announcement + 45 s; a wave may already be in the air), for HUD countdowns,
+ * from the same schedule as cachesTick. −1 when caches are off. A wave with no valid spot never comes, which a
+ * countdown can't know.
+ */
+export function nextCacheLandingTick(settings: LobbySettings, def: MapDef, touchdownTick: number, tick: number): number {
+  if (!cachesOn(settings)) return -1;
+  const first = touchdownTick + secToTicks(CACHES.firstWaveSec) + secToTicks(CACHES.announceSec);
+  if (tick <= first) return first;
+  const iv = secToTicks(cacheIntervalSec(settings, def));
+  return first + Math.ceil((tick - first) / iv) * iv;
 }
 
 // ------------------------------------------------------------------------------------------ landing spots

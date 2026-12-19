@@ -250,6 +250,19 @@ describe('kill feed lines (§13.10)', () => {
     ]);
     expect(killFeedSegments({ killer: -1, victim: 1, what: 'presence', presence: 'caretaker' }, name, thing).map((s) => s.text).join('')).toBe('FOE: CARETAKER AI');
   });
+  it('Most Wanted and Exile lines (§13.5, §13.6) read as sentences, not "X → Y\'S THING"', () => {
+    const wanted = killFeedSegments({ killer: -1, victim: 1, what: 'most_wanted' }, name, thing);
+    expect(wanted).toEqual([
+      { text: 'FOE', player: 1 },
+      { text: ' IS MOST WANTED', player: -1 },
+    ]);
+    const exiled = killFeedSegments({ killer: 0, victim: 1, what: 'exile' }, name, thing);
+    expect(exiled.map((s) => s.text).join('')).toBe('FOE EXILED BY ME');
+    expect(exiled[3].player).toBe(0);
+    // No killer (or a self-inflicted fall) names nobody.
+    expect(killFeedSegments({ killer: -1, victim: 1, what: 'exile' }, name, thing).map((s) => s.text).join('')).toBe('FOE EXILED');
+    expect(killFeedSegments({ killer: 1, victim: 1, what: 'exile' }, name, thing).map((s) => s.text).join('')).toBe('FOE EXILED');
+  });
 });
 
 describe('selection grouping (§18.7)', () => {

@@ -7,8 +7,8 @@ import { T as Terrain } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE, dist } from '../../math/fixed';
 import { Rng } from '../../math/prng';
 import { grantPickup, spawnCache } from '../pickups';
-import { announceWave, cacheCashMilli, cacheIntervalTicks, cachesPerWave, pickCacheSpots } from '../royale/caches';
-import { exposureSec } from '../royale/exposure';
+import { announceWave, cacheCashMilli, cacheIntervalTicks, cachesPerWave, nextCacheLandingTick, pickCacheSpots } from '../royale/caches';
+import { exposureAtSec, exposureSec } from '../royale/exposure';
 import { baseErrorSub, discOffset, intelPings, makePing, modifiedErrorSub, pulse } from '../royale/locator';
 import { battleSmokeTick } from '../royale/smoke';
 import { netWorthMilli, worths } from '../royale/wanted';
@@ -301,6 +301,43 @@ describe('Orbital Caches (§13.2)', () => {
     expect(hp0 - u.hp).toBe(CACHES.impactDamage);
     const wave2 = collect(sim, 210 * T - CACHES.announceSec * T, (e) => e.t === 'vox' && e.line === 'Orbital cache inbound.');
     expect(wave2).toHaveLength(1);
+  });
+
+  it('the HUD countdown (nextCacheLandingTick) names the tick each wave really lands', () => {
+    for (const orbitalCaches of ['normal', 'high'] as const) {
+      const { sim, w } = setup({ settings: { orbitalCaches } });
+      const next = () => nextCacheLandingTick(w.settings, w.mapDef, w.touchdownTick, w.tick);
+      const landed: number[] = [];
+      const predicted: number[] = [];
+      let want = next();
+      const end = w.touchdownTick + (6 * 60 + 45) * T + 2 * cacheIntervalTicks(w) + 5;
+      while (w.tick < end) {
+        if (w.tick === want) predicted.push(want);
+        const before = landed.length;
+        for (const e of collect(sim, 1, (ev) => ev.t === 'fx' && ev.id === 'cache_impact')) if (e) landed.push(w.tick);
+        if (landed.length > before) landed.splice(before + 1); // one entry per wave
+        const n = next();
+        expect(n).toBeGreaterThanOrEqual(w.tick);
+        if (n !== want) {
+          expect(landed.at(-1)).toBe(want); // the countdown only moves on once its wave is down
+          want = n;
+        }
+      }
+      expect(landed).toEqual(predicted);
+      expect(landed).toHaveLength(3);
+      expect(landed[0]).toBe(w.touchdownTick + (6 * 60 + 45) * T);
+    }
+    const off = setup({ settings: { orbitalCaches: 'off' } }).w;
+    expect(nextCacheLandingTick(off.settings, off.mapDef, off.touchdownTick, off.tick)).toBe(-1);
+    const classic = setup({ settings: { mode: 'classic' } }).w;
+    expect(nextCacheLandingTick(classic.settings, classic.mapDef, classic.touchdownTick, classic.tick)).toBe(-1);
+  });
+
+  it('Exposure time comes from the map alone', () => {
+    const { w } = setup();
+    expect(exposureAtSec(w.mapDef)).toBe(exposureSec(w));
+    expect(exposureAtSec({ ...w.mapDef, sizeClass: 'S', isWorldscar: false })).toBe(1800);
+    expect(exposureAtSec({ ...w.mapDef, sizeClass: 'XL', isWorldscar: true })).toBe(5400);
   });
 
   it('Low/High frequency and Off; Classic has no caches', () => {

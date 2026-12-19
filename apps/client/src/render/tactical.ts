@@ -17,6 +17,7 @@ import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/
 import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
+import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import { MARKER_TTL_MS } from '../game/state';
 import type { BlipClass, RenderCtx } from './context';
 import { buildAreaEdges } from './overlays';
@@ -181,6 +182,7 @@ export class TacticalView {
     const bu = Math.max(1, Math.min(3, Math.round(st.screen.dpr || 1)));
     const view = client.view;
     const sel = st.selection;
+    const blink = (Math.floor(now / 300) & 1) === 0;
 
     // Build Area edge (O overlay or while placing).
     if ((st.overlays.grid || st.placement) && client.buildable) {
@@ -212,6 +214,10 @@ export class TacticalView {
       const c = sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
       this.outline(x, y, w, h, c);
       if ((s.flags & SF.SEVERED) !== 0 && st.overlays.grid) this.rect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2), P.brightRed);
+      if (s.def !== 'core' || !blink) continue;
+      // Revealed Cores (§13.1 Exposure, §13.6 Most Wanted): a blinking frame 2 px out.
+      const why = coreReveal(view, s.owner, client.relation(s.owner) === 'enemy');
+      if (why) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, why === 'wanted' ? P.yellow : P.brightRed);
     }
     for (const gh of view.ghosts) {
       if (client.structures.has(gh.id)) continue;
@@ -219,12 +225,19 @@ export class TacticalView {
       const y = oy + gh.ty * k;
       if (x + gh.w * k < 0 || y + gh.h * k < 0 || x > W || y > H) continue;
       this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[1]);
+      if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
     }
 
-    // Cache / vault beacons.
+    // Battle Smoke (§13.7): grey markers.
+    for (const sm of view.you.smoke) {
+      if (sm.untilTick <= view.tick) continue;
+      this.place(this.blip('beacon', P.steel, P.ink), ox + Math.floor((sm.x / SUB_PER_PX) * ppw), oy + Math.floor((sm.y / SUB_PER_PX) * ppw), bu, W, H);
+    }
+
+    // Cache / vault beacons; an inbound cache's spot flashes (§13.2).
     for (const pk of view.pickups) {
       if (!pk.beacon && !pk.relic) continue;
-      const b = this.blip('beacon', P.yellow, P.ink);
+      const b = this.blip('beacon', cacheInbound(pk, view.tick) && blink ? P.white : P.yellow, P.ink);
       this.place(b, ox + Math.floor((pk.x / SUB_PER_PX) * ppw), oy + Math.floor((pk.y / SUB_PER_PX) * ppw), bu, W, H);
     }
 
@@ -268,10 +281,18 @@ export class TacticalView {
       const r = mk.kind === 'ping' ? 3 + (age / MARKER_TTL_MS) * 10 : 4 - Math.floor((age / MARKER_TTL_MS) * 3);
       this.ring(sx, sy, r * bu, mk.kind === 'attack' || mk.kind === 'attack_move' ? P.brightRed : mk.kind === 'ping' ? P.yellow : P.brightGreen, false);
     }
+    // Locator pings (§6.2) in the target's colours: solid while bright (with a blinking centre), then dotted.
     for (const p of view.you.pings) {
       const sx = ox + (p.x / SUB_PER_PX) * ppw;
       const sy = oy + (p.y / SUB_PER_PX) * ppw;
-      this.ring(sx, sy, Math.max(3 * bu, (p.r / SUB_PER_PX) * ppw), P.amber, true);
+      const ramp = ctx.ramp(p.target);
+      const threat = pingIsThreat(p);
+      const r = Math.max(3 * bu, (p.r / SUB_PER_PX) * ppw);
+      if (pingBright(p, view.tick)) {
+        const col = threat ? P.brightRed : ramp.indices[3];
+        this.ring(sx, sy, r, col, false);
+        if (blink) this.rect(Math.round(sx) - bu, Math.round(sy) - bu, 2 * bu + 1, 2 * bu + 1, col);
+      } else this.ring(sx, sy, r, threat ? P.red : ramp.indices[1], true);
     }
     const db = st.dragBox;
     if (db) {
