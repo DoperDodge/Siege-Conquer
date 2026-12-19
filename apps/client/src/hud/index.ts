@@ -1,0 +1,258 @@
+// In-match HUD (§18.1–§18.7, §17.3, §17.4, §13.10, §9.6), drawn inside the game canvas under the pixel
+// rules of §19.1: one root Container scaled by the integer state.hudScale, every child on whole HUD px,
+// bitmap fonts tinted with exact palette colours, 9-slice panels, dithering instead of alpha.
+//
+//   createHud(app, client): Hud — factory signature fixed by game/contracts.ts.
+//
+// Layouts (layout.ts, rebuilt only when the screen size, hudScale, layout kind or handedness changes):
+//   desktop / tablet → right sidebar (sidebar.ts) · top bar + clock controls (topbar.ts) · kill feed,
+//     banners, alerts (feed.ts) · selection panel + command card, control groups, commander Q/E and
+//     relic slots (selection.ts);
+//   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
+//   all → tooltip, info card, joystick, scoreboard (popups.ts).
+//
+// Input: the HUD owns its pointers (pointer.ts listens on app.canvas). The input module calls
+// hitTest(sx, sy) on pointerdown and ignores the press when it is true, so hitTest is true exactly over
+// opaque HUD panels / buttons (registered hit regions) and false over the game view. Every button emits
+// intents through client.intents (context.ts).
+import { Container, type Application } from 'pixi.js';
+import type { GameClient } from '../game/client';
+import type { Hud } from '../game/contracts';
+import type { Layout } from '../game/settings';
+import { HudCtx } from './context';
+import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
+import { computeLayout, toHud, type DesktopLayout, type HudLayout, type PhoneLayout, type Rect } from './layout';
+import { PhoneHud } from './phone';
+import { HudPointer } from './pointer';
+import { InfoCard, Joystick, Scoreboard, Tooltip } from './popups';
+import { RegionSet } from './regions';
+import { CommanderBar, GroupStrip, SelectionPanel } from './selection';
+import { Sidebar } from './sidebar';
+import { TopBar } from './topbar';
+import type { UiPointerState } from './widgets';
+
+/** Components of the desktop / tablet layout. */
+interface DesktopParts {
+  kind: 'desktop' | 'tablet';
+  sidebar: Sidebar;
+  top: TopBar;
+  selection: SelectionPanel;
+  groups: GroupStrip;
+  cmdr: CommanderBar;
+}
+
+/** Components shared by every layout. */
+interface CommonParts {
+  feed: KillFeed;
+  chat: ChatFeed;
+  banner: Banner;
+  alerts: AlertList;
+  tooltip: Tooltip;
+  info: InfoCard;
+  joystick: Joystick;
+  scoreboard: Scoreboard;
+}
+
+export class HudImpl implements Hud {
+  readonly root = new Container();
+  readonly ctx: HudCtx;
+  readonly regions = new RegionSet();
+  readonly ui: UiPointerState = { hover: null, pressed: null };
+  private readonly pointer: HudPointer | null;
+  private readonly pt = { x: 0, y: 0 };
+  layout: HudLayout | null = null;
+  private desktop: DesktopParts | null = null;
+  phone: PhoneHud | null = null;
+  private common: CommonParts | null = null;
+  // Layout key (numbers / strings compared each frame, no allocation).
+  private kW = -1;
+  private kH = -1;
+  private kScale = -1;
+  private kLayout: Layout | '' = '';
+  private kLeft = false;
+  /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
+  private lastNow = performance.now();
+
+  constructor(
+    private readonly app: Application,
+    readonly client: GameClient,
+  ) {
+    const r = this.root;
+    r.label = 'hud';
+    r.eventMode = 'none';
+    r.interactiveChildren = false;
+    const base = new Container();
+    const popup = new Container();
+    const overlay = new Container();
+    for (const c of [base, popup, overlay]) {
+      c.eventMode = 'none';
+      r.addChild(c);
+    }
+    this.ctx = new HudCtx(client, this.regions, this.ui, { base, popup, overlay });
+    app.stage.addChild(r);
+    const canvas = (app as { canvas?: HTMLCanvasElement }).canvas;
+    this.pointer =
+      canvas && typeof canvas.addEventListener === 'function'
+        ? new HudPointer(
+            canvas,
+            this.regions,
+            this.ui,
+            client.state,
+            () => this.ctx.geom,
+            () => this.lastNow,
+            // Any press (HUD or game view) dismisses the long-press info card (§17.3).
+            () => {
+              client.state.infoCard = null;
+            },
+          )
+        : null;
+    this.relayout();
+  }
+
+  // ------------------------------------------------------------------------------------------ layout
+  private layoutChanged(): boolean {
+    const st = this.client.state;
+    return st.screen.w !== this.kW || st.screen.h !== this.kH || st.hudScale !== this.kScale || st.layout !== this.kLayout || st.settings.leftHanded !== this.kLeft;
+  }
+
+  /** Recompute rects; rebuild the component tree only when the layout kind changes. */
+  relayout(): void {
+    const st = this.client.state;
+    this.kW = st.screen.w;
+    this.kH = st.screen.h;
+    this.kScale = st.hudScale;
+    this.kLayout = st.layout;
+    this.kLeft = st.settings.leftHanded;
+    const l = computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded });
+    const kind = l.kind;
+    const built = this.phone ? 'phone' : this.desktop?.kind ?? null;
+    if (built !== kind) this.build(kind);
+    this.layout = l;
+    this.ctx.geom = l.canvas;
+    this.root.position.set(l.canvas.ox, l.canvas.oy);
+    this.root.scale.set(l.canvas.scale);
+    if (l.kind === 'phone') this.layoutPhone(l);
+    else this.layoutDesktop(l);
+    const c = this.common!;
+    c.feed.layout(l.feed);
+    c.chat.layout(l.chat);
+    c.banner.layout(l.banner);
+    c.alerts.layout(l.alerts);
+    c.scoreboard.layout(l.popupArea);
+    this.pointer?.refreshHover();
+  }
+
+  private build(kind: 'desktop' | 'tablet' | 'phone'): void {
+    this.teardown();
+    const ctx = this.ctx;
+    if (kind === 'phone') {
+      this.phone = new PhoneHud(ctx);
+    } else {
+      const sidebar = new Sidebar(ctx);
+      const top = new TopBar(ctx);
+      const selection = new SelectionPanel(ctx);
+      const groups = new GroupStrip(ctx);
+      const cmdr = new CommanderBar(ctx, ctx.layers.base, { iconScale: kind === 'tablet' ? 2 : 1, lock: kind === 'tablet', relics: true });
+      this.desktop = { kind, sidebar, top, selection, groups, cmdr };
+    }
+    this.common = {
+      feed: new KillFeed(ctx),
+      chat: new ChatFeed(ctx),
+      banner: new Banner(ctx),
+      alerts: new AlertList(ctx),
+      scoreboard: new Scoreboard(ctx),
+      info: new InfoCard(ctx),
+      joystick: new Joystick(ctx),
+      tooltip: new Tooltip(ctx),
+    };
+  }
+
+  /** Drop every component, region and display object (layout kind switch / destroy). */
+  private teardown(): void {
+    this.desktop?.sidebar.destroy();
+    this.phone?.destroy();
+    this.desktop = null;
+    this.phone = null;
+    this.common = null;
+    this.regions.clear();
+    this.ctx.buttons.length = 0;
+    this.ui.hover = null;
+    this.ui.pressed = null;
+    if (this.pointer) {
+      this.pointer.gesture.cancel();
+      this.pointer.hoverRegion = null;
+    }
+    const { base, popup, overlay } = this.ctx.layers;
+    for (const layer of [base, popup, overlay]) for (const ch of layer.removeChildren()) ch.destroy({ children: true });
+  }
+
+  private layoutDesktop(l: DesktopLayout): void {
+    const d = this.desktop!;
+    d.sidebar.layout(l.sidebar);
+    d.top.layout(l);
+    d.selection.layout(l);
+    d.groups.layout(l.groups);
+    const last = l.relics[l.relics.length - 1];
+    const lock: Rect | null = d.kind === 'tablet' ? { x: last.x + last.w + 6, y: last.y, w: last.w, h: last.h } : null;
+    d.cmdr.layout(l.cmdr[0], l.cmdr[1], lock, l.relics);
+  }
+
+  private layoutPhone(l: PhoneLayout): void {
+    this.phone!.layout(l);
+  }
+
+  // ------------------------------------------------------------------------------------------ Hud
+  update(now: number): void {
+    this.lastNow = now;
+    if (this.layoutChanged()) this.relayout();
+    const stage = this.app.stage;
+    // Stay above the world layers even if the renderer adds children after us.
+    if (stage.children[stage.children.length - 1] !== this.root) stage.addChild(this.root);
+    const p = this.pointer;
+    const ctx = this.ctx;
+    ctx.hover.x = p ? p.hoverX : NaN;
+    ctx.hover.y = p ? p.hoverY : NaN;
+    p?.poll(now);
+    const d = this.desktop;
+    if (d) {
+      d.sidebar.update(now);
+      d.top.update();
+      d.selection.update();
+      d.groups.update();
+      d.cmdr.update();
+    }
+    this.phone?.update(now);
+    const c = this.common!;
+    c.feed.update(now);
+    c.chat.update(now);
+    c.banner.update(now);
+    c.alerts.update(now);
+    c.scoreboard.update(now);
+    c.info.update(now);
+    c.joystick.update();
+    const buttons = ctx.buttons;
+    for (let i = 0; i < buttons.length; i++) buttons[i].sync(this.ui);
+    c.tooltip.update(now, p && p.tooltipDue(now) ? p.hoverRegion : null, ctx.hover.x, ctx.hover.y);
+  }
+
+  resize(): void {
+    // match.ts updates state.screen / hudScale / layout before calling us.
+    this.relayout();
+  }
+
+  hitTest(sx: number, sy: number): boolean {
+    if (this.layoutChanged()) this.relayout();
+    const h = toHud(this.ctx.geom, sx, sy, this.pt);
+    return this.regions.any(h.x, h.y);
+  }
+
+  destroy(): void {
+    this.pointer?.destroy();
+    this.teardown();
+    this.root.destroy({ children: true });
+  }
+}
+
+export function createHud(app: Application, client: GameClient): Hud {
+  return new HudImpl(app, client);
+}

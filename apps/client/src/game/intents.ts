@@ -1,0 +1,154 @@
+// Device-independent intents (§17.0). Input adapters (keyboard/mouse, phone touch, tablet touch,
+// Pencil, later gamepad) translate raw events into these; gameplay code (game/controller.ts) only
+// ever sees intents. The HUD emits intents too (sidebar cameos, command card, phone buttons).
+//
+// Coordinate conventions (all intents):
+//  - world px  = native pixels (16 per tile), floats allowed; convert with Renderer.screenToWorld.
+//  - tiles     = integer tile coordinates.
+//  - screen px = physical (backing-store) pixels: CSS px × devicePixelRatio.
+// Positions in Commands sent to the sim are sub-units (world px × 256); the controller converts.
+
+import type { SidebarTab } from '@fallpoint/shared';
+import type { QueueCategory, Stance } from '@fallpoint/shared';
+import type { InputMode } from './state';
+
+export type AbilitySlot = 'Q' | 'E' | 'T' | 'Z' | 'X' | 'C';
+export type OverlayId = 'grid' | 'tactical' | 'ranges' | 'scoreboard';
+export type ControlGroupOp = 'recall' | 'assign' | 'add' | 'center';
+export type SpecialSelection = 'commander' | 'army' | 'idle_builders' | 'all';
+export type UnitOrderKind = 'stop' | 'deploy' | Stance;
+
+export type Intent =
+  // ---- selection (§17.1 LMB, §17.3 tap, §17.4 command mode) --------------------------------
+  /** Click/tap an entity (id) or empty ground (null = deselect unless `add`). `add` = Shift (toggle membership). */
+  | { t: 'Select'; id: number | null; add?: boolean }
+  /** Box select in world px (own selectable units). `add` keeps the current selection. */
+  | { t: 'BoxSelect'; x0: number; y0: number; x1: number; y1: number; add?: boolean }
+  /** Double-click / Ctrl+LMB / double-tap: all own units of that def, on screen or everywhere. */
+  | { t: 'SelectType'; id: number; scope: 'screen' | 'all'; add?: boolean }
+  /** ` commander · Ctrl+A army · N idle builders · phone "Select All Army". */
+  | { t: 'SelectSpecial'; what: SpecialSelection; add?: boolean }
+  // ---- orders --------------------------------------------------------------------------------
+  /**
+   * Smart command at a world point (RMB / tap with a selection): move / attack / capture / harvest /
+   * enter / claim depending on what's there. With nothing selected it drives the commander
+   * (priority target on enemies, mine on ore, §17.1 last line / §17.4). `target` = picked entity id.
+   * Modifiers: queue = Shift (or the phone Queue toggle), attackMove = Ctrl+RMB on ground,
+   * forceFire = Ctrl+RMB on ally/structure or Ctrl+Alt+RMB on ground, forceMove = Alt+RMB.
+   */
+  | { t: 'Command'; x: number; y: number; target?: number; queue?: boolean; attackMove?: boolean; forceFire?: boolean; forceMove?: boolean }
+  /** V stop · H hold · deploy · stance changes (applies to the selection). */
+  | { t: 'UnitOrder'; order: UnitOrderKind }
+  /** Rally point for the selected factories (or `ids`). */
+  | { t: 'Rally'; x: number; y: number; target?: number; ids?: number[] }
+  | { t: 'SetPrimary'; id: number }
+  // ---- building (§9.1, §17.1 placement, §17.4 plan-then-confirm) -----------------------------
+  /** Pick a sidebar cameo: units → queue `count` (cancel removes), structures → enter placement. */
+  | { t: 'Build'; id: string; count?: number; cancel?: boolean }
+  /** Quick build (B + letter, or the letter directly in Classic/open tab): the cameo with that hotkey in the current tab. */
+  | { t: 'QuickBuild'; letter: string }
+  /** Place the current placement def centred at world px (desktop: sends a plan; phone: adds a pending ghost). `keep` = Shift. */
+  | { t: 'PlacePlan'; x: number; y: number; keep?: boolean }
+  /** Line placement from one world point to another (walls, nodes, drills). */
+  | { t: 'PlaceLine'; x0: number; y0: number; x1: number; y1: number; keep?: boolean }
+  /** Phone ✓ / ✗: commit or clear pending plans; ShiftPlans drags them by whole tiles. */
+  | { t: 'ConfirmPlans' }
+  | { t: 'CancelPlans' }
+  | { t: 'ShiftPlans'; dx: number; dy: number }
+  /** Phone: tap a pending plan to remove it (world px). */
+  | { t: 'RemovePlanAt'; x: number; y: number }
+  /** R / rotate button: next of the 4 pre-drawn orientations. */
+  | { t: 'Rotate'; dir?: 1 | -1 }
+  /** Phone diagonal-line toggle (§17.4). */
+  | { t: 'ToggleDiagonal' }
+  /** Sell / deconstruct structures or plans (ids, or the selection). */
+  | { t: 'Sell'; ids?: number[] }
+  /** Toggle repair on structures (ids, or the selection). */
+  | { t: 'Repair'; ids?: number[]; on?: boolean }
+  /** Pause/resume building (phone ⏸) or a production category. */
+  | { t: 'QueuePause'; cat: QueueCategory | 'plans'; paused: boolean }
+  // ---- commander (§7, §17.1, §17.4) -----------------------------------------------------------
+  /** Fly vector, each axis −1..1 (WASD, joystick). Follow-camera flight is computed by the controller. */
+  | { t: 'FlyVector'; x: number; y: number }
+  | { t: 'Boost'; on: boolean }
+  /** Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units. */
+  | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number }
+  /** Phone long-press: manual fire toward a point while held (null releases). */
+  | { t: 'ManualFire'; x: number | null; y: number | null }
+  /** Use relic 1/2 (§13.3). */
+  | { t: 'Relic'; slot: 0 | 1; x?: number; y?: number; player?: number }
+  /** Commander Assist mode (Classic preset/phone force it on). */
+  | { t: 'Assist'; on: boolean }
+  // ---- modes ----------------------------------------------------------------------------------
+  | { t: 'SetMode'; mode: InputMode }
+  /** Esc / RMB / two-finger tap: cancel placement → mode → selection; with nothing to cancel opens the menu. */
+  | { t: 'Cancel' }
+  /** Phone Queue toggle (waypoints without Shift). */
+  | { t: 'QueueToggle'; on?: boolean }
+  // ---- control groups (§17.1, §17.3 strip) ----------------------------------------------------
+  | { t: 'ControlGroup'; index: number; op: ControlGroupOp }
+  // ---- camera ---------------------------------------------------------------------------------
+  /** Pan by world px (detaches follow). */
+  | { t: 'Pan'; dx: number; dy: number }
+  /** Centre the camera on a world point (minimap tap, alert jump). */
+  | { t: 'PanTo'; x: number; y: number }
+  /** Zoom by integer steps (+ = closer) around an optional screen anchor (physical px). Below 1 → Tactical View. */
+  | { t: 'Zoom'; delta: number; anchorX?: number; anchorY?: number }
+  | { t: 'CameraFollow'; on?: boolean }
+  | { t: 'SnapToCommander' }
+  | { t: 'JumpAlert' }
+  | { t: 'JumpCore' }
+  // ---- UI -------------------------------------------------------------------------------------
+  | { t: 'ToggleOverlay'; overlay: OverlayId; on?: boolean }
+  | { t: 'SidebarTab'; tab: SidebarTab }
+  | { t: 'SidebarScroll'; delta: number }
+  /** Alt+LMB / minimap long-press (§17.1). */
+  | { t: 'Ping'; x: number; y: number }
+  | { t: 'Chat'; text: string; team: boolean }
+  /** Open the chat input (Enter / Shift+Enter). */
+  | { t: 'OpenChat'; team: boolean }
+  | { t: 'Menu'; open?: boolean }
+  // ---- local skirmish / sandbox ---------------------------------------------------------------
+  | { t: 'Pause'; paused?: boolean }
+  | { t: 'Speed'; speed: 1 | 2 | 4 }
+  | { t: 'Surrender' };
+
+export type IntentType = Intent['t'];
+export type IntentOf<K extends IntentType> = Extract<Intent, { t: K }>;
+export type IntentHandler = (intent: Intent) => void;
+
+/** Synchronous intent bus. Subscribers run in subscription order; a throwing subscriber doesn't block the rest. */
+export class IntentBus {
+  private subs: IntentHandler[] = [];
+  /** Optional tap for debugging/replays/tests. */
+  history: Intent[] | null = null;
+
+  emit(intent: Intent): void {
+    if (this.history) this.history.push(intent);
+    for (const fn of this.subs.slice()) {
+      try {
+        fn(intent);
+      } catch (e) {
+        console.error('[intent]', intent.t, e);
+      }
+    }
+  }
+
+  subscribe(fn: IntentHandler): () => void {
+    this.subs.push(fn);
+    return () => {
+      const i = this.subs.indexOf(fn);
+      if (i >= 0) this.subs.splice(i, 1);
+    };
+  }
+
+  on<K extends IntentType>(type: K, fn: (intent: IntentOf<K>) => void): () => void {
+    return this.subscribe((i) => {
+      if (i.t === type) fn(i as IntentOf<K>);
+    });
+  }
+
+  clear(): void {
+    this.subs.length = 0;
+  }
+}

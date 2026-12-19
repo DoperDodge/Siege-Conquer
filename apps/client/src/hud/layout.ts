@@ -1,0 +1,568 @@
+// HUD layout math (pure; no Pixi, no DOM). Everything here is in HUD pixels: one HUD pixel is
+// hudScale × hudScale physical pixels (§18.1), and every rect sits on whole HUD pixels, so the HUD
+// stays pixel-perfect at any integer scale.
+//
+//  - Desktop / tablet (§18.2, §18.3): C&C sidebar 128 px wide on the right (radar, credits, materials,
+//    vertical power bar, Repair/Sell/Grid, 8 tabs, 2-column 56×40 cameo grid with ▲▼), top bar and
+//    feeds over the game view, selection panel + command card bottom-left (§18.7), control-group strip
+//    1–9 above it, commander Q/E and relic slots beside it (§17.3). Tablet = same with bigger targets.
+//  - Phone (§18.4, §17.4): top bar with MENU / clock / RELIC, minimap top-right, build panel
+//    bottom-right (category column on the far right, 4×3 item grid, info row), button clusters
+//    bottom-left, cash + compact power bar under them. Settings.leftHanded mirrors all of it.
+
+import type { Layout } from '../game/settings';
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const rect = (x: number, y: number, w: number, h: number): Rect => ({ x, y, w, h });
+
+export function contains(r: Rect, x: number, y: number): boolean {
+  return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+}
+
+/** Horizontal mirror of a rect inside a canvas of width W (left-handed phone layout, §17.4). */
+export function mirrorRect(r: Rect, W: number): Rect {
+  return { x: W - r.x - r.w, y: r.y, w: r.w, h: r.h };
+}
+
+/** Rects overlap (touching edges don't count). */
+export function overlaps(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+// ------------------------------------------------------------------------------------------ canvas
+/** The HUD canvas: W×H HUD px, placed at physical offset (ox, oy) and scaled by `scale`. */
+export interface HudCanvas {
+  W: number;
+  H: number;
+  /** Physical px offset of HUD pixel (0, 0). The canvas is right-aligned so the sidebar is flush with the edge. */
+  ox: number;
+  oy: number;
+  scale: number;
+}
+
+export function hudCanvas(screenW: number, screenH: number, hudScale: number): HudCanvas {
+  const s = Math.max(1, Math.floor(hudScale));
+  const W = Math.max(1, Math.floor(screenW / s));
+  const H = Math.max(1, Math.floor(screenH / s));
+  return { W, H, ox: screenW - W * s, oy: 0, scale: s };
+}
+
+/** Physical screen px → HUD px (fractional; floor it for pixel lookups). */
+export function toHud(c: HudCanvas, sx: number, sy: number, out: { x: number; y: number } = { x: 0, y: 0 }): { x: number; y: number } {
+  out.x = (sx - c.ox) / c.scale;
+  out.y = (sy - c.oy) / c.scale;
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ constants
+export const SIDEBAR_W = 128;
+/** Cameo size (§18.3, §19.2) and grid gap. */
+export const CAMEO_W = 56;
+export const CAMEO_H = 40;
+export const CAMEO_GAP = 2;
+export const SIDEBAR_COLS = 2;
+/** Preferred visible cameo rows in the sidebar before the radar gets its full height. */
+export const SIDEBAR_PREFERRED_ROWS = 4;
+export const RADAR_MIN_H = 64;
+export const RADAR_MAX_H = 124;
+export const PHONE_COLS = 4;
+export const PHONE_ROWS = 3;
+/** Sidebar tab order (§18.3; F1–F8 on desktop, §17.1). */
+export const TABS = ['CMD', 'IND', 'PWR', 'DEF', 'INF', 'VEH', 'AIR', 'SPC'] as const;
+/** Mini-icons (cameo crops) for group selections and production queues (§18.7). */
+export const MINI_W = 20;
+export const MINI_H = 16;
+
+// ------------------------------------------------------------------------------------------ cameo grid
+/** Total rows needed for `count` items in `cols` columns. */
+export function gridRows(count: number, cols: number): number {
+  return Math.ceil(Math.max(0, count) / Math.max(1, cols));
+}
+
+/** Largest scroll value (in rows) so the last row is still visible. */
+export function maxScroll(count: number, cols: number, visibleRows: number): number {
+  return Math.max(0, gridRows(count, cols) - Math.max(1, visibleRows));
+}
+
+export function clampScroll(scroll: number, count: number, cols: number, visibleRows: number): number {
+  const s = Math.floor(scroll);
+  return s < 0 ? 0 : Math.min(s, maxScroll(count, cols, visibleRows));
+}
+
+/** How many cells of size `cell` (plus `gap` between) fit in `span`. */
+export function fitCells(span: number, cell: number, gap: number): number {
+  return Math.max(0, Math.floor((span + gap) / (cell + gap)));
+}
+
+export interface GridSpec {
+  /** Top-left of the grid area (HUD px). */
+  x: number;
+  y: number;
+  cols: number;
+  rows: number;
+  cellW: number;
+  cellH: number;
+  gap: number;
+}
+
+/** Bounding rect of a grid's visible cells. */
+export function gridRect(g: GridSpec): Rect {
+  return { x: g.x, y: g.y, w: Math.max(0, g.cols * (g.cellW + g.gap) - g.gap), h: Math.max(0, g.rows * (g.cellH + g.gap) - g.gap) };
+}
+
+/** Rect of item `index` with the grid scrolled by `scroll` rows, or null when it's outside the visible rows. */
+export function cellRect(g: GridSpec, index: number, scroll: number, out?: Rect): Rect | null {
+  const row = Math.floor(index / g.cols) - scroll;
+  if (row < 0 || row >= g.rows || index < 0) return null;
+  const col = index % g.cols;
+  const r = out ?? { x: 0, y: 0, w: 0, h: 0 };
+  r.x = g.x + col * (g.cellW + g.gap);
+  r.y = g.y + row * (g.cellH + g.gap);
+  r.w = g.cellW;
+  r.h = g.cellH;
+  return r;
+}
+
+/** Item index under a HUD point (−1 = gap / outside / past the end). */
+export function cellAt(g: GridSpec, hx: number, hy: number, scroll: number, count: number): number {
+  const lx = Math.floor(hx) - g.x;
+  const ly = Math.floor(hy) - g.y;
+  if (lx < 0 || ly < 0) return -1;
+  const col = Math.floor(lx / (g.cellW + g.gap));
+  const row = Math.floor(ly / (g.cellH + g.gap));
+  if (col >= g.cols || row >= g.rows) return -1;
+  if (lx - col * (g.cellW + g.gap) >= g.cellW || ly - row * (g.cellH + g.gap) >= g.cellH) return -1;
+  const i = (row + scroll) * g.cols + col;
+  return i < count ? i : -1;
+}
+
+/** Split `w` px into `n` integer widths separated by `gap` (earlier cells get the spare pixels). */
+export function splitSpan(w: number, n: number, gap: number): number[] {
+  const free = w - gap * (n - 1);
+  const base = Math.floor(free / n);
+  const extra = free - base * n;
+  const out: number[] = [];
+  for (let i = 0; i < n; i++) out.push(base + (i < extra ? 1 : 0));
+  return out;
+}
+
+/** A row of `n` rects filling (x, y, w, h) with `gap` px between them. */
+export function rowRects(x: number, y: number, w: number, h: number, n: number, gap: number): Rect[] {
+  const out: Rect[] = [];
+  let cx = x;
+  for (const cw of splitSpan(w, n, gap)) {
+    out.push(rect(cx, y, cw, h));
+    cx += cw + gap;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ selection panel
+/** Inner layout of the selection panel & command card (§18.7), relative to the panel's top-left. */
+export interface SelectionLayout {
+  /** Portrait cameo (56×40) and the HP bar under it. */
+  portrait: Rect;
+  hpBar: Rect;
+  /** Name line, info line (HP / state) and the status-icon row, as text origins. */
+  name: { x: number; y: number; w: number };
+  info: { x: number; y: number };
+  status: { x: number; y: number };
+  /** Stance buttons (aggressive, guard, hold, hold fire), top-right. */
+  stances: Rect[];
+  /** Group selection: grid of mini-icons (replaces portrait + details), and the count line under it. */
+  group: GridSpec;
+  groupCount: { x: number; y: number };
+  /** Producer structure: its category queue as mini-icons. */
+  queue: GridSpec;
+  /** Command row: [Z][X][C] abilities, then [V][H][G][P] (stop, hold, guard, patrol). */
+  abilities: Rect[];
+  orders: Rect[];
+  /** Structure toggles in the same row: Repair, Sell, Primary, Pause. */
+  toggles: Rect[];
+  /** Tablet only (§17.3): A-Move, Force Fire, Queue toggle. Empty on desktop. */
+  touchRow: Rect[];
+}
+
+export function selectionPanelSize(touch: boolean): { w: number; h: number } {
+  return { w: 236, h: touch ? 84 : 64 };
+}
+
+export function selectionLayout(touch: boolean): SelectionLayout {
+  const { w } = selectionPanelSize(touch);
+  const rowH = touch ? 15 : 13;
+  const rowY = 48;
+  const bw = touch ? 20 : 18;
+  const abilities = [0, 1, 2].map((i) => rect(3 + i * (bw + 1), rowY, bw, rowH));
+  const ox = 3 + 3 * (bw + 1) + 4;
+  const orders = [0, 1, 2, 3].map((i) => rect(ox + i * (bw + 1), rowY, bw, rowH));
+  const stances = [0, 1, 2, 3].map((i) => rect(w - 3 - (4 - i) * 15 + 1, 3, 14, 14));
+  const toggles = rowRects(3, rowY, w - 6, rowH, 4, 2);
+  const touchRow = touch ? rowRects(3, rowY + rowH + 2, w - 6, rowH, 3, 2) : [];
+  const groupCols = fitCells(w - 6, MINI_W, 1);
+  return {
+    portrait: rect(3, 3, CAMEO_W, CAMEO_H),
+    hpBar: rect(3, 44, CAMEO_W, 3),
+    name: { x: 62, y: 4, w: stances[0].x - 2 - 62 },
+    info: { x: 62, y: 14 },
+    status: { x: 62, y: 24 },
+    stances,
+    group: { x: 3, y: 3, cols: groupCols, rows: 2, cellW: MINI_W, cellH: MINI_H, gap: 1 },
+    groupCount: { x: 3, y: 38 },
+    queue: { x: 62, y: 31, cols: fitCells(w - 3 - 62, MINI_W, 1), rows: 1, cellW: MINI_W, cellH: MINI_H, gap: 1 },
+    abilities,
+    orders,
+    toggles,
+    touchRow,
+  };
+}
+
+// ------------------------------------------------------------------------------------------ desktop / tablet
+export interface SidebarLayout {
+  rect: Rect;
+  /** Radar box (the map image is centred inside at an integer scale). */
+  radar: Rect;
+  credits: Rect;
+  /** Materials strip (4 most-used) and the ▸more toggle at its right end. */
+  materials: Rect;
+  more: Rect;
+  /** Vertical segmented power bar along the left edge (§18.3). */
+  power: Rect;
+  /** Repair · Sell · Grid. */
+  buttons: Rect[];
+  /** 8 tabs in TABS order (2 rows of 4). */
+  tabs: Rect[];
+  grid: GridSpec;
+  scrollUp: Rect;
+  scrollDown: Rect;
+}
+
+/** Fixed sidebar rows besides the radar and the cameo grid: pads, credits 11, materials 10, buttons 13, tabs 23, scroll 10. */
+const SIDEBAR_FIXED_H = 2 + 2 + 11 + 10 + 2 + 13 + 2 + 23 + 2 + 2 + 10 + 2;
+
+/**
+ * Sidebar (§18.3): radar on top, credits, materials, then the power bar on the left edge beside
+ * buttons / tabs / cameos. The cameo grid gets SIDEBAR_PREFERRED_ROWS rows first (shrinking the radar
+ * down to RADAR_MIN_H); extra height grows the radar to RADAR_MAX_H, then adds more rows.
+ */
+export function sidebarLayout(W: number, H: number): SidebarLayout {
+  const x0 = W - SIDEBAR_W;
+  const ix = x0 + 11; // right of the power bar
+  const iw = SIDEBAR_COLS * CAMEO_W + (SIDEBAR_COLS - 1) * CAMEO_GAP; // 114
+  const pitch = CAMEO_H + CAMEO_GAP;
+  const avail = H - SIDEBAR_FIXED_H;
+  const rowsFull = Math.floor((avail - RADAR_MAX_H + CAMEO_GAP) / pitch);
+  const rowsMin = Math.floor((avail - RADAR_MIN_H + CAMEO_GAP) / pitch);
+  const rows = Math.max(1, rowsFull >= SIDEBAR_PREFERRED_ROWS ? rowsFull : Math.min(SIDEBAR_PREFERRED_ROWS, rowsMin));
+  const gridH = rows * pitch - CAMEO_GAP;
+  const radarH = Math.max(32, Math.min(RADAR_MAX_H, avail - gridH));
+  const radar = rect(x0 + 4, 2, 120, radarH);
+  let y = radar.y + radar.h + 2;
+  const credits = rect(x0 + 4, y, 120, 11);
+  y += 11;
+  const materials = rect(x0 + 4, y, 108, 10);
+  const more = rect(x0 + 4 + 110, y, 10, 10);
+  y += 10 + 2;
+  const buttons = rowRects(ix, y, iw, 13, 3, 1);
+  const powerTop = y;
+  y += 13 + 2;
+  const tabs = [...rowRects(ix, y, iw, 11, 4, 1), ...rowRects(ix, y + 12, iw, 11, 4, 1)];
+  y += 23 + 2;
+  const grid: GridSpec = { x: ix, y, cols: SIDEBAR_COLS, rows, cellW: CAMEO_W, cellH: CAMEO_H, gap: CAMEO_GAP };
+  y += gridH + 2;
+  const [scrollUp, scrollDown] = rowRects(ix, y, iw, 10, 2, 2);
+  return {
+    rect: rect(x0, 0, SIDEBAR_W, H),
+    radar,
+    credits,
+    materials,
+    more,
+    power: rect(x0 + 3, powerTop, 6, y + 10 - powerTop),
+    buttons,
+    tabs,
+    grid,
+    scrollUp,
+    scrollDown,
+  };
+}
+
+/** Local skirmish clock controls + MENU (§18.5 additions for offline matches). */
+export interface ControlRects {
+  pause: Rect;
+  speeds: Rect[];
+  menu: Rect;
+}
+
+export interface FeedAnchor {
+  x: number;
+  y: number;
+  align: 'left' | 'right';
+  maxLines: number;
+  /** Widest line (HUD px); longer lines are cut. */
+  w?: number;
+}
+
+export interface AlertAnchor {
+  x: number;
+  y: number;
+  w: number;
+  itemH: number;
+  maxItems: number;
+  align: 'left' | 'right';
+}
+
+export interface DesktopLayout {
+  kind: 'desktop' | 'tablet';
+  canvas: HudCanvas;
+  /** Game view area (left of the sidebar). */
+  view: Rect;
+  sidebar: SidebarLayout;
+  /** Top bar origin (its width follows its text). */
+  topBar: { x: number; y: number; h: number };
+  controls: ControlRects;
+  /** Kill feed: anchored at its right edge (§13.10: top-right of the game view). */
+  feed: FeedAnchor;
+  /** Chat lines: `y` is the newest (bottom) line, older lines stack above it. */
+  chat: FeedAnchor;
+  alerts: AlertAnchor;
+  banner: { cx: number; y: number };
+  selection: Rect;
+  sel: SelectionLayout;
+  /** Control-group strip 1–9 (§17.3). */
+  groups: Rect[];
+  /** Commander Q / E (§17.3, §18.2). */
+  cmdr: Rect[];
+  relics: Rect[];
+  /** Expanded materials list (floats left of the sidebar). */
+  materialsList: Rect;
+  /** Area popups (scoreboard) centre in. */
+  popupArea: Rect;
+}
+
+export interface PhoneLayout {
+  kind: 'phone';
+  canvas: HudCanvas;
+  mirrored: boolean;
+  view: Rect;
+  menu: Rect;
+  /** Clock / alive / phase text origin. */
+  topText: { x: number; y: number; align: 'left' | 'right' };
+  relic: Rect;
+  /** Relic picker popup under the RELIC button (two rows). */
+  relicMenu: Rect;
+  controls: ControlRects;
+  minimap: Rect;
+  /** Full-map overlay (tap the minimap, §17.4). */
+  fullMap: Rect;
+  buildPanel: Rect;
+  cats: Rect[];
+  grid: GridSpec;
+  info: Rect;
+  scrollUp: Rect;
+  scrollDown: Rect;
+  clusters: PhoneClusters;
+  cash: Rect;
+  /** Compact power bar beside the cash line. */
+  power: Rect;
+  /** Compact command card (§17.4: appears when units are selected / in command mode). */
+  command: Rect;
+  feed: FeedAnchor;
+  chat: FeedAnchor;
+  alerts: AlertAnchor;
+  banner: { cx: number; y: number };
+  popupArea: Rect;
+}
+
+export interface PhoneClusters {
+  q: Rect;
+  e: Rect;
+  /** Ship lock for follow-camera flight (§17.3), right of E. */
+  lock: Rect;
+  brk: Rect;
+  rot: Rect;
+  diag: Rect;
+  x: Rect;
+  pause: Rect;
+  units: Rect;
+  ok: Rect;
+}
+
+export type HudLayout = DesktopLayout | PhoneLayout;
+
+export interface LayoutOptions {
+  screenW: number;
+  screenH: number;
+  hudScale: number;
+  layout: Layout;
+  leftHanded: boolean;
+}
+
+export function computeLayout(o: LayoutOptions): HudLayout {
+  const canvas = hudCanvas(o.screenW, o.screenH, o.hudScale);
+  return o.layout === 'phone' ? phoneLayout(canvas, o.leftHanded) : desktopLayout(canvas, o.layout === 'tablet' ? 'tablet' : 'desktop');
+}
+
+/** Right-aligned control strip ending at x = right: [pause][1×][2×][4×]  [MENU]. */
+function controlStrip(right: number, y: number, h: number, pw: number, sw: number, mw: number): ControlRects {
+  const menu = rect(right - mw, y, mw, h);
+  const speeds: Rect[] = [];
+  let x = menu.x - 4;
+  for (let i = 2; i >= 0; i--) {
+    x -= sw;
+    speeds[i] = rect(x, y, sw, h);
+    x -= 1;
+  }
+  const pause = rect(x - pw, y, pw, h);
+  return { pause, speeds, menu };
+}
+
+export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): DesktopLayout {
+  const { W, H } = canvas;
+  const sidebar = sidebarLayout(W, H);
+  const viewW = W - SIDEBAR_W;
+  const touch = kind === 'tablet';
+  const size = selectionPanelSize(touch);
+  const selection = rect(2, H - 2 - size.h, size.w, size.h);
+  // Control-group strip 1–9 above the selection panel (§17.3); bigger on tablets.
+  const gw = touch ? 20 : 14;
+  const gh = touch ? 16 : 11;
+  const groups: Rect[] = [];
+  for (let i = 0; i < 9; i++) groups.push(rect(2 + i * (gw + 1), selection.y - 2 - gh, gw, gh));
+  // Commander Q/E and relic slots right of the panel (§18.2).
+  const bs = touch ? 28 : 22;
+  const cx = selection.x + selection.w + 4;
+  const cy = H - 2 - bs;
+  const cmdr = [rect(cx, cy, bs, bs), rect(cx + bs + 2, cy, bs, bs)];
+  const rx = cx + 2 * (bs + 2) + 4;
+  const relics = [rect(rx, cy, bs, bs), rect(rx + bs + 2, cy, bs, bs)];
+  const ch = touch ? 16 : 13;
+  const controls = controlStrip(viewW - 2, 2, ch, touch ? 18 : 14, touch ? 20 : 16, touch ? 38 : 32);
+  const listH = 4 + 13 * 9 + 2;
+  return {
+    kind,
+    canvas,
+    view: rect(0, 0, viewW, H),
+    sidebar,
+    topBar: { x: 2, y: 2, h: 13 },
+    controls,
+    feed: { x: viewW - 3, y: controls.menu.y + controls.menu.h + 4, align: 'right', maxLines: 6 },
+    chat: { x: 3, y: groups[0].y - 4 - 7, align: 'left', maxLines: 6, w: Math.min(300, viewW - 8) },
+    alerts: { x: 2, y: 19, w: 132, itemH: touch ? 16 : 12, maxItems: 4, align: 'left' },
+    banner: { cx: Math.floor(viewW / 2), y: Math.floor(H * 0.24) },
+    selection,
+    sel: selectionLayout(touch),
+    groups,
+    cmdr,
+    relics,
+    materialsList: rect(sidebar.rect.x - 2 - 112, Math.min(sidebar.materials.y - 2, H - 2 - listH), 112, listH),
+    popupArea: rect(8, 20, viewW - 16, H - 40),
+  };
+}
+
+/** Phone button size (§18.4 clusters): big enough for thumbs at hudScale ≈ CSS px. */
+export const PHONE_BTN = 28;
+const PHONE_PITCH = PHONE_BTN + 3;
+
+export function phoneLayout(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
+  const { W, H } = canvas;
+  const m = (r: Rect) => (mirrored ? mirrorRect(r, W) : r);
+  // ---- top row ----
+  const mm = Math.max(64, Math.min(96, Math.floor(H * 0.22)));
+  const minimap = rect(W - 2 - mm, 2, mm, mm);
+  const menu = rect(2, 2, 34, 18);
+  const relic = rect(Math.floor(W / 2) - 22, 2, 44, 18);
+  const relicMenu = rect(relic.x - 30, relic.y + relic.h + 2, 104, 2 * 20 + 6);
+  // Pause + 1×/2×/4× left of the minimap (MENU lives top-left on phones).
+  const controls = controlStrip(minimap.x, 2, 18, 18, 20, 0);
+  const fs = Math.max(64, Math.min(H - 24, W - 24));
+  const fullMap = rect(Math.floor((W - fs) / 2), Math.floor((H - fs) / 2), fs, fs);
+  // ---- build panel (bottom-right): 4×3 cameo grid + info row, category column on the far right ----
+  const gridW = PHONE_COLS * CAMEO_W + (PHONE_COLS - 1) * CAMEO_GAP; // 230
+  const gridH = PHONE_ROWS * CAMEO_H + (PHONE_ROWS - 1) * CAMEO_GAP; // 124
+  const catW = 30;
+  const infoH = 14;
+  const panelW = 3 + gridW + 3 + catW + 3;
+  const panelH = 3 + gridH + 2 + infoH + 3;
+  const panel = rect(W - 2 - panelW, H - 2 - panelH, panelW, panelH);
+  const gx = panel.x + 3;
+  const gy = panel.y + 3;
+  const catX = gx + gridW + 3;
+  const catH = Math.floor((panelH - 6 - 7) / 8);
+  const cats: Rect[] = [];
+  for (let i = 0; i < 8; i++) cats.push(rect(catX, panel.y + 3 + i * (catH + 1), catW, catH));
+  const info = rect(gx, gy + gridH + 2, gridW - 2 * infoH - 3, infoH);
+  const scrollUp = rect(gx + gridW - 2 * infoH - 1, info.y, infoH, infoH);
+  const scrollDown = rect(gx + gridW - infoH, info.y, infoH, infoH);
+  // ---- button clusters (bottom-left), cash + power line under them ----
+  const b = PHONE_BTN;
+  const p = PHONE_PITCH;
+  const cash = rect(2, H - 2 - 11, 96, 11);
+  const power = rect(cash.x + cash.w + 2, cash.y, 62, 11);
+  const r3 = cash.y - 3 - b;
+  const r2 = r3 - p;
+  const r1 = r2 - p;
+  const clusters: PhoneClusters = {
+    q: rect(2, r1, b, b),
+    e: rect(2 + p, r1, b, b),
+    lock: rect(2 + 2 * p, r1, b, b),
+    brk: rect(2, r2, b, b),
+    rot: rect(2 + p, r2, b, b),
+    diag: rect(2 + 2 * p, r2, b, b),
+    x: rect(2, r3, b, b),
+    pause: rect(2 + p, r3, b, b),
+    units: rect(2 + 2 * p, r3, b, b),
+    ok: rect(2 + 3 * p, r3, b, b),
+  };
+  // ---- compact command card: bottom centre between the clusters / power bar and the build panel ----
+  const leftEdge = Math.max(2 + 4 * p + 6, power.x + power.w + 4);
+  const cw = Math.max(120, Math.min(200, panel.x - 6 - leftEdge));
+  const command = rect(Math.max(leftEdge, Math.floor((leftEdge + panel.x - cw) / 2)), H - 2 - 30, cw, 30);
+  const mc = {} as PhoneClusters;
+  for (const k of Object.keys(clusters) as (keyof PhoneClusters)[]) mc[k] = m(clusters[k]);
+  const grid: GridSpec = { x: mirrored ? W - gx - gridW : gx, y: gy, cols: PHONE_COLS, rows: PHONE_ROWS, cellW: CAMEO_W, cellH: CAMEO_H, gap: CAMEO_GAP };
+  const ctl: ControlRects = { pause: m(controls.pause), speeds: controls.speeds.map(m), menu: m(menu) };
+  return {
+    kind: 'phone',
+    canvas,
+    mirrored,
+    view: rect(0, 0, W, H),
+    menu: m(menu),
+    topText: mirrored ? { x: W - 40, y: 7, align: 'right' } : { x: 40, y: 7, align: 'left' },
+    relic: m(relic),
+    relicMenu: m(relicMenu),
+    controls: ctl,
+    minimap: m(minimap),
+    fullMap,
+    buildPanel: m(panel),
+    cats: cats.map(m),
+    grid,
+    info: m(info),
+    scrollUp: m(scrollUp),
+    scrollDown: m(scrollDown),
+    clusters: mc,
+    cash: m(cash),
+    power: m(power),
+    command: m(command),
+    feed: mirrored ? { x: minimap.w + 6, y: 24, align: 'left', maxLines: 4 } : { x: minimap.x - 4, y: 24, align: 'right', maxLines: 4 },
+    // Chat under the alerts list (3 alerts × 16 px from y 24), newest line lowest.
+    chat: mirrored ? { x: W - 3, y: 24 + 3 * 16 + 4 + 3 * 9, align: 'right', maxLines: 4, w: Math.min(220, Math.floor(W / 2)) } : { x: 3, y: 24 + 3 * 16 + 4 + 3 * 9, align: 'left', maxLines: 4, w: Math.min(220, Math.floor(W / 2)) },
+    alerts: mirrored ? { x: W - 2 - 132, y: 24, w: 132, itemH: 16, maxItems: 3, align: 'right' } : { x: 2, y: 24, w: 132, itemH: 16, maxItems: 3, align: 'left' },
+    banner: { cx: Math.floor(W / 2), y: Math.floor(H * 0.3) },
+    popupArea: rect(8, 24, W - 16, H - 48),
+  };
+}
+
+/** Every opaque panel / button rect of a layout that is always present (static hit areas). */
+export function staticRects(l: HudLayout): Rect[] {
+  if (l.kind === 'phone') {
+    // The ship-lock button only shows in follow-camera flight, so it isn't a static rect.
+    const c = l.clusters;
+    return [l.buildPanel, l.minimap, l.menu, l.relic, c.q, c.e, c.brk, c.rot, c.diag, c.x, c.pause, c.units, c.ok, l.cash, l.power];
+  }
+  return [l.sidebar.rect, ...l.groups, ...l.cmdr, ...l.relics];
+}

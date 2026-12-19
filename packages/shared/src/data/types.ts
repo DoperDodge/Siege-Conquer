@@ -1,0 +1,308 @@
+// Data schemas (§23). All game content is data; code implements systems and trait hooks.
+// Extensions beyond §23 are marked "EXT" and logged in docs/DECISIONS.md.
+
+export type TileXY = { x: number; y: number };
+export type Polygon = TileXY[];
+export type Polyline = TileXY[];
+export type ArmorClass = 'infantry' | 'light' | 'heavy' | 'air' | 'structure' | 'wall';
+export type DamageType =
+  | 'bullet'
+  | 'explosive'
+  | 'fire'
+  | 'electric'
+  | 'energy'
+  | 'kinetic'
+  | 'cryo'
+  | 'acid'
+  | 'flak';
+export type MoveClass = 'foot' | 'wheeled' | 'tracked' | 'hover' | 'air' | 'burrowed';
+export type MaterialId =
+  | 'copper'
+  | 'iron'
+  | 'coal'
+  | 'sand'
+  | 'titanium'
+  | 'latex'
+  | 'water'
+  | 'scrap'
+  | 'aetherite'
+  | 'rubber'
+  | 'steel'
+  | 'silicon'
+  | 'circuits';
+export type FactionId =
+  | 'plunder'
+  | 'fog_disciples'
+  | 'iron_caravan'
+  | 'brood'
+  | 'voltwrights'
+  | 'bulwark'
+  | 'starfall'
+  | 'cipher'
+  | 'rimebound'
+  | 'deepcore';
+
+export interface Cost {
+  cash?: number;
+  materials?: Partial<Record<MaterialId, number>>;
+}
+
+export interface StatusApplication {
+  status: StatusId;
+  stacks?: number;
+  durationTicks: number;
+  /** EXT: effect magnitude (e.g. slow percent). */
+  magnitude?: number;
+}
+
+export interface WeaponDef {
+  id: string;
+  damageType: DamageType;
+  /** Damage per shot. DPS = damage * 20 / cooldownTicks. */
+  damage: number;
+  cooldownTicks: number;
+  range: number;
+  minRange?: number;
+  splashRadius?: number;
+  targetsAir: boolean;
+  targetsGround: boolean;
+  projectile?: { speedTilesPerSec: number; arc?: boolean; interceptable?: boolean };
+  chain?: { bounces: number; falloffPct: number };
+  onHit?: StatusApplication[];
+  /** EXT: charge time before firing (e.g. Railgun 4 s). */
+  chargeTicks?: number;
+  /** EXT: pierce in a line (Railgun). */
+  pierce?: boolean;
+  /** EXT: melee weapon (no projectile, range ≤ 1). */
+  melee?: boolean;
+}
+
+export type AbilitySlot = 'Q' | 'E' | 'Z' | 'X' | 'C';
+
+export interface AbilityDef {
+  id: string;
+  hotkeySlot: AbilitySlot;
+  cooldownSec: number;
+  cost?: Cost;
+  targeting: 'none' | 'point' | 'unit' | 'structure' | 'self';
+  range?: number;
+  params: Record<string, number | string | boolean>; // implemented in code by id
+  /** EXT: display name / description for the UI. */
+  name?: string;
+  desc?: string;
+}
+
+export type ProducerKind = 'barracks' | 'war_factory' | 'airpad' | 'core' | 'guardian_bay';
+
+export interface UnitDef {
+  id: string;
+  faction: FactionId | 'common';
+  archetype: string;
+  tier: 1 | 2 | 3;
+  name: string;
+  cost: Cost;
+  buildTimeSec: number;
+  supply: number;
+  producedAt: ProducerKind;
+  armor: ArmorClass;
+  move: MoveClass;
+  hp: number;
+  speed: number;
+  vision: number;
+  detection?: number;
+  stealth?: 'none' | 'stationary' | 'permanent' | 'burrow';
+  weapons: WeaponDef[];
+  abilities: AbilityDef[];
+  transport?: { slots: number; accepts: ('infantry' | 'light')[] };
+  flags?: string[]; // 'crushes', 'canCapture', 'harvester', 'guardian', 'tethered', ...
+  sprite: { sheet: string; directions: 8 | 16; size: number };
+  hotkey?: string;
+  /** EXT: power upkeep (Guardians). */
+  upkeepPU?: number;
+  /** EXT: number of units produced per purchase (Broodling pairs). */
+  count?: number;
+  /** EXT: short role description for tooltips. */
+  desc?: string;
+  /** EXT: builder speed multiplier (Constructor Drone 0.5). */
+  buildSpeed?: number;
+  /** EXT: gold harvesting (Harvester). */
+  harvest?: { capacity: number; ratePerSec: number };
+  /** EXT: Pre-requisite structures beyond tier gating. */
+  requires?: string[];
+}
+
+export type StructureCategory = 'command' | 'industry' | 'power' | 'defense' | 'special';
+
+export interface StructureDef {
+  id: string;
+  faction: FactionId | 'common';
+  category: StructureCategory;
+  name: string;
+  size: [number, number];
+  cost: Cost;
+  buildTimeSec: number;
+  hp: number;
+  powerUse?: number;
+  powerGen?: number;
+  storage?: Partial<Record<MaterialId, number>>;
+  requires?: string[];
+  unique?: boolean;
+  minMatchTimeSec?: number;
+  extractor?: { outputs: string[]; ratePerSec: number; terrain?: string };
+  crafter?: {
+    inputs: Partial<Record<MaterialId, number>>;
+    outputs: Partial<Record<MaterialId, number>>;
+    cycleSec: number;
+  };
+  turret?: WeaponDef;
+  shield?: { radius: number; hp: number; regenPerSec: number };
+  node?: { range: number; links: number };
+  buildArea?: { radiusMult: number; minSpacing?: number }; // Core Tower: { radiusMult: 0.8, minSpacing: 6 }
+  produces?: string[];
+  garrison?: number;
+  sprite: { sheet: string; rotations: 1 | 4 };
+  hotkey?: string;
+  /** EXT: sidebar tab (§18.3). */
+  tab?: SidebarTab;
+  /** EXT: tech tier gating (1 = none, 2 = Tech Lab, 3 = Advanced Lab). */
+  tier?: 1 | 2 | 3;
+  /** EXT: vision radius override (default 6). */
+  vision?: number;
+  /** EXT: detection radius. */
+  detection?: number;
+  /** EXT: armor class override ('wall' for walls). */
+  armor?: ArmorClass;
+  /** EXT: limit per player. */
+  maxCount?: number;
+  /** EXT: power input fuel / water consumption. */
+  fuel?: { inputs: Partial<Record<MaterialId, number>>; perSec: number; alternatives?: boolean };
+  /** EXT: battery capacity (PU). */
+  batteryPU?: number;
+  /** EXT: water storage capacity. */
+  waterStorage?: number;
+  /** EXT: blocks vehicles only (Tank Trap). */
+  blocksVehiclesOnly?: boolean;
+  /** EXT: gate (opens for owner/allies). */
+  gate?: boolean;
+  /** EXT: hidden from sidebar (Core, neutral sites). */
+  hidden?: boolean;
+  /** EXT: tooltip text. */
+  desc?: string;
+  /** EXT: placement terrain requirement ('water' for pumps, 'vent' for geothermal). */
+  placeOn?: 'water' | 'vent' | 'aetherite' | 'any';
+  /** EXT: misc flags ('noRotate', 'landmine', 'splashResist60', 'blocksVision', ...). */
+  flags?: string[];
+}
+
+export type SidebarTab = 'CMD' | 'IND' | 'PWR' | 'DEF' | 'INF' | 'VEH' | 'AIR' | 'SPC';
+
+export interface TraitDef {
+  id: string;
+  params: Record<string, number | string | boolean>;
+}
+
+export interface FactionDef {
+  id: FactionId;
+  name: string;
+  tagline: string;
+  palette: string[];
+  difficulty: 1 | 2 | 3;
+  commander: {
+    tierNames: [string, string, string];
+    statMods: Record<string, number>;
+    signature: AbilityDef;
+  };
+  traits: TraitDef[];
+  drawbacks: TraitDef[];
+  uniqueStructures: string[];
+  roster: string[];
+  reskins: Record<string, string>;
+  superweapon: string;
+  /** EXT: one-line trait shown in the lobby, 3-line "how it plays". */
+  headline?: string;
+  howItPlays?: string[];
+  ruleBent?: string;
+  strength?: string;
+  weakness?: string;
+}
+
+export type NeutralSiteType =
+  | 'derrick'
+  | 'comms_tower'
+  | 'relic_site'
+  | 'derelict_core'
+  | 'aetherite_node'
+  | 'magrail'
+  | 'bank_vault'
+  | 'dig_site'
+  | 'spire'
+  | 'fallen_star';
+
+export interface MapDef {
+  id: string;
+  name: string;
+  sizeClass: 'S' | 'M' | 'L' | 'XL';
+  width: number;
+  height: number;
+  players: { recommended: [number, number]; max: number };
+  biome: string;
+  dayNight: boolean;
+  hot?: boolean;
+  cold?: boolean;
+  windPU: [number, number];
+  layout: {
+    plateaus: Polygon[];
+    ramps: Polyline[];
+    water: Polygon[];
+    rivers: Polyline[];
+    roads: Polyline[];
+    rails?: Polyline[];
+    lava?: { path: Polyline; alternates: Polyline[] }[];
+    forests: Polygon[];
+    tallGrass: Polygon[];
+    special: { type: string; area: Polygon }[];
+  };
+  resourceZones: { resource: string; area: Polygon; richness: number; patches: [number, number] }[];
+  neutralSites: { type: NeutralSiteType; at: TileXY | TileXY[] }[];
+  noDropZones: Polygon[];
+  events: { id: string; params: Record<string, number | string> }[]; // tides, loot_train, eruption, ...
+  staticOverride?: Partial<{
+    startSec: number;
+    phases: number;
+    warnSec: number;
+    shrinkSec: number;
+    holdSec: number;
+    finalRadius: number;
+  }>;
+  tiledOverrides?: string;
+  /** EXT: base terrain fill and biome palette hint. */
+  baseTerrain?: string;
+  /** EXT: Worldscar uses special radii (veil 40, spacing 128). */
+  isWorldscar?: boolean;
+  /** EXT: short description for map picker. */
+  desc?: string;
+}
+
+/** Status effects (§11.7). */
+export type StatusId =
+  | 'slow'
+  | 'stun'
+  | 'chill'
+  | 'frozen'
+  | 'burning'
+  | 'emp'
+  | 'revealed'
+  | 'clouded'
+  | 'haunted'
+  | 'hacked'
+  | 'corroded'
+  | 'entrenched'
+  | 'tether_lost'
+  | 'glitched';
+
+export interface RelicDef {
+  id: string;
+  name: string;
+  desc: string;
+  targeting: 'none' | 'point' | 'player';
+}

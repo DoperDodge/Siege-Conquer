@@ -1,0 +1,714 @@
+// Effects in the native target (§21.7 step 5, §19.4): projectiles, what this frame's `fx` events look like, and
+// fading decals. Drawn into two pooled layers: `decals` (under the entities: scorch marks, craters, corpses) and
+// `layer` (over everything else: projectiles, beams, explosions, sparks, particles).
+//
+//  - Projectiles: the weapon's projectile sheet (art/effects.ts projectileKey) at the interpolated position,
+//    lifted by its arc height over a 1-px ground shadow; 16-direction sheets use the flight direction.
+//  - Fire events (id = weapon id): a muzzle flash at the shooter toward the target; instant (hitscan) weapons also
+//    draw a short tracer / laser / zap line and a hit spark at the target. Rail beams, chain lightning and
+//    point-defense intercepts are short-lived 1-px lines. Air weapons start at their sprite altitude.
+//  - Explosions: pre-drawn sheets at 12 fps (small / large / air) for splash hits, vehicle and aircraft deaths,
+//    structure collapses (staggered, by footprint size) and Core explosions (plus a shockwave ring).
+//  - Particles: 1×1 / 2×2 palette pixels with simple ballistic motion (debris, sparks, smoke, heals, sparkles),
+//    capped per device (§21.7 "particle caps").
+//  - Decals (§19.4): scorch marks / craters under explosions fade out by ordered dithering over 30 s (no alpha);
+//    infantry play their 'die' animation and stay as corpses for a few seconds, then dither out.
+//  - Builder / mining beams recorded by the entity pass: 1-px marching-dash lines.
+// Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
+import { SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
+import { projectileKey } from '@fallpoint/shared/art/index';
+import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
+import { UF } from '@fallpoint/shared/net/index';
+import type { IndexedImage } from '@fallpoint/shared/art/index';
+import type { Texture } from 'pixi.js';
+import { indexedTexture } from '../assets/art';
+import { loopFrame, phaseOf, sheetDir } from './anim';
+import type { RenderCtx } from './context';
+import type { Beam } from './entities';
+import { lineRuns } from './shapes';
+import { SpriteLayer, type Swatches } from './sprites';
+import { tileHash } from './tiles';
+
+// ------------------------------------------------------------------------------------------ weapon lookup
+let weaponMap: Map<string, WeaponDef> | null = null;
+/** Altitude (px) to lift a weapon's muzzle by: the sprite altitude of the air units carrying it (0 = ground). */
+const weaponLiftMap = new Map<string, number>();
+
+/** Weapon def by id (unit weapons and structure turrets). */
+export function weaponById(id: string): WeaponDef | undefined {
+  if (!weaponMap) {
+    weaponMap = new Map();
+    for (const d of allUnitDefs()) for (const w of d.weapons) if (!weaponMap.has(w.id)) weaponMap.set(w.id, w);
+    for (const d of allStructureDefs()) if (d.turret && !weaponMap.has(d.turret.id)) weaponMap.set(d.turret.id, d.turret);
+  }
+  return weaponMap.get(id);
+}
+
+// ------------------------------------------------------------------------------------------ pure choices
+/** Explosion sheet for a splash radius in sub-units: large from 1.25 tiles up. */
+export function explosionForSplash(rSub: number): string {
+  return rSub >= 1.25 * 16 * SUB_PER_PX ? 'fx/explosion_large' : 'fx/explosion_small';
+}
+
+/** Two master colors (core, tail) for an instant-hit tracer of a damage type. */
+export function tracerColors(t: DamageType): readonly [number, number] {
+  switch (t) {
+    case 'energy':
+      return [P.pinkLight, P.hotPink];
+    case 'electric':
+      return [P.white, P.skyLight];
+    case 'fire':
+      return [P.yellow, P.orange];
+    case 'cryo':
+      return [P.white, P.foam];
+    case 'acid':
+      return [P.paleLime, P.lime];
+    case 'flak':
+      return [P.paleYellow, P.amber];
+    default:
+      return [P.paleYellow, P.yellow];
+  }
+}
+
+/** Scorch radii (px) by size class 0..4 and dither levels by age (16 = full, fading over 30 s, §19.4). */
+export const SCORCH_RADII: readonly number[] = [2, 4, 6, 9, 13];
+export const SCORCH_LEVELS: readonly number[] = [16, 12, 8, 4];
+export const SCORCH_MS = 30_000;
+
+/** Dither level index (0..3) of a scorch of age `ageMs`, or −1 once faded out. */
+export function scorchLevel(ageMs: number): number {
+  if (ageMs < 0 || ageMs >= SCORCH_MS) return -1;
+  // Full for the first half, then three dither steps.
+  if (ageMs < SCORCH_MS / 2) return 0;
+  return 1 + Math.min(2, Math.floor(((ageMs - SCORCH_MS / 2) / (SCORCH_MS / 2)) * 3));
+}
+
+/** Indexed scorch decal: a noisy dark disc of radius r, Bayer-thinned to `level` (0..16). */
+export function scorchImage(r: number, level: number): IndexedImage {
+  const w = 2 * r + 1;
+  const px = new Uint8Array(w * w).fill(TRANSPARENT);
+  for (let y = 0; y < w; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = x - r;
+      const dy = y - r;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > r * r + r) continue;
+      const h = tileHash(x, y, r);
+      const t = d2 / (r * r + r); // 0 centre → 1 rim
+      if ((h & 255) >= 256 * (1 - 0.65 * t)) continue; // ragged, thinner rim
+      if (BAYER4[(y & 3) * 4 + (x & 3)] >= level) continue;
+      px[y * w + x] = t < 0.3 ? ((h >> 8) & 3 ? P.ink : P.night) : (h >> 8) & 1 ? P.night : P.charcoal;
+    }
+  }
+  return { w, h: w, px };
+}
+
+// ------------------------------------------------------------------------------------------ colors
+const FIRE: readonly number[] = [P.white, P.paleYellow, P.yellow, P.amber, P.orange, P.redOrange];
+const DEBRIS: readonly number[] = [P.night, P.slate, P.steel, P.plumGrey];
+const SPARK: readonly number[] = [P.white, P.paleYellow, P.yellow];
+const SMOKE: readonly number[] = [P.slate, P.plumGrey, P.lavGrey];
+const HEAL: readonly number[] = [P.brightGreen, P.leaf, P.paleLime];
+const SHIELD: readonly number[] = [P.sky, P.skyLight, P.white];
+const GOLD: readonly number[] = [P.yellow, P.paleYellow, P.amber];
+const DUST: readonly number[] = [P.tan, P.sand, P.sandDark];
+const VIOLET: readonly number[] = [P.violet, P.lavender, P.purple];
+
+// ------------------------------------------------------------------------------------------ pools
+interface FxAnim {
+  key: string;
+  anim: string;
+  x: number;
+  y: number;
+  /** Start time (ms); may be in the future for staggered explosions. */
+  t0: number;
+  fps: number;
+  frames: number;
+  dir: number;
+  ramp: RampDef | null;
+  /** Hold the last frame this long (ms) after the animation, then dither it out over `fade` ms. */
+  hold: number;
+  fade: number;
+  /** Drawn in the decal layer (under entities). */
+  decal: boolean;
+}
+
+interface FxLine {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  t0: number;
+  dur: number;
+  c0: number;
+  c1: number;
+  zap: boolean;
+}
+
+interface Scorch {
+  x: number;
+  y: number;
+  size: number;
+  t0: number;
+}
+
+const MAX_ANIMS = 384;
+const MAX_LINES = 192;
+const MAX_SCORCH = 96;
+/** Particle caps (§21.7 "particle caps"): desktop / touch devices; halved by the battery saver. */
+export const PARTICLES_DESKTOP = 512;
+export const PARTICLES_TOUCH = 256;
+const CORPSE_HOLD_MS = 6000;
+const CORPSE_FADE_MS = 1500;
+/** Events farther than this outside the view (world px) are not drawn. */
+const EVENT_MARGIN = 48;
+
+/** Ballistic palette pixels in structure-of-arrays form (no per-particle objects). */
+export class Particles {
+  x: Float32Array;
+  y: Float32Array;
+  vx: Float32Array;
+  vy: Float32Array;
+  life: Float32Array;
+  grav: Float32Array;
+  color: Uint8Array;
+  size: Uint8Array;
+  n = 0;
+
+  constructor(readonly capacity: number) {
+    this.x = new Float32Array(capacity);
+    this.y = new Float32Array(capacity);
+    this.vx = new Float32Array(capacity);
+    this.vy = new Float32Array(capacity);
+    this.life = new Float32Array(capacity);
+    this.grav = new Float32Array(capacity);
+    this.color = new Uint8Array(capacity);
+    this.size = new Uint8Array(capacity);
+  }
+
+  /** Add a particle (dropped when full). Velocities in px/s, gravity in px/s², life in ms. */
+  spawn(x: number, y: number, vx: number, vy: number, lifeMs: number, color: number, size: number, grav: number): void {
+    if (this.n >= this.capacity) return;
+    const i = this.n++;
+    this.x[i] = x;
+    this.y[i] = y;
+    this.vx[i] = vx;
+    this.vy[i] = vy;
+    this.life[i] = lifeMs;
+    this.color[i] = color;
+    this.size[i] = size;
+    this.grav[i] = grav;
+  }
+
+  /** Advance by dt ms and drop dead particles (order-preserving compaction). */
+  step(dtMs: number): void {
+    const dt = dtMs / 1000;
+    let w = 0;
+    for (let i = 0; i < this.n; i++) {
+      const life = this.life[i] - dtMs;
+      if (life <= 0) continue;
+      this.vy[i] += this.grav[i] * dt;
+      this.x[w] = this.x[i] + this.vx[i] * dt;
+      this.y[w] = this.y[i] + this.vy[i] * dt;
+      this.vx[w] = this.vx[i];
+      this.vy[w] = this.vy[i];
+      this.life[w] = life;
+      this.grav[w] = this.grav[i];
+      this.color[w] = this.color[i];
+      this.size[w] = this.size[i];
+      w++;
+    }
+    this.n = w;
+  }
+
+  clear(): void {
+    this.n = 0;
+  }
+}
+
+/** xorshift32: cheap visual-only randomness (particle spread), deterministic for tests. */
+class Rand {
+  constructor(private s = 0x9e3779b9) {}
+  next(): number {
+    let s = this.s;
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    this.s = s >>> 0;
+    return this.s / 4294967296;
+  }
+  range(a: number, b: number): number {
+    return a + (b - a) * this.next();
+  }
+}
+
+export class EffectsLayer {
+  /** Under the entities: scorches, craters, corpses. */
+  readonly decals = new SpriteLayer();
+  /** Over everything in the world: projectiles, beams, explosions, particles. */
+  readonly layer = new SpriteLayer();
+  readonly particles: Particles;
+  private readonly anims: FxAnim[] = [];
+  private animCount = 0;
+  private readonly lines: FxLine[] = [];
+  private lineCount = 0;
+  private readonly scorches: Scorch[] = [];
+  private scorchHead = 0;
+  private readonly scorchTex: Texture[][];
+  private readonly projKeys = new Map<string, string>();
+  private readonly rand = new Rand();
+  private readonly pos = { x: 0, y: 0 };
+  private last = -1;
+  // Line drawing state (one bound callback, no per-line closures).
+  private sw: Swatches | null = null;
+  private runLayer: SpriteLayer = this.layer;
+  private runColor = 0;
+  private readonly run = (x: number, y: number, len: number): void => {
+    this.runLayer.tex(this.sw!.get(this.runColor), x, y, len, 1);
+  };
+
+  constructor(touch = false) {
+    this.particles = new Particles(touch ? PARTICLES_TOUCH : PARTICLES_DESKTOP);
+    this.scorchTex = SCORCH_RADII.map((r) => SCORCH_LEVELS.map((l) => indexedTexture(scorchImage(r, l))));
+  }
+
+  /** Sprites handed out this frame (stats). */
+  get spriteCount(): number {
+    return this.decals.count + this.layer.count;
+  }
+
+  /** Forget everything (new match). */
+  reset(): void {
+    this.animCount = 0;
+    this.lineCount = 0;
+    this.scorches.length = 0;
+    this.scorchHead = 0;
+    this.particles.clear();
+  }
+
+  // ---------------------------------------------------------------------------------------- spawning
+  private addAnim(key: string, anim: string, x: number, y: number, t0: number, fps: number, frames: number, dir = 0, ramp: RampDef | null = null, hold = 0, fade = 0, decal = false): void {
+    if (this.animCount >= MAX_ANIMS || frames <= 0) return;
+    let a = this.anims[this.animCount];
+    if (!a) {
+      a = { key: '', anim: '', x: 0, y: 0, t0: 0, fps: 12, frames: 1, dir: 0, ramp: null, hold: 0, fade: 0, decal: false };
+      this.anims.push(a);
+    }
+    this.animCount++;
+    a.key = key;
+    a.anim = anim;
+    a.x = Math.round(x);
+    a.y = Math.round(y);
+    a.t0 = t0;
+    a.fps = fps;
+    a.frames = frames;
+    a.dir = dir;
+    a.ramp = ramp;
+    a.hold = hold;
+    a.fade = fade;
+    a.decal = decal;
+  }
+
+  /** A one-shot effect sheet ('play' anim) at (x, y). */
+  private fx(ctx: RenderCtx, key: string, x: number, y: number, t0: number): void {
+    const sheet = ctx.lib.sheet(key);
+    if (!sheet) return;
+    this.addAnim(key, 'play', x, y, t0, sheet.fps, sheet.anims.play ?? 1);
+  }
+
+  private addLine(x0: number, y0: number, x1: number, y1: number, t0: number, dur: number, c0: number, c1: number, zap: boolean): void {
+    if (this.lineCount >= MAX_LINES) return;
+    let l = this.lines[this.lineCount];
+    if (!l) {
+      l = { x0: 0, y0: 0, x1: 0, y1: 0, t0: 0, dur: 0, c0: 0, c1: 0, zap: false };
+      this.lines.push(l);
+    }
+    this.lineCount++;
+    l.x0 = x0;
+    l.y0 = y0;
+    l.x1 = x1;
+    l.y1 = y1;
+    l.t0 = t0;
+    l.dur = dur;
+    l.c0 = c0;
+    l.c1 = c1;
+    l.zap = zap;
+  }
+
+  private addScorch(x: number, y: number, size: number, t0: number): void {
+    const s = Math.max(0, Math.min(SCORCH_RADII.length - 1, size));
+    if (this.scorches.length < MAX_SCORCH) this.scorches.push({ x: Math.round(x), y: Math.round(y), size: s, t0 });
+    else {
+      const e = this.scorches[this.scorchHead];
+      this.scorchHead = (this.scorchHead + 1) % MAX_SCORCH;
+      e.x = Math.round(x);
+      e.y = Math.round(y);
+      e.size = s;
+      e.t0 = t0;
+    }
+  }
+
+  /** `n` particles from (x, y): speed in px/s, life in ms, colors picked from `colors`, the first ones 2×2. */
+  private burst(x: number, y: number, n: number, colors: readonly number[], speed: number, life: number, grav = 0, up = 0): void {
+    const r = this.rand;
+    for (let i = 0; i < n; i++) {
+      const a = r.next() * Math.PI * 2;
+      const v = speed * (0.35 + 0.65 * r.next());
+      this.particles.spawn(x, y, Math.cos(a) * v, Math.sin(a) * v - up, life * (0.6 + 0.4 * r.next()), colors[Math.floor(r.next() * colors.length)], i < n / 4 ? 2 : 1, grav);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------- events
+  private inView(ctx: RenderCtx, x0: number, y0: number, x1: number, y1: number): boolean {
+    const c = ctx.cull;
+    return Math.max(x0, x1) > c.x0 - EVENT_MARGIN && Math.min(x0, x1) < c.x1 + EVENT_MARGIN && Math.max(y0, y1) > c.y0 - EVENT_MARGIN && Math.min(y0, y1) < c.y1 + EVENT_MARGIN;
+  }
+
+  private weaponLift(ctx: RenderCtx, id: string): number {
+    let lift = weaponLiftMap.get(id);
+    if (lift === undefined) {
+      let air = -1;
+      let ground = false;
+      for (const d of allUnitDefs()) {
+        if (!d.weapons.some((w) => w.id === id)) continue;
+        const a = ctx.art.unit(d.id);
+        if (a?.air) air = Math.max(air, a.altitude);
+        else ground = true;
+      }
+      lift = air > 0 && !ground ? air : 0;
+      weaponLiftMap.set(id, lift);
+    }
+    return lift;
+  }
+
+  /** Turn this frame's `fx` events into effects. */
+  private ingest(ctx: RenderCtx): void {
+    const now = ctx.now;
+    for (const ev of ctx.client.frameEvents) {
+      if (ev.t !== 'fx') continue;
+      const x = ev.x / SUB_PER_PX;
+      const y = ev.y / SUB_PER_PX;
+      const x2 = ev.x2 !== undefined ? ev.x2 / SUB_PER_PX : x;
+      const y2 = ev.y2 !== undefined ? ev.y2 / SUB_PER_PX : y;
+      if (!this.inView(ctx, x, y, x2, y2)) continue;
+      const w = weaponById(ev.id);
+      if (w) {
+        this.onFire(ctx, w, x, y, x2, y2);
+        continue;
+      }
+      const r = ev.r ?? 0;
+      switch (ev.id) {
+        case 'boom': {
+          const key = explosionForSplash(r);
+          this.fx(ctx, key, x, y, now);
+          const big = key === 'fx/explosion_large';
+          this.burst(x, y, big ? 14 : 6, FIRE, big ? 70 : 45, 450, 60);
+          this.addScorch(x, y, big ? 3 : 1, now);
+          break;
+        }
+        case 'impact':
+          this.fx(ctx, 'fx/hit_spark', x, y, now);
+          this.burst(x, y, 3, SPARK, 50, 220);
+          break;
+        case 'chain':
+          this.addLine(x, y, x2, y2, now, 140, P.white, P.skyLight, true);
+          this.fx(ctx, 'fx/zap', x2, y2, now);
+          break;
+        case 'beam':
+          this.addLine(x, y, x2, y2, now, 180, P.white, P.sky, false);
+          this.burst(x2, y2, 4, SHIELD, 50, 250);
+          break;
+        case 'intercept':
+          this.addLine(x, y, x2, y2, now, 90, P.white, P.brightRed, false);
+          this.fx(ctx, 'fx/explosion_air', x2, y2, now);
+          break;
+        case 'death':
+          this.onDeath(ctx, ev.x, ev.y, ev.owner ?? -1, r, x, y);
+          break;
+        case 'collapse':
+          this.onCollapse(ctx, x, y, Math.max(1, r), now);
+          break;
+        case 'core_explosion':
+          this.fx(ctx, 'fx/shockwave', x, y, now);
+          for (let k = 0; k < 6; k++) this.fx(ctx, 'fx/explosion_large', x + ((tileHash(k, 1) % 49) - 24), y + ((tileHash(k, 2) % 49) - 24), now + k * 110);
+          this.burst(x, y, 40, FIRE, 110, 900, 80);
+          this.burst(x, y, 20, DEBRIS, 90, 1100, 160);
+          this.addScorch(x, y, 4, now);
+          break;
+        case 'shield_hit':
+          this.burst(x, y, 4, SHIELD, 40, 260);
+          break;
+        case 'shield_break':
+          this.fx(ctx, 'fx/shockwave', x, y, now);
+          this.burst(x, y, 14, SHIELD, 80, 500);
+          break;
+        case 'heal':
+          this.burst(x, y, 6, HEAL, 18, 600, -20, 12);
+          break;
+        case 'promote':
+          this.burst(x, y, 6 + 2 * r, GOLD, 16, 700, -10, 18);
+          break;
+        case 'build_done':
+          this.burst(x, y, 6 + 4 * Math.max(1, r), SHIELD, 12 * Math.max(1, r), 500);
+          break;
+        case 'core_upgrade':
+          this.fx(ctx, 'fx/shockwave', x, y, now);
+          this.burst(x, y, 20, SHIELD, 60, 700);
+          break;
+        case 'sold':
+        case 'deposit':
+        case 'pickup':
+        case 'salvage':
+          this.burst(x, y, ev.id === 'sold' ? 10 : 6, GOLD, 24, 500, -20, 15);
+          break;
+        case 'capture':
+          this.burst(x, y, 10, ctx.ramp(ev.owner ?? -1).indices, 30, 600, -10, 10);
+          break;
+        case 'board':
+        case 'unload':
+        case 'deploy':
+        case 'undeploy':
+          this.burst(x, y, 5, DUST, 25, 350, 30);
+          break;
+        case 'boost':
+          this.fx(ctx, 'fx/smoke', x, y, now);
+          break;
+        case 'vanish':
+          this.burst(x, y, 10, VIOLET, 35, 500, -15, 10);
+          break;
+        case 'pod_fall':
+          this.fx(ctx, 'fx/flare', x, y, now);
+          break;
+        case 'pod_impact':
+          this.fx(ctx, 'fx/explosion_large', x, y, now);
+          this.fx(ctx, 'fx/shockwave', x, y, now);
+          this.burst(x, y, 24, DUST, 90, 700, 90);
+          this.addScorch(x, y, 3, now);
+          break;
+        case 'veil_shatter':
+          break; // global (HUD banner / audio)
+        default:
+          // Abilities and anything new: a generic flare at the point.
+          this.fx(ctx, 'fx/flare', x, y, now);
+      }
+    }
+  }
+
+  private onFire(ctx: RenderCtx, w: WeaponDef, x0: number, y0: number, x1: number, y1: number): void {
+    const now = ctx.now;
+    const lift = this.weaponLift(ctx, w.id);
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    const mx = x0 + (dx / len) * 5;
+    const my = y0 + (dy / len) * 5 - lift;
+    if (!w.melee) this.fx(ctx, 'fx/muzzle', mx, my, now);
+    // Projectiles are in the view and the rail draws on its 'beam' event; instant weapons hit now.
+    if (w.projectile || w.pierce) return;
+    if (!w.melee) {
+      const [c0, c1] = tracerColors(w.damageType);
+      this.addLine(mx, my, x1, y1, now, w.damageType === 'bullet' || w.damageType === 'flak' ? 50 : 110, c0, c1, w.damageType === 'electric');
+    }
+    if (w.damageType === 'electric') this.fx(ctx, 'fx/zap', x1, y1, now);
+    else if (!w.splashRadius) {
+      this.fx(ctx, 'fx/hit_spark', x1, y1, now);
+      this.burst(x1, y1, 2, w.damageType === 'fire' ? FIRE : SPARK, 40, 200);
+    }
+  }
+
+  /** A unit died at (sx, sy) sub-units: infantry fall (corpse), vehicles / aircraft explode. */
+  private onDeath(ctx: RenderCtx, sx: number, sy: number, owner: number, r: number, x: number, y: number): void {
+    const now = ctx.now;
+    // Who died: the nearest unit of that owner in the previous snapshot that is gone now.
+    let def = '';
+    let facing = 0;
+    let best = 24 * SUB_PER_PX;
+    const prev = ctx.client.prevView;
+    if (prev) {
+      for (const u of prev.units) {
+        if (u.owner !== owner || ctx.client.units.has(u.id)) continue;
+        const d = Math.abs(u.x - sx) + Math.abs(u.y - sy);
+        if (d < best) {
+          best = d;
+          def = u.def;
+          facing = u.facing;
+        }
+      }
+    }
+    const a = def ? ctx.art.unit(def) : null;
+    if (r === 0) {
+      if (a && a.die) {
+        const ramp = ctx.ramp(owner);
+        this.addAnim(a.body, 'die', x, y, now, a.fps, a.anims.die ?? 1, sheetDir(a.dirs, facing), ramp, CORPSE_HOLD_MS, CORPSE_FADE_MS, true);
+      } else this.burst(x, y, 4, DEBRIS, 20, 300, 40);
+      return;
+    }
+    if (a?.air) {
+      this.fx(ctx, 'fx/explosion_air', x, y - a.altitude, now);
+      this.burst(x, y - a.altitude, 8, DEBRIS, 40, 600, 120);
+      if (a.blip === 'commander') this.fx(ctx, 'fx/shockwave', x, y, now);
+      return;
+    }
+    const big = (a?.def.sprite.size ?? 12) >= 20;
+    this.fx(ctx, big ? 'fx/explosion_large' : 'fx/explosion_small', x, y, now);
+    this.burst(x, y, big ? 14 : 8, FIRE, 55, 450, 60);
+    this.burst(x, y, big ? 10 : 5, DEBRIS, 45, 650, 140);
+    this.addScorch(x, y, big ? 3 : 2, now);
+  }
+
+  /** Structure collapse: staggered explosions over the footprint (r = larger side in tiles). */
+  private onCollapse(ctx: RenderCtx, x: number, y: number, r: number, now: number): void {
+    const n = Math.min(5, r + 1);
+    const spread = r * 6;
+    for (let k = 0; k < n; k++) {
+      const ox = k === 0 ? 0 : (tileHash(k, Math.round(x), 3) % (2 * spread + 1)) - spread;
+      const oy = k === 0 ? 0 : (tileHash(k, Math.round(y), 4) % (2 * spread + 1)) - spread;
+      this.fx(ctx, k === 0 && r >= 2 ? 'fx/explosion_large' : 'fx/explosion_small', x + ox, y + oy, now + k * 90);
+    }
+    this.burst(x, y, 6 * r, DEBRIS, 30 + 15 * r, 800, 120);
+    this.burst(x, y, 4 * r, SMOKE, 12, 1200, -12, 10);
+    this.addScorch(x, y, Math.min(4, r + 1), now);
+  }
+
+  // ---------------------------------------------------------------------------------------- drawing
+  private line(layer: SpriteLayer, x0: number, y0: number, x1: number, y1: number, color: number, dash = 0, phase = 0): void {
+    this.runLayer = layer;
+    this.runColor = color;
+    lineRuns(x0, y0, x1, y1, this.run, dash, phase);
+  }
+
+  private projectileKey(id: string): string {
+    let k = this.projKeys.get(id);
+    if (k === undefined) {
+      const w = weaponById(id);
+      k = w ? projectileKey(w) : 'fx/proj/bullet';
+      this.projKeys.set(id, k);
+    }
+    return k;
+  }
+
+  /** Ingest this frame's events, advance particles and draw everything (beams: the entity pass's beam list). */
+  draw(ctx: RenderCtx, beams: readonly Beam[], beamCount: number): void {
+    const now = ctx.now;
+    const dt = this.last < 0 ? 16 : Math.max(0, Math.min(100, now - this.last));
+    this.last = now;
+    this.sw = ctx.swatch;
+    if (ctx.client.view) this.ingest(ctx);
+    this.particles.step(dt);
+    const c = ctx.cull;
+    const decals = this.decals;
+    const layer = this.layer;
+    decals.begin();
+    layer.begin();
+
+    // Scorches and craters (fading by dither levels).
+    for (let i = 0; i < this.scorches.length; i++) {
+      const s = this.scorches[i];
+      const lvl = scorchLevel(now - s.t0);
+      if (lvl < 0) continue;
+      const r = SCORCH_RADII[s.size];
+      if (s.x + r < c.x0 || s.x - r > c.x1 || s.y + r < c.y0 || s.y - r > c.y1) continue;
+      decals.tex(this.scorchTex[s.size][lvl], s.x - r, s.y - r);
+    }
+
+    // Sheet animations (corpses into the decal layer, the rest over everything); compacted in place.
+    let wr = 0;
+    for (let i = 0; i < this.animCount; i++) {
+      const a = this.anims[i];
+      const playMs = (a.frames * 1000) / a.fps;
+      const age = now - a.t0;
+      if (age >= playMs + a.hold + a.fade) continue; // finished
+      // keep
+      if (wr !== i) {
+        this.anims[i] = this.anims[wr];
+        this.anims[wr] = a;
+      }
+      wr++;
+      if (age < 0) continue; // staggered, not started
+      if (a.x < c.x0 - 32 || a.x > c.x1 + 32 || a.y < c.y0 - 32 || a.y > c.y1 + 32) continue;
+      const fi = Math.min(a.frames - 1, Math.floor((age * a.fps) / 1000));
+      let f;
+      if (age > playMs + a.hold) {
+        const t = (age - playMs - a.hold) / Math.max(1, a.fade);
+        const level = t < 1 / 3 ? 12 : t < 2 / 3 ? 8 : 4;
+        f = ctx.dither.frame(a.key, a.anim, a.dir, fi, a.ramp, level);
+      } else f = ctx.frames.get(a.key, a.anim, a.dir, fi, a.ramp);
+      if (f) (a.decal ? decals : layer).frame(f, a.x, a.y);
+    }
+    this.animCount = wr;
+
+    // Projectiles: ground shadow pixel under arcing shells, then the sprite lifted by the arc height.
+    const view = ctx.client.view;
+    if (view) {
+      const p = this.pos;
+      for (const pr of view.projectiles) {
+        if (!ctx.client.interpolatedProjectilePos(pr.id, now, p)) continue;
+        if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 32) continue;
+        const key = this.projectileKey(pr.weapon);
+        const n = ctx.frames.frames(key, 'fly') || 1;
+        const f = ctx.frames.get(key, 'fly', pr.dir, loopFrame(n, 12, now, phaseOf(pr.id)), null);
+        if (pr.arcH > 0) layer.tex(ctx.swatch.get(P.night), Math.round(p.x), Math.round(p.y), 1, 1);
+        if (f) layer.frame(f, p.x, p.y - pr.arcH);
+      }
+    }
+
+    // Builder / mining beams (marching dashes toward the work).
+    const march = Math.floor(now / 70);
+    for (let i = 0; i < beamCount; i++) {
+      const b = beams[i];
+      if (!this.inView(ctx, b.x0, b.y0, b.x1, b.y1)) continue;
+      this.line(layer, b.x0, b.y0, b.x1, b.y1, b.color, b.mining ? 2 : 3, -march);
+    }
+
+    // Tracers, lasers, rails, chain lightning (colors shift core → tail over their short life; no alpha).
+    let wl = 0;
+    for (let i = 0; i < this.lineCount; i++) {
+      const l = this.lines[i];
+      const age = now - l.t0;
+      if (age >= l.dur) continue;
+      if (wl !== i) {
+        this.lines[i] = this.lines[wl];
+        this.lines[wl] = l;
+      }
+      wl++;
+      const color = age < l.dur / 2 ? l.c0 : l.c1;
+      if (l.zap) {
+        // Jagged: two segments through a midpoint jittered perpendicular to the line, re-rolled every 40 ms.
+        const dx = l.x1 - l.x0;
+        const dy = l.y1 - l.y0;
+        const len = Math.hypot(dx, dy) || 1;
+        const j = ((tileHash(Math.floor(now / 40), Math.round(l.x0), Math.round(l.y1)) % 7) - 3) * Math.min(1, len / 24);
+        const mx = (l.x0 + l.x1) / 2 + (-dy / len) * j;
+        const my = (l.y0 + l.y1) / 2 + (dx / len) * j;
+        this.line(layer, l.x0, l.y0, mx, my, color);
+        this.line(layer, mx, my, l.x1, l.y1, color);
+      } else this.line(layer, l.x0, l.y0, l.x1, l.y1, color);
+    }
+    this.lineCount = wl;
+
+    // Particles on top.
+    const pt = this.particles;
+    for (let i = 0; i < pt.n; i++) {
+      const x = Math.round(pt.x[i]);
+      const y = Math.round(pt.y[i]);
+      if (x < c.x0 || x > c.x1 || y < c.y0 || y > c.y1) continue;
+      const s = pt.size[i];
+      layer.tex(ctx.swatch.get(pt.color[i]), x, y, s, s);
+    }
+
+    decals.end();
+    layer.end();
+  }
+
+  destroy(): void {
+    this.decals.destroy();
+    this.layer.destroy();
+    for (const row of this.scorchTex) for (const t of row) t.destroy(true);
+    this.reset();
+  }
+}
+
+/** True when a unit view is an aircraft or commander for effects purposes (flags only, no art). */
+export function isAirborne(flags: number): boolean {
+  return (flags & (UF.AIR | UF.COMMANDER)) !== 0;
+}
