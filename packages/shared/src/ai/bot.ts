@@ -155,6 +155,11 @@ export class Bot {
   private scoutId = 0;
   private rallied = new Map<number, number>();
 
+  /** Point the bot's commands at a sim (restore); `null` detaches it so the bot can be serialized. */
+  rebind(push: ((c: Command) => void) | null): void {
+    (this as unknown as { push: ((c: Command) => void) | undefined }).push = push ?? undefined;
+  }
+
   constructor(world: World, pid: number, push: (c: Command) => void) {
     this.pid = pid;
     const p = world.players[pid];

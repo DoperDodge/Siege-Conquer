@@ -1,43 +1,40 @@
-// FALLPOINT game server (§22.1 MVP topology): Express serves the built client + HTTP API, the same
-// process accepts WebSockets, and each match runs in its own worker thread.
-import express from 'express';
-import { createServer } from 'node:http';
+// FALLPOINT game server entry (§22.1, §22.5): configuration from the environment, the store (Redis when
+// REDIS_URL is set), one GameServer, and the SIGTERM drain Railway's draining time allows for.
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WebSocketServer } from 'ws';
+import '@fallpoint/shared';
+import { loadConfig } from './config';
+import { jsonLogger } from './log';
+import { openStore } from './persist/store';
+import { GameServer } from './server';
 
-const PORT = Number(process.env.PORT ?? 8080);
 const here = dirname(fileURLToPath(import.meta.url));
-const clientDist = [resolve(here, '../../client/dist'), resolve(here, '../client'), resolve(process.cwd(), 'apps/client/dist')].find((p) => existsSync(p));
+const config = loadConfig(process.env, here);
+const log = jsonLogger({ instance: config.instanceId });
+const clientDist = [resolve(here, '../../client/dist'), resolve(here, '../client'), resolve(process.cwd(), 'apps/client/dist')].find((p) => existsSync(p)) ?? null;
 
-const app = express();
-let ready = false;
+if (config.production && !config.redisUrl) log('warning', { msg: 'REDIS_URL is not set: matches are lost on every deploy (§22.5 "before Redis exists")' });
 
-app.get('/healthz', (_req, res) => {
-  if (ready) res.status(200).send('ok');
-  else res.status(503).send('starting');
-});
+const store = await openStore(config.redisUrl ?? undefined);
+const server = new GameServer({ config, store, log, clientDist });
+const port = await server.start(config.port);
+log('listening', { port, client: clientDist, store: store.kind, matchThreads: Boolean(config.workerPath), maxMatches: config.maxMatches, build: config.build });
 
-if (clientDist) {
-  app.use(express.static(clientDist, { maxAge: '1h', index: 'index.html' }));
-  app.get(/^\/(?!api|ws|healthz|admin).*/, (_req, res) => res.sendFile(resolve(clientDist, 'index.html')));
+let stopping = false;
+async function stop(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  log('signal', { signal });
+  const killer = setTimeout(() => process.exit(1), config.drainTimeoutMs + 15_000);
+  killer.unref();
+  try {
+    await server.shutdown();
+    await store.close();
+  } catch (e) {
+    log('shutdown_error', { error: (e as Error).message });
+  }
+  process.exit(0);
 }
-
-const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
-wss.on('connection', (ws) => {
-  ws.on('message', (data) => ws.send(data)); // M0 echo; replaced by the gateway in M2.
-});
-
-server.listen(PORT, () => {
-  ready = true;
-  console.log(`[fallpoint] listening on :${PORT}${clientDist ? ` (client: ${clientDist})` : ''}`);
-});
-
-process.on('SIGTERM', () => {
-  ready = false;
-  wss.clients.forEach((c) => c.close(1012, 'server restart'));
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 5000).unref();
-});
+process.on('SIGTERM', () => void stop('SIGTERM'));
+process.on('SIGINT', () => void stop('SIGINT'));

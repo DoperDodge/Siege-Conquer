@@ -39,6 +39,13 @@ export interface MatchInit {
 
 export const RNG_STREAMS = ['mapgen', 'drop', 'locator', 'combat', 'caches', 'relics', 'events', 'ai', 'misc'];
 
+/**
+ * Shape version of a serialized World (server match snapshots, §22.4). Bump it whenever a change to World,
+ * its entities, caches or the bots' state would make an older snapshot restore wrongly: the server then
+ * refuses to restore matches saved by an older build instead of running them on a mismatched state.
+ */
+export const WORLD_FORMAT = 1;
+
 export function emptyMaterials(): Record<MaterialId, number> {
   const m = {} as Record<MaterialId, number>;
   for (const k of MATERIALS) m[k] = 0;

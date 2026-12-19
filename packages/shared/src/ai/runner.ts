@@ -19,6 +19,15 @@ export function attachBots(sim: Sim, only?: number[]): BotHandle {
     if (only ? !only.includes(p.id) : !p.isBot) continue;
     bots.push(new Bot(world, p.id, (c) => sim.command(p.id, c)));
   }
+  return attachBotInstances(sim, bots);
+}
+
+/**
+ * Attach existing Bot instances, e.g. ones restored from a match snapshot (their state serialized with the
+ * world they reference, prototypes rehydrated). Each bot's command sink is rebound to this sim.
+ */
+export function attachBotInstances(sim: Sim, bots: Bot[]): BotHandle {
+  for (const b of bots) b.rebind((c) => sim.command(b.pid, c));
   const off = sim.onTick((w) => {
     for (const b of bots) b.tick(w);
   });

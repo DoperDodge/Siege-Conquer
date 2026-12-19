@@ -52,7 +52,11 @@ export type HostAction =
   | { action: 'force_start' };
 
 export type ClientMsg =
-  | { t: 'HELLO'; v: number; build: string; device: DeviceKind; session?: string; name?: string }
+  /**
+   * `v` must equal PROTOCOL_VERSION and `data` (dataHash(), net/version.ts) the server's: then an older build
+   * keeps playing across a redeploy that changed neither (D-NET-9). `build` is informational.
+   */
+  | { t: 'HELLO'; v: number; build: string; data?: string; device: DeviceKind; session?: string; name?: string }
   | { t: 'PONG'; n: number }
   | { t: 'SET_NAME'; name: string }
   | { t: 'LOBBY_LIST' }
@@ -140,7 +144,7 @@ export type ErrorCode =
 
 export type ServerMsg =
   | { t: 'WELCOME'; session: string; name: string; rejoin: RejoinInfo | null }
-  | { t: 'VERSION_MISMATCH'; v: number; build: string }
+  | { t: 'VERSION_MISMATCH'; v: number; build: string; data: string }
   | { t: 'PING'; n: number; rtt: number }
   | { t: 'ERROR'; code: ErrorCode; msg: string }
   | { t: 'WARNING'; msg: string }

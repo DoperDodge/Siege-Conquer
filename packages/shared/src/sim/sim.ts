@@ -38,6 +38,14 @@ export class Sim {
     matchflow(this.world); // initial setup (drop phase or auto-placed cores)
   }
 
+  /** Wrap a world restored from a snapshot (server persistence, §22.4); no setup runs. */
+  static fromWorld(world: World): Sim {
+    const sim = Object.create(Sim.prototype) as Sim;
+    (sim as { world: World }).world = world;
+    sim.hooks = [];
+    return sim;
+  }
+
   /** Queue a command from a player for the next tick. */
   command(player: number, cmd: Command): void {
     this.world.pending.push([player, cmd]);

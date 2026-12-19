@@ -1,8 +1,9 @@
 # FALLPOINT network protocol (M2)
 
 Design for PLAN.md §21.5 (interest management) and §22 (networking, lobbies, reconnection, Railway).
-Numbers live in `packages/shared/src/net/constants.ts`; decisions that fill gaps in the plan are logged in
-`DECISIONS.md` as D-NET-*.
+Numbers live in `packages/shared/src/data/net.ts`; decisions that fill gaps in the plan are logged in
+`DECISIONS.md` as D-NET-*. The server is `apps/server` (gateway, lobbies, sessions, match host and
+workers); `apps/server/src/__tests__/client.ts` is a headless client that speaks this protocol.
 
 ## 1. Processes
 
@@ -29,13 +30,22 @@ browser ──ws──▶ gateway (main thread: Express + ws)
 One WebSocket per client at `/ws`. **Text frames carry JSON** control messages (lobby, chat, rare
 messages); **binary frames** carry the hot path: `[u8 type][payload]`.
 
-1. Client → `HELLO {v, build, device, session?}`.
-2. Server → `WELCOME {session, name, rejoin?}` or `VERSION_MISMATCH {v}`. A client with the wrong
-   protocol version or build hash reloads.
-3. A guest session is a random 128-bit token (stored hashed). The client keeps it in localStorage and
-   sends it in every HELLO, so the same guest keeps their name and seat across reconnects.
-4. Heartbeat: the server sends `PING {t}` every 2 s; no `PONG` within 6 s = disconnected. RTT feeds the
-   ping display and the client's interpolation delay.
+1. Client → `HELLO {v, build, data, device, session?, name?}` within 10 s of connecting.
+2. Server → `WELCOME {session, name, rejoin}` or `VERSION_MISMATCH {v, build, data}` (then close 4000).
+   The server compares `v` with `PROTOCOL_VERSION` and `data` with `dataHash()` (`net/version.ts`):
+   protocol and view versions plus all game data. The build hash is only logged, so an older build keeps
+   playing across a redeploy that changed neither (D-NET-9). On a mismatch the client reloads.
+3. A guest session is a random 128-bit key (the store keeps its SHA-256) with the nickname, the lobby it
+   sits in and the seat it holds. The client keeps the key in localStorage and sends it in every HELLO.
+   `rejoin` offers the session's running match. One live connection per session: a newer HELLO with the
+   same key closes the older socket with 4001.
+4. Heartbeat: the server sends `PING {n, rtt}` every 2 s (`rtt` = the last measured round trip); the client
+   answers `PONG {n}`. No PONG for 6 s = disconnected. RTT feeds the ping display and the client's
+   interpolation delay.
+5. Limits (D-NET-12): orders 30/s (burst 60); commander stick and camera 20/s (burst 40, excess dropped
+   quietly); chat and pings 1/s (burst 3); join-by-code and handoff claims 10/min. Invalid input earns
+   strikes: `WARNING` at 10, close 4002 at 30, one forgiven every 5 s. Frames are at most 16 KB (8 KB for
+   JSON).
 
 ## 3. Lobbies (§22.3, §18.8)
 
@@ -46,19 +56,26 @@ players x/y, password lock, in progress). `LOBBY_JOIN {code, password?}`, `LOBBY
 `LOBBY_HOST {action: kick|add_bot|remove_bot|lock|unlock|transfer|settings|force_start, ...}`.
 The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBBY_CHAT`.
 
-- All humans ready → 5 s countdown; any change of readiness cancels it. The host may force-start after
-  30 s if at least 2 players are ready.
-- The host leaving before the start migrates the host to the longest-seated human.
-- Lobby state lives in gateway memory, mirrored to Redis (`lobby:<id>`, TTL refreshed while open).
+- All connected humans ready and at least 2 players (bots count) → 5 s countdown; any change of readiness,
+  membership or settings cancels it. The host may force-start 30 s after the lobby opened if at least 2
+  humans are ready; unready humans play too.
+- The host leaving before the start migrates the host to the next human by slot order. A member whose
+  socket drops keeps the slot (shown offline) for 30 s; a HELLO with the same session puts them back.
+- Lobby state lives in the owning instance's memory, mirrored to the store (`fp:lobby:<id>` with a 60 s
+  TTL refreshed every 20 s, `fp:code:<code>`, the `fp:lobbies` set) under a lease, so the browser lists
+  every instance's lobbies and a redeploy keeps them (D-NET-17). Details: D-NET-11.
 - No joining a running match (it's a battle royale); spectators are M3+.
 
 ## 4. Match start
 
-At start the gateway spawns a worker with the `MatchInit` (seed, map, settings, players). Each human gets a
-`reconnectToken` (128-bit random; the server stores only its SHA-256) and receives
-`MATCH_START {matchId, playerId, token}` as JSON. The client stores
-`{matchId, playerId, token, serverUrl, savedAt}` in localStorage, then receives binary `MATCH_INIT`
-followed by `FULL_SYNC` and a `SNAPSHOT` every 2 ticks (10 Hz).
+At start the server builds the `MatchInit` (seed, map, settings, players: fill bots, Random map and
+factions resolved) and starts a worker. Each connected member gets `LOBBY_LEFT {reason: 'started'}`, then
+`MATCH_START {matchId, playerId, token}`, then binary `MATCH_INIT`, `FULL_SYNC` and a `SNAPSHOT` every 2
+ticks (10 Hz). **Every** join (start, REJOIN, handoff) issues a fresh 128-bit `reconnectToken` in a
+`MATCH_START` right before its `MATCH_INIT`; the server keeps only the newest token's SHA-256 (D-NET-10).
+The client stores `{matchId, playerId, token, serverUrl, savedAt}` in localStorage. Members who were
+offline at the start keep their seat: their session's `WELCOME.rejoin` offers it. Snapshot `ack` is the
+highest command `seq` received from this connection (seqs start at 1; dropped commands are acked too).
 
 ## 5. Binary encoding
 
@@ -120,28 +137,40 @@ the team has seen).
   the Abandon delay (10 min, FFA) the player is **Abandoned**: production stops, the Core stays
   killable. Teams: after 60 s teammates may take control of the base (M3, with team play).
 - The client reconnects with backoff 0.5 s, 1 s, 2 s, 4 s, then every 5 s behind a "Reconnecting…"
-  overlay, sending `REJOIN {matchId, playerId, token}` after HELLO. The server answers `MATCH_INIT` +
+  overlay, sending `REJOIN {matchId, playerId, token}` after HELLO. The seat's current token or the
+  session that owns the seat is accepted. The server answers `MATCH_START` (a new token), `MATCH_INIT` +
   `FULL_SYNC` (explored fog, visible entities, the full private state with control groups and camera,
-  the last 50 chat lines, active alerts), then deltas. Target: in control again < 3 s.
+  the last 50 chat lines, active alerts), then deltas. Target: in control again < 3 s (measured: a few
+  ms on a local network). `ERROR {code: 'unavailable'}` means the match is moving between instances:
+  retry with the backoff. `MATCH_GONE {matchId}` means it is over (or the player abandoned it): back to
+  the menu, forget the token.
 - Reopening the site shows a **Rejoin match** banner while a stored token is under 10 minutes old.
 - **Handoff:** `HANDOFF_CREATE` returns a 6-character code valid for 2 minutes; `HANDOFF_CLAIM {code}` on
   another device takes the seat and closes the old socket (code 4001).
 
 ## 8. Persistence and redeploys (§22.4, §22.5)
 
-- Every 15 s (`MATCH_SNAPSHOT_INTERVAL_S`) the worker writes a **match snapshot**: the whole `World`,
-  including its caches, and every bot's state, with `v8.serialize`, then gzip. The PRNG streams and nav
-  heaps get their prototypes back on restore. Measured: 8–11 MB raw, 0.2–0.7 MB gzipped for a 4-player
-  sandbox; a restored world continues with identical checksums.
-- Between snapshots the worker appends every applied **human** command to `match:<id>:log` as
-  `(tick, player, command)`. Bots aren't logged: their restored state reproduces their commands.
-- **Leases:** `SET match:<id>:lease <instance> NX PX 30000`, renewed every 10 s; only the lease holder
-  runs a match.
+- Every 15 s (`MATCH_SNAPSHOT_INTERVAL_S`) the worker writes a **match snapshot** (`fp:match:<id>:snap`):
+  the whole `World`, including its caches, every bot's state and the server-side viewer memory, chat
+  and alerts, with `v8.serialize`, then gzip (D-NET-7). Measured on Scrapyard Bowl at tick 8200:
+  1.7 MB raw, 0.16 MB gzipped, 7 + 8 ms to save, 5 ms to restore; a restored match continues with
+  identical checksums.
+- Every 250 ms the worker appends the **human** and presence commands applied since the last flush to
+  `fp:match:<id>:log` as one batch `{to, e: [tick, player, command][]}`; a snapshot trims the batches
+  before it (D-NET-8). Bots aren't logged: their restored state reproduces their commands.
+- **Leases:** `SET fp:match:<id>:lease <instance> NX PX 30000`, renewed every 10 s; only the lease holder
+  runs a match. Metadata (seats, token hashes, settings) is in `fp:match:<id>:meta`; `fp:matches` lists
+  running matches (D-NET-16).
 - **SIGTERM:** stop accepting lobbies and matches → pause each match → write a final snapshot → release
-  the lease → send `SERVER_MOVING` → close sockets with 1012. `/healthz` turns 503 at once.
-- **Startup:** for every match in Redis without a live lease: take the lease, restore the snapshot, replay
-  the log up to the last logged tick (bots run normally), then accept REJOINs. `/healthz` returns 200
-  only after that.
+  the lease → send `SERVER_MOVING` → close sockets with 1012. `/healthz` turns 503 at once. Lobbies are
+  mirrored and released too.
+- **Startup and every 5 s:** for every match in the store without a live lease: take the lease, restore
+  the snapshot, replay the log up to the last flushed tick (bots run normally), save. A REJOIN for a
+  match still held by the old instance waits up to 8 s for its lease. `/healthz` returns 200 only after
+  the startup pass.
+- **Drill:** `pnpm --filter @fallpoint/server drill` runs two built server processes against one Redis,
+  plays a match on the first, SIGTERMs it and checks both players resume on the second within 5 s at a
+  tick no earlier than the last one they saw (measured: ~0.6 s including the client's 0.5 s backoff).
 
 ## 9. Message catalog
 
@@ -149,9 +178,19 @@ JSON (text frames):
 
 | Client → server | Server → client |
 |---|---|
-| `HELLO`, `PONG` | `WELCOME`, `VERSION_MISMATCH`, `PING`, `ERROR {code, msg}` |
-| `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT` |
-| `REJOIN`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_END` |
+| `HELLO`, `PONG`, `SET_NAME` | `WELCOME`, `VERSION_MISMATCH`, `PING`, `ERROR {code, msg}`, `WARNING {msg}` |
+| `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT {reason}` |
+| `REJOIN`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE` |
+
+The match result itself travels in snapshots (phase `ended`, `winnerTeam`, placements); `MATCH_GONE` is
+sent when the server stops a match (5 min after the end, or when nobody is left in it, D-NET-15).
+
+Close codes: 1012 restart (reconnect to the same URL), 4000 version, 4001 replaced (handoff, another
+tab), 4002 kicked, 4003 protocol (no HELLO), 4004 unavailable, 4005 match gone.
+
+HTTP: `/healthz` (200 once ready, 503 while starting or draining), `/api/version`
+`{protocol, data, build}`, `/admin/status` (`Authorization: Bearer $ADMIN_TOKEN`: matches with tick time
+percentiles and bytes out, lobbies, connections, reconnect and kick counts, memory).
 
 Binary (`[u8 type]`):
 

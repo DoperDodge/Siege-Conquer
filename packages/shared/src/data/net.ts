@@ -15,9 +15,21 @@ export const NET = {
   /** Command token bucket per client: 30/s, burst 60 (§22.2). */
   cmdRatePerSec: 30,
   cmdBurst: 60,
-  /** Chat token bucket: 1/s with a burst of 3. */
+  /** Chat token bucket: 1/s with a burst of 3 (chat lines and map pings, in and out of matches). */
   chatRatePerSec: 1,
   chatBurst: 3,
+  /**
+   * The commander stick and camera reports have their own bucket: a client may send one every tick. Excess
+   * inputs are dropped quietly (the next one carries the same state), never counted as abuse.
+   */
+  cmdrRatePerSec: 20,
+  cmdrBurst: 40,
+  /** One strike is forgiven this often. */
+  strikeDecayMs: 5000,
+  /** A new connection must send HELLO this soon. */
+  helloTimeoutMs: 10_000,
+  /** Handoff claims and lobby joins a connection may try per minute (codes can't be guessed by brute force). */
+  codeAttemptsPerMin: 10,
   /** Invalid frames or commands before a warning, and before a kick. */
   strikesWarn: 10,
   strikesKick: 30,
@@ -61,4 +73,14 @@ export const NET = {
   commandLogFlushMs: 250,
   /** Ended matches are kept in the store this long (results screen, late rejoins). */
   endedMatchTtlSec: 600,
+  /** A seated human who hasn't connected this long after the match starts or is restored is marked offline. */
+  joinGraceMs: 10_000,
+  /** An ended match keeps running (post-match chat and stats) until its humans leave or this much time passes. */
+  endedLingerMs: 5 * 60_000,
+  /** A lobby member whose socket dropped keeps their slot this long. */
+  lobbyMemberGraceMs: 30_000,
+  /** Guest sessions (nickname, lobby seat, current match) are kept this long after their last use. */
+  sessionTtlMs: 7 * 24 * 3600_000,
+  /** A REJOIN for a match another instance still holds waits this long for the lease (redeploy overlap). */
+  leaseWaitMs: 8_000,
 } as const;

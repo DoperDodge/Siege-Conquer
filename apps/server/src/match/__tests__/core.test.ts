@@ -1,0 +1,211 @@
+import { describe, expect, it } from 'vitest';
+import '@fallpoint/shared';
+import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/view';
+import { canSee, teamCanSee, tileExplored, tileVisible } from '@fallpoint/shared/sim/visibility';
+import type { World } from '@fallpoint/shared/sim/types';
+import { MatchCore, mergeStick, type LogBatch } from '../core';
+import { compressMatch, restoreMatch } from '../persistence';
+import { firstDifference, Harness, humanMatchInit, subVisibleTo, type Seat } from './harness';
+
+/** Structure ids each team has seen at any tick so far (ground truth for ghosts). */
+class SeenTracker {
+  readonly seen = new Map<number, Set<number>>();
+  update(world: World): void {
+    for (const p of world.players) {
+      let set = this.seen.get(p.team);
+      if (!set) this.seen.set(p.team, (set = new Set()));
+      for (const s of world.structures.values()) if (teamCanSee(world, p.team, s)) set.add(s.id);
+    }
+  }
+}
+
+describe('MatchCore interest management', () => {
+  it('never sends a client anything it cannot see (no-leak fog test, §25.1)', () => {
+    const tracker = new SeenTracker();
+    const stats = { frames: 0, units: 0, structures: 0, ghosts: 0, projectiles: 0, pickups: 0, enemyUnits: 0, fogChecks: 0 };
+    const check = (seat: Seat, kind: 'init' | 'full' | 'delta', w: World) => {
+      const pid = seat.pid;
+      const team = w.players[pid].team;
+      if (kind === 'init') {
+        const p = seat.init!.patches;
+        for (let k = 0; k < p.length; k += 4) expect(tileExplored(w, team, p[k]), `patch on unexplored tile ${p[k]}`).toBe(true);
+        expect(seat.init!.info.you).toBe(pid);
+        return;
+      }
+      const v = seat.view!;
+      stats.frames++;
+      expect(v.tick).toBe(w.tick);
+      for (const u of v.units) {
+        const wu = w.units.get(u.id);
+        expect(wu, `unit ${u.id} not in world`).toBeDefined();
+        expect(canSee(w, pid, wu!), `unit ${u.id} (${wu!.def}, owner ${wu!.owner}) sent to p${pid} but not visible`).toBe(true);
+        if (wu!.inside) expect(wu!.owner).toBe(pid);
+        if (w.players[wu!.owner]?.team !== team) stats.enemyUnits++;
+        stats.units++;
+      }
+      for (const s of v.structures) {
+        const ws = w.structures.get(s.id);
+        expect(ws, `structure ${s.id} not in world`).toBeDefined();
+        expect(canSee(w, pid, ws!), `structure ${s.id} (${ws!.def}) sent to p${pid} but not visible`).toBe(true);
+        stats.structures++;
+      }
+      const seen = tracker.seen.get(team)!;
+      for (const g of v.ghosts) {
+        expect(seen.has(g.id), `ghost ${g.id} of a structure team ${team} never saw`).toBe(true);
+        expect(g.seenTick).toBeLessThanOrEqual(w.tick);
+        stats.ghosts++;
+      }
+      for (const pr of v.projectiles) {
+        expect(subVisibleTo(w, team, pr.x, pr.y), `projectile ${pr.id} in fog`).toBe(true);
+        stats.projectiles++;
+      }
+      for (const pk of v.pickups) {
+        expect(pk.beacon || subVisibleTo(w, team, pk.x, pk.y), `pickup ${pk.id} in fog`).toBe(true);
+        stats.pickups++;
+      }
+      // The client's materialized fog equals the team's fog right now.
+      if (v.fog) {
+        stats.fogChecks++;
+        const n = w.map.width * w.map.height;
+        for (let i = 0; i < n; i++) {
+          const truth = tileVisible(w, team, i) ? FOG_VISIBLE : tileExplored(w, team, i) ? FOG_EXPLORED : FOG_SHROUD;
+          if (v.fog[i] !== truth) expect(`fog[${i}] = ${v.fog[i]}`).toBe(`fog[${i}] = ${truth}`);
+        }
+      }
+      expect(v.you.cash).toBe(w.players[pid].cash);
+      for (const p of v.players) expect(Object.keys(p).sort()).toEqual(['alive', 'connected', 'id', 'placement']);
+    };
+
+    const h = new Harness(check).start(humanMatchInit(4242), [0, 1]);
+    h.attach(0);
+    h.attach(1);
+    for (let i = 0; i < 6000; i++) {
+      const t = h.core.tick;
+      if (t === 2000) h.detach(1); // 30 s offline: Autopilot, then a FULL_SYNC on return
+      if (t === 2600) h.attach(1);
+      if (t === 3000) h.core.setWeak(h.seats[0].conn, true); // 5 Hz
+      if (t === 4000) h.core.setWeak(h.seats[0].conn, false);
+      h.step();
+      tracker.update(h.core.world);
+    }
+    const w = h.core.world;
+    const secs = w.tick / 20;
+    for (const s of h.seats) console.log(`[no-leak] p${s.pid}: ${s.frames} frames, ${(s.bytes / 1024).toFixed(0)} KB, ${(s.bytes / secs / 1024).toFixed(2)} KB/s, ${s.fullSyncs} full syncs`);
+    console.log(`[no-leak] checked ${JSON.stringify(stats)}; ${w.units.size} units alive at the end; ${h.rejected} commands rejected`);
+    expect(h.rejected).toBe(0);
+    expect(stats.enemyUnits).toBeGreaterThan(100); // the armies did meet
+    expect(stats.ghosts).toBeGreaterThan(0);
+    expect(h.seats[1].fullSyncs).toBe(2);
+    expect(h.seats[0].fullSyncs).toBe(1);
+    // Weak: 5 Hz for 1000 ticks, 10 Hz otherwise (plus the FULL_SYNC).
+    expect(Math.abs(h.seats[0].frames - (1 + 1 + 5000 / 2 + 1000 / 4))).toBeLessThanOrEqual(3);
+  });
+});
+
+describe('MatchCore seats and commands', () => {
+  it('marks players online and offline, and offline when they never connect', () => {
+    const h = new Harness().start(humanMatchInit(7), [0, 1]);
+    const w = h.core.world;
+    h.attach(0);
+    for (let i = 0; i < 20; i++) h.step();
+    expect(w.players[0].connected).toBe(true);
+    expect(w.players[1].connected).toBe(true); // within the join grace
+    for (let i = 0; i < 200; i++) h.step();
+    expect(w.players[1].connected).toBe(false); // never connected: offline after 10 s
+    h.detach(0);
+    h.step();
+    expect(w.players[0].connected).toBe(false);
+    expect(w.players[0].disconnectedTick).toBeGreaterThan(0);
+    const seat = h.attach(1);
+    h.step();
+    expect(w.players[1].connected).toBe(true);
+    expect(seat.fullSyncs).toBe(1);
+    // A second connection for the same seat replaces the first.
+    const before = seat.conn;
+    h.attach(1);
+    expect(seat.conn).not.toBe(before);
+    h.core.commands(before, 50, [{ t: 'chat', text: 'ghost', team: false }]); // the old connection is gone
+    h.step();
+    expect(w.players[1].connected).toBe(true);
+    expect(h.core.takeLog().e.some(([, , c]) => c.t === 'chat')).toBe(false);
+  });
+
+  it('acks applied commands and merges commander stick inputs per tick', () => {
+    const h = new Harness().start(humanMatchInit(8), [0, 1]);
+    const seat = h.attach(0);
+    h.attach(1);
+    h.core.takeLog();
+    h.core.commands(seat.conn, 1, [{ t: 'cmdr', fx: 100, fy: 0, boost: false, mineTile: 77 }, { t: 'camera', x: 1000, y: 1000 }]);
+    h.core.commands(seat.conn, 3, [{ t: 'cmdr', fx: 0, fy: -100, boost: true }]);
+    h.core.step();
+    const log = h.core.takeLog();
+    const sticks = log.e.filter(([, , c]) => c.t === 'cmdr');
+    expect(sticks.length).toBe(1);
+    expect(sticks[0][2]).toEqual({ t: 'cmdr', fx: 0, fy: -100, boost: true, mineTile: 77 });
+    expect(log.e.some(([, , c]) => c.t === 'camera')).toBe(true);
+    const cm = h.core.world.players[0].cmdr;
+    expect([cm.fx, cm.fy, cm.boost]).toEqual([0, -100, true]);
+    for (let i = 0; i < 2; i++) h.core.step();
+    expect(seat.lastAck).toBe(3);
+    expect(mergeStick({ t: 'cmdr', fx: 1, fy: 2, boost: false, fireX: 5, fireY: 6 }, { t: 'cmdr', fx: 3, fy: 4, boost: true, fireX: null, fireY: null })).toEqual({
+      t: 'cmdr',
+      fx: 3,
+      fy: 4,
+      boost: true,
+      fireX: null,
+      fireY: null,
+    });
+  });
+
+  it('keeps recent chat and alerts for a rejoin', () => {
+    const h = new Harness().start(humanMatchInit(9), [0, 1]);
+    const a = h.attach(0);
+    h.attach(1);
+    h.core.commands(a.conn, 1, [{ t: 'chat', text: 'gl hf', team: false }]);
+    h.core.commands(a.conn, 2, [{ t: 'ping_mark', x: 5000, y: 5000 }]);
+    h.step();
+    h.step();
+    h.detach(1);
+    const b = h.attach(1);
+    expect(b.init!.chat.map((e) => (e.t === 'chat' ? e.text : ''))).toEqual(['gl hf']);
+    expect(b.init!.alerts.length).toBe(0); // p0's ping is for p0's team only
+    h.detach(0);
+    const a2 = h.attach(0);
+    expect(a2.init!.alerts.some((e) => e.t === 'ping')).toBe(true);
+  });
+});
+
+describe('MatchCore persistence', () => {
+  it('restores a snapshot, replays the command log and continues identically', async () => {
+    const h = new Harness().start(humanMatchInit(31337), [0, 1]);
+    h.attach(0);
+    h.attach(1);
+    const batches: LogBatch[] = [];
+    let blob: Uint8Array | null = null;
+    for (let i = 0; i < 4000; i++) {
+      const t = h.core.tick;
+      if (t === 1500) h.detach(1);
+      if (t === 2300) h.attach(1);
+      h.step();
+      if (h.core.tick % 5 === 0) batches.push(h.core.takeLog()); // every 250 ms
+      if (h.core.tick === 3000) {
+        batches.push(h.core.takeLog());
+        blob = await compressMatch(h.core.save(Date.now()));
+      }
+    }
+    batches.push(h.core.takeLog());
+    expect(batches.reduce((n, b) => n + b.e.length, 0)).toBeGreaterThan(50);
+    const frames: number[] = [];
+    const restored = MatchCore.restore(restoreMatch(blob!), batches, { frame: (c) => frames.push(c) });
+    expect(restored.tick).toBe(h.core.tick);
+    expect(restored.sim.checksum()).toBe(h.core.sim.checksum());
+    expect(firstDifference(restored.world, h.core.world)).toBe(null);
+    expect(frames.length).toBe(0); // replay sends nothing
+    // Both seats get the join grace; one reconnects, the other is marked offline after it.
+    restored.attach(7, 0);
+    expect(frames.length).toBe(2); // MATCH_INIT + FULL_SYNC
+    for (let i = 0; i < 220; i++) restored.step();
+    expect(restored.world.players[0].connected).toBe(true);
+    expect(restored.world.players[1].connected).toBe(false);
+  });
+});
