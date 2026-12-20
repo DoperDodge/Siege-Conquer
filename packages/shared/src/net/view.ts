@@ -27,6 +27,7 @@ import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
 import type { MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { QUEUE_CATEGORIES } from '../sim/types';
+import type { TargetPriority } from '../sim/targeting';
 import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
@@ -34,7 +35,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 6;
+export const VIEW_VERSION = 7;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -245,6 +246,10 @@ export interface StructureView {
   rallyX: number;
   rallyY: number;
   rallyTarget: number;
+  /** Own crafters: who gets inputs first when they're scarce, 0 Low · 1 Normal · 2 High (§8.5); 1 when not yours. */
+  priority: number;
+  /** Own turrets: what they shoot first (§10.2); 'nearest' when not yours. */
+  targeting: TargetPriority;
 }
 
 /** Last-known enemy structure in fog (§12.4). Never sent for Fog Disciple structures (the sim forgets them). */
@@ -907,8 +912,12 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   let rallyX = 0;
   let rallyY = 0;
   let rallyTarget = 0;
+  let priority = 1;
+  let targeting: TargetPriority = 'nearest';
   if (own) {
     gridId = s.gridId;
+    priority = s.priority;
+    targeting = s.targeting;
     satisfaction = Math.floor(s.satisfaction / 1000);
     if (s.satisfaction < 1_000_000) flags |= SF.LOW_POWER;
     if (mainGrid !== 0 && s.gridId !== mainGrid && s.state === 'active') flags |= SF.ISOLATED;
@@ -945,6 +954,8 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
     rallyX,
     rallyY,
     rallyTarget,
+    priority,
+    targeting,
   };
 }
 

@@ -38,8 +38,8 @@ const UNIT = schema(
   { id: 0, owner: 0, def: '', x: 0, y: 0, facing: 0, turret: 0, hp: 0, maxHp: 0, rank: 0, flags: 0, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 },
 );
 const STRUCTURE = schema(
-  [['hp', N], ['progress', N], ['flags', X], ['target', N], ['shield', N], ['capture', N], ['satisfaction', N], ['state', S], ['links', V], ['gridId', N], ['rallyX', N], ['rallyY', N], ['rallyTarget', N], ['maxHp', N], ['owner', N], ['def', S], ['tx', N], ['ty', N], ['w', N], ['h', N], ['rot', N], ['site', S]],
-  { id: 0, owner: 0, def: '', tx: 0, ty: 0, w: 0, h: 0, rot: 0, state: 'active', progress: 0, hp: 0, maxHp: 0, flags: 0, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: -1, satisfaction: -1, rallyX: 0, rallyY: 0, rallyTarget: 0 },
+  [['hp', N], ['progress', N], ['flags', X], ['target', N], ['shield', N], ['capture', N], ['satisfaction', N], ['state', S], ['links', V], ['gridId', N], ['rallyX', N], ['rallyY', N], ['rallyTarget', N], ['maxHp', N], ['owner', N], ['def', S], ['tx', N], ['ty', N], ['w', N], ['h', N], ['rot', N], ['site', S], ['priority', N], ['targeting', S]],
+  { id: 0, owner: 0, def: '', tx: 0, ty: 0, w: 0, h: 0, rot: 0, state: 'active', progress: 0, hp: 0, maxHp: 0, flags: 0, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: -1, satisfaction: -1, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' },
 );
 const GHOST = schema(
   [['hp', N], ['seenTick', N], ['stale', B], ['state', S], ['maxHp', N], ['owner', N], ['def', S], ['tx', N], ['ty', N], ['w', N], ['h', N]],

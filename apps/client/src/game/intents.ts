@@ -10,6 +10,7 @@
 
 import type { SidebarTab } from '@fallpoint/shared';
 import type { QueueCategory, Stance } from '@fallpoint/shared';
+import type { StructureView } from '@fallpoint/shared/net/index';
 import type { InputMode } from './state';
 
 export type AbilitySlot = 'Q' | 'E' | 'T' | 'Z' | 'X' | 'C';
@@ -67,9 +68,13 @@ export type Intent =
   | { t: 'Sell'; ids?: number[] }
   /** Toggle repair on structures (ids, or the selection). */
   | { t: 'Repair'; ids?: number[]; on?: boolean }
-  /** Water toggles (§8.3 Water Boost on drills, §8.9 Coolant on turrets) on the eligible ids, or the selection;
-   * `on` omitted = turn on unless all of them already are. */
-  | { t: 'Config'; key: 'coolant' | 'waterBoost'; ids?: number[]; on?: boolean }
+  /** Structure toggles on the eligible ids, or the selection: Coolant (turrets, §8.9), Water Boost (drills, §8.3),
+   * power on/off (crafters, §8.5); `on` omitted = turn on unless all of them already are. */
+  | { t: 'Config'; key: 'coolant' | 'waterBoost' | 'on'; ids?: number[]; on?: boolean }
+  /** Crafter priority (§8.5): 0 Low · 1 Normal · 2 High; omitted = the step after the first one's. */
+  | { t: 'Config'; key: 'priority'; ids?: number[]; value?: 0 | 1 | 2 }
+  /** Turret targeting priority (§10.2); omitted = the next mode after the first one's. */
+  | { t: 'Config'; key: 'targeting'; ids?: number[]; value?: StructureView['targeting'] }
   /** Core tier upgrade ('core' / 'core_cancel') or research on its host structure (Sweep, Detection Suite...). */
   | { t: 'Upgrade'; upgrade: string; id?: number }
   /** Pause/resume building (phone ⏸) or a production category. */

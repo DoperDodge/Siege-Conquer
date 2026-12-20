@@ -85,7 +85,7 @@ function unit(id: number, owner: number, def: string, tx: number, ty: number, fl
 }
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, state: StructureView['state'] = 'active'): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state, progress: 1000, hp: 1, maxHp: 1, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0 };
+  return { id, owner, def, tx, ty, w, h, rot: 0, state, progress: 1000, hp: 1, maxHp: 1, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' };
 }
 
 function view(tick: number): ViewSnapshot {

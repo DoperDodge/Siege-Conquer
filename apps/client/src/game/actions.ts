@@ -32,11 +32,11 @@ export interface ActionWorld {
   readonly structures: ReadonlyMap<number, StructureView>;
 }
 
-export type ActionKind = 'unload' | 'core' | 'core_cancel' | 'research' | 'coolant' | 'water';
+export type ActionKind = 'unload' | 'core' | 'core_cancel' | 'research' | 'coolant' | 'water' | 'power' | 'priority' | 'targeting';
 
 export interface SelAction {
   kind: ActionKind;
-  /** Stable per button: 'unload', 'core', 'coolant', 'water', 'research:<id>'. */
+  /** Stable per button: 'unload', 'core', 'coolant', 'water', 'power', 'priority', 'targeting', 'research:<id>'. */
   key: string;
   /** Button label (fits a ~56 px slot). */
   label: string;
@@ -63,6 +63,9 @@ export interface SelAction {
   tier: number;
   /** Toggles: the effect while on, e.g. '+30% FIRE RATE'. */
   effect: string;
+  /** Cycles (priority, targeting): the current setting ('MIXED' for a group that differs) and the one a press picks. */
+  value: string;
+  next: string;
   intent: Intent;
 }
 
@@ -76,6 +79,42 @@ export function canWaterBoost(def: string): boolean {
   if (!hasStructureDef(def)) return false;
   const d = structureDef(def);
   return !!d.extractor && !d.placeOn && !d.extractor.outputs.includes('water');
+}
+
+/** Crafters have an on/off toggle and a priority for scarce inputs (§8.5). */
+export function isCrafter(def: string): boolean {
+  return hasStructureDef(def) && !!structureDef(def).crafter;
+}
+
+type Targeting = StructureView['targeting'];
+/** §10.2's targeting priorities, in the order a press steps through them. */
+export const TARGETING_ORDER: readonly Targeting[] = ['nearest', 'strongest', 'weakest', 'infantry', 'vehicles', 'air'];
+const TARGETING_NAME: Record<Targeting, string> = { nearest: 'NEAREST', strongest: 'STRONGEST', weakest: 'WEAKEST', infantry: 'INFANTRY FIRST', vehicles: 'VEHICLES FIRST', air: 'AIR FIRST' };
+const PRIORITY_NAME = ['LOW', 'NORMAL', 'HIGH'] as const;
+
+/**
+ * The targeting modes that change what these turrets pick (sim/targeting.ts `prefers`): Infantry / Vehicles First need
+ * one that hits ground; Air First needs one that hits both air and ground (a Flak Array only ever sees aircraft).
+ */
+export function targetingModes(defs: Iterable<string>): Targeting[] {
+  let both = false;
+  let ground = false;
+  for (const d of defs) {
+    const w = hasStructureDef(d) ? structureDef(d).turret : undefined;
+    both ||= !!w?.targetsAir && !!w.targetsGround;
+    ground ||= !!w?.targetsGround;
+  }
+  return TARGETING_ORDER.filter((t) => (t === 'air' ? both : t === 'infantry' || t === 'vehicles' ? ground : true));
+}
+
+/** The mode after `t` among `modes` (wrapping; an unlisted mode goes to the first). */
+export function nextTargeting(t: Targeting, modes: readonly Targeting[] = TARGETING_ORDER): Targeting {
+  return modes[(modes.indexOf(t) + 1) % modes.length] ?? 'nearest';
+}
+
+/** Crafter priority steps Normal → High → Low → Normal. */
+export function nextPriority(p: number): 0 | 1 | 2 {
+  return p === 1 ? 2 : p === 2 ? 0 : 1;
 }
 
 /** Own units inside each of `hosts` (transports or buildings), from the `inside` field of own units. */
@@ -133,7 +172,7 @@ export function shortfall(view: ViewSnapshot, cost: Cost): string {
 }
 
 function action(kind: ActionKind, key: string, label: string, title: string, intent: Intent): SelAction {
-  return { kind, key, label, title, desc: '', cost: null, on: false, reason: '', note: '', brief: '', progress: -1, count: 0, capacity: 0, transport: false, tier: 0, effect: '', intent };
+  return { kind, key, label, title, desc: '', cost: null, on: false, reason: '', note: '', brief: '', progress: -1, count: 0, capacity: 0, transport: false, tier: 0, effect: '', value: '', next: '', intent };
 }
 
 /**
@@ -245,9 +284,10 @@ export function structureActions(w: ActionWorld, s: StructureView, out: SelActio
     a.reason = s.state !== 'active' ? 'NOT BUILT YET' : techReason(w, u.tier) || shortfall(v, u.cost);
     out.push(a);
   }
-  // Water toggles.
-  if (canCoolant(s.def)) out.push(coolant(v, [s], !!(s.flags & SF.COOLANT)));
+  // Water toggles, turret targeting, crafter power and priority.
+  if (canCoolant(s.def)) out.push(coolant(v, [s], !!(s.flags & SF.COOLANT)), targeting([s]));
   if (canWaterBoost(s.def)) out.push(waterBoost(v, [s], !!(s.flags & SF.WATER_BOOST)));
+  if (isCrafter(s.def)) out.push(power([s]), priority([s]));
   return out;
 }
 
@@ -275,11 +315,48 @@ function waterBoost(v: ViewSnapshot, ss: StructureView[], on: boolean): SelActio
   return a;
 }
 
-/** Several structures: Coolant / Water Boost for every eligible one (on = all of them on). */
+/**
+ * Several structures: each setting over every eligible one (a toggle is on when all of them are; a cycle steps on
+ * from the first one's setting and sets them all).
+ */
 function groupToggles(w: ActionWorld, structs: StructureView[], out: SelAction[]): void {
   const v = w.view!;
-  const turrets = structs.filter((s) => s.owner === w.me && s.state !== 'plan' && canCoolant(s.def));
-  const drills = structs.filter((s) => s.owner === w.me && s.state !== 'plan' && canWaterBoost(s.def));
-  if (turrets.length) out.push(coolant(v, turrets, turrets.every((s) => s.flags & SF.COOLANT)));
+  const mine = (ok: (def: string) => boolean) => structs.filter((s) => s.owner === w.me && s.state !== 'plan' && ok(s.def));
+  const turrets = mine(canCoolant);
+  const drills = mine(canWaterBoost);
+  const crafters = mine(isCrafter);
+  if (turrets.length) out.push(coolant(v, turrets, turrets.every((s) => s.flags & SF.COOLANT)), targeting(turrets));
   if (drills.length) out.push(waterBoost(v, drills, drills.every((s) => s.flags & SF.WATER_BOOST)));
+  if (crafters.length) out.push(power(crafters), priority(crafters));
+}
+
+function power(ss: StructureView[]): SelAction {
+  const on = ss.every((s) => !(s.flags & SF.OFF));
+  const a = action('power', 'power', 'POWER', 'POWER', { t: 'Config', key: 'on', ids: ss.map((s) => s.id), on: !on });
+  a.on = on;
+  a.desc = 'Shut a crafter down to stop it using inputs and power; turn it back on any time.';
+  a.brief = on ? 'SHUT DOWN TO FREE ITS POWER' : 'NOT CRAFTING WHILE SHUT DOWN';
+  return a;
+}
+
+function priority(ss: StructureView[]): SelAction {
+  const p = ss[0].priority;
+  const next = nextPriority(p);
+  const a = action('priority', 'priority', 'PRIORITY', 'CRAFTING PRIORITY', { t: 'Config', key: 'priority', ids: ss.map((s) => s.id), value: next });
+  a.value = ss.every((s) => s.priority === p) ? PRIORITY_NAME[p] ?? 'NORMAL' : 'MIXED';
+  a.next = PRIORITY_NAME[next];
+  a.desc = 'When inputs run short, High crafters take them before Normal ones, and Normal before Low.';
+  a.brief = 'HIGH GETS SCARCE INPUTS FIRST';
+  return a;
+}
+
+function targeting(ss: StructureView[]): SelAction {
+  const t = ss[0].targeting;
+  const next = nextTargeting(t, targetingModes(ss.map((s) => s.def)));
+  const a = action('targeting', 'targeting', 'TARGET', 'TARGETING', { t: 'Config', key: 'targeting', ids: ss.map((s) => s.id), value: next });
+  a.value = ss.every((s) => s.targeting === t) ? TARGETING_NAME[t] : 'MIXED';
+  a.next = TARGETING_NAME[next];
+  a.desc = 'What it shoots first: the nearest enemy, the strongest, the weakest, or infantry, vehicles or aircraft first.';
+  a.brief = `NEXT: ${a.next}`;
+  return a;
 }

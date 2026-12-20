@@ -22,7 +22,7 @@ import { getArt } from '../assets/art';
 import { selectionActions, type SelAction } from '../game/actions';
 import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
-import { actionTooltip, leadLine } from './actions';
+import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
 import { cooldownFrac, fmtInt, orderSelection, wipeStep, type SelectionEntry } from './model';
@@ -767,27 +767,29 @@ export class SelectionPanel {
   }
 
   /** The structure detail line (and the Core upgrade's progress bar after it); rebuilt only when it changes. */
-  private updateDetail(lead: { text: string; color: number; progress: number } | null): void {
-    const dk = lead ? `${lead.text}|${lead.color}|${Math.floor(lead.progress * 100)}` : '';
+  private updateDetail(lead: LeadLines | null): void {
+    const dk = lead ? `${lead.lines.map((l) => `${l.text}:${l.color}`).join('|')}|${Math.floor(lead.progress * 100)}` : '';
     if (dk === this.detailKey) return;
     this.detailKey = dk;
     this.detail.visible = !!lead;
     this.detailBarBg.visible = this.detailBar.visible = false;
     if (!lead) return;
     const s = this.sel!;
-    const text = lead.text
-      .split('\n')
-      .map((l) => fitWidth(l, 236 - s.detail.x - 3))
-      .join('\n');
-    this.detail.setText(text, lead.color);
+    const w = 236 - s.detail.x - 3;
+    const lines = lead.lines.map((l) => ({ text: fitWidth(l.text, w), color: l.color }));
+    this.detail.setSegments(
+      lines.map((l, i) => ({ text: i < lines.length - 1 ? `${l.text}\n` : l.text, color: l.color })),
+      dk,
+    );
     if (lead.progress < 0) return;
-    const x0 = this.ox + s.detail.x + textWidth(text) + 4;
-    const w = this.ox + 236 - 3 - x0;
-    if (w < 12) return;
+    const x0 = this.ox + s.detail.x + textWidth(lines[0].text) + 4;
+    const bw = this.ox + 236 - 3 - x0;
+    if (bw < 12) return;
     const y = this.oy + s.detail.y + 2;
-    this.detailBarBg.place(x0, y, w, 3);
-    this.detailBar.place(x0, y, Math.round(w * lead.progress), 3);
+    this.detailBarBg.place(x0, y, bw, 3);
+    this.detailBar.place(x0, y, Math.round(bw * lead.progress), 3);
   }
+
 }
 
 // ------------------------------------------------------------------------------------------ groups

@@ -4,9 +4,9 @@
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
 import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
-import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type UnitView } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { orbitArea, orbitFit } from '../hud/layout';
-import { canCoolant, canWaterBoost, insideCounts } from './actions';
+import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
@@ -461,15 +461,26 @@ export class GameController {
       case 'Unload':
         return this.unload(i.ids ?? [...st.selection]);
       case 'Config': {
-        // Water toggles (D-CLIENT-30): the eligible structures only; `on` omitted = on unless all of them are.
-        const eligible = i.key === 'coolant' ? canCoolant : canWaterBoost;
+        // Structure settings (D-CLIENT-30, D-CLIENT-31) on the eligible structures only.
+        const eligible = i.key === 'coolant' || i.key === 'targeting' ? canCoolant : i.key === 'waterBoost' ? canWaterBoost : isCrafter;
         const ids = (i.ids ?? this.selectedOwnStructures()).filter((id) => {
           const s = c.structures.get(id);
           return !!s && s.owner === c.me && s.state !== 'plan' && eligible(s.def);
         });
         if (!ids.length) return;
-        const flag = i.key === 'coolant' ? SF.COOLANT : SF.WATER_BOOST;
-        const on = i.on ?? !ids.every((id) => (c.structures.get(id)!.flags & flag) !== 0);
+        const first = c.structures.get(ids[0])!;
+        if (i.key === 'priority') {
+          c.send({ t: 'config', ids, key: 'priority', value: i.value ?? nextPriority(first.priority) });
+          return;
+        }
+        if (i.key === 'targeting') {
+          const modes = targetingModes(ids.map((id) => c.structures.get(id)!.def));
+          c.send({ t: 'config', ids, key: 'targeting', value: i.value ?? nextTargeting(first.targeting, modes) });
+          return;
+        }
+        // Toggles: `on` omitted = on unless all of them already are.
+        const isOn = (s: StructureView) => (i.key === 'on' ? !(s.flags & SF.OFF) : (s.flags & (i.key === 'coolant' ? SF.COOLANT : SF.WATER_BOOST)) !== 0);
+        const on = i.on ?? !ids.every((id) => isOn(c.structures.get(id)!));
         c.send({ t: 'config', ids, key: i.key, value: on });
         return;
       }

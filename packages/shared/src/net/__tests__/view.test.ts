@@ -190,7 +190,7 @@ describe('buildView', () => {
     expect(me.you.exile).toBeNull();
   });
 
-  it('own passengers name their host; Coolant / Water Boost are own-only flags; both survive the codec (D-CLIENT-30)', () => {
+  it('own passengers name their host; Coolant / Water Boost / priority / targeting are own-only; all survive the codec (D-CLIENT-30, D-CLIENT-31)', () => {
     const sim = makeSim();
     const w = sim.world;
     for (let i = 0; i < 4; i++) sim.step();
@@ -203,6 +203,8 @@ describe('buildView', () => {
     sky.passengers.push(r.id);
     const turret = addStructure(w, 'spark', 0, core0.tx + 8, core0.ty + 6, 0, 'active');
     turret.coolant = true;
+    turret.targeting = 'air';
+    turret.priority = 2;
     const drill = addStructure(w, 'mechanical_drill', 0, core0.tx + 10, core0.ty + 6, 0, 'active');
     drill.waterBoost = true;
     const scout = spawnUnit(w, 'rifleman', 1, turret.x + 2 * SUB_PER_TILE, turret.y);
@@ -214,6 +216,7 @@ describe('buildView', () => {
     expect(rv.inside).toBe(sky.id);
     expect(rv.flags & UF.INSIDE).toBeTruthy();
     expect(me.units.find((u) => u.id === sky.id)!.inside).toBe(0);
+    expect(me.structures.find((s) => s.id === turret.id)!).toMatchObject({ targeting: 'air', priority: 2 });
     expect(me.structures.find((s) => s.id === turret.id)!.flags & SF.COOLANT).toBeTruthy();
     expect(me.structures.find((s) => s.id === drill.id)!.flags & SF.WATER_BOOST).toBeTruthy();
     // The enemy scout sees the turret and the Skylifter, but not the toggle or the passenger.
@@ -221,11 +224,14 @@ describe('buildView', () => {
     const tv = them.structures.find((s) => s.id === turret.id)!;
     expect(tv).toBeDefined();
     expect(tv.flags & SF.COOLANT).toBe(0);
+    expect(tv).toMatchObject({ targeting: 'nearest', priority: 1 });
     expect(them.units.some((u) => u.id === r.id)).toBe(false);
     // Through the codec.
     const got = new SnapshotDecoder().decode(new SnapshotEncoder().encode(me, 1).bytes).view;
     expect(got.units.find((u) => u.id === r.id)!.inside).toBe(sky.id);
     expect(got.structures.find((s) => s.id === drill.id)!.flags & SF.WATER_BOOST).toBeTruthy();
+    expect(got.structures.find((s) => s.id === turret.id)!).toMatchObject({ targeting: 'air', priority: 2 });
+    expect(got.structures.find((s) => s.id === drill.id)!).toMatchObject({ targeting: 'nearest', priority: 1 });
   });
 
   describe('drop phase (§4.1, §4.3, §14.2 Drop Intel)', () => {

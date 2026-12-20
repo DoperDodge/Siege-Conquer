@@ -25,6 +25,8 @@ export function actionTooltip(a: SelAction, hotkey = ''): TooltipSpec {
   // Toggles: the hint and what to do about it (no water: build a pump); others: the hint.
   if (a.note) lines.push({ text: a.kind === 'coolant' || a.kind === 'water' ? `${a.note}: ${a.brief}` : a.note, color: INK.warn });
   if (a.kind === 'coolant' || a.kind === 'water') lines.push({ text: a.on ? 'Click to turn it off.' : 'Click to turn it on.', color: INK.dim });
+  if (a.kind === 'power') lines.push({ text: a.on ? 'Click to shut it down.' : 'Click to turn it back on.', color: INK.dim });
+  if (a.kind === 'priority' || a.kind === 'targeting') lines.push({ text: `Click for ${a.next}.`, color: INK.dim });
   return { title: hotkey ? `${a.title} (${hotkey})` : a.title, lines };
 }
 
@@ -47,27 +49,41 @@ export function actionLine(a: SelAction): { text: string; color: number } {
       if (!a.on) return { text: `${name} OFF`, color: INK.dim };
       return a.note ? { text: `${name} ON: ${a.note}`, color: INK.warn } : { text: `${name} ON: ${a.effect}`, color: INK.good };
     }
+    case 'power':
+      return a.on ? { text: 'POWER ON', color: INK.good } : { text: 'SHUT DOWN', color: INK.warn };
+    case 'priority':
+      return { text: `PRIORITY: ${a.value}`, color: a.value === 'HIGH' ? INK.good : a.value === 'LOW' ? INK.dim : INK.text };
+    case 'targeting':
+      return { text: `TARGET: ${a.value}`, color: INK.text };
   }
+}
+
+export interface LeadLines {
+  /** One or two lines, each with its colour. */
+  lines: { text: string; color: number }[];
+  /** The Core upgrade's progress 0..1 (a bar after the first line), else −1. */
+  progress: number;
 }
 
 /**
  * The selection panel's detail text for a structure's actions: the Core upgrade first, then a garrison, research (one
- * line per option, or the one reason they share), toggles.
+ * line per option, or the one reason they share), else its settings (toggles and cycles, one line each, two at most).
  */
-export function leadLine(actions: readonly SelAction[]): { text: string; color: number; progress: number } | null {
+export function leadLine(actions: readonly SelAction[]): LeadLines | null {
   const core = actions.find((a) => a.kind === 'core' || a.kind === 'core_cancel');
-  if (core) return { ...actionLine(core), progress: core.progress };
+  if (core) return { lines: [actionLine(core)], progress: core.progress };
   const un = actions.find((a) => a.kind === 'unload');
-  if (un) return { ...actionLine(un), progress: -1 };
+  if (un) return { lines: [actionLine(un)], progress: -1 };
   const rs = actions.filter((a) => a.kind === 'research');
   if (rs.length) {
-    const blocked = rs.every((a) => a.reason);
-    if (blocked && rs.every((a) => a.reason === rs[0].reason)) return { text: rs[0].reason, color: INK.bad, progress: -1 };
-    return { text: rs.map((a) => `${a.label}: ${a.reason || costText(a.cost!)}`).join('\n'), color: blocked ? INK.bad : INK.accent, progress: -1 };
+    if (rs.every((a) => a.reason === rs[0].reason) && rs[0].reason) return { lines: [{ text: rs[0].reason, color: INK.bad }], progress: -1 };
+    return { lines: rs.slice(0, 2).map((a) => ({ text: `${a.label}: ${a.reason || costText(a.cost!)}`, color: a.reason ? INK.bad : INK.accent })), progress: -1 };
   }
-  const t = actions.find((a) => a.kind === 'coolant' || a.kind === 'water');
-  return t ? { ...actionLine(t), progress: -1 } : null;
+  const settings = actions.filter((a) => SETTINGS.has(a.kind)).slice(0, 2);
+  return settings.length ? { lines: settings.map(actionLine), progress: -1 } : null;
 }
+
+const SETTINGS: ReadonlySet<SelAction['kind']> = new Set(['coolant', 'water', 'targeting', 'power', 'priority']);
 
 // ------------------------------------------------------------------------------------------ phone structure card
 const MAX_ROWS = 4;
@@ -84,7 +100,7 @@ export function cardLine(a: SelAction): { text: string; color: number } {
   return actionLine(a);
 }
 
-interface CardMode {
+export interface CardMode {
   cols: 1 | 2;
   title: boolean;
   pad: number;
@@ -92,15 +108,31 @@ interface CardMode {
   maxLines: number;
 }
 
-/** Tried in order; the first whose height fits the card area is used (the last one always is). */
+/**
+ * Tried in order: the first that shows every row within the card area's height is used; failing that, the one that
+ * shows the most rows (a short landscape area takes four settings only as two columns without the title).
+ */
 const CARD_MODES: readonly CardMode[] = [
   { cols: 1, title: true, pad: PAD, maxLines: 3 },
   { cols: 1, title: true, pad: PAD, maxLines: 2 },
   { cols: 1, title: false, pad: 3, maxLines: 2 },
   { cols: 2, title: true, pad: PAD, maxLines: 2 },
+  { cols: 2, title: false, pad: 3, maxLines: 2 },
 ];
 
-interface CardPlan {
+/** The card plan for these rows: the first mode that shows them all and fits, else the one showing the most. */
+export function pickPlan(texts: readonly { line: string; brief: string }[], need: number, area: Rect, rows: number, titleW: number): CardPlan {
+  let best: CardPlan | null = null;
+  for (const m of CARD_MODES) {
+    const p = planCard(m, texts, need, area, rows, titleW);
+    if (p.h > area.h) continue;
+    if (p.shown === rows) return p;
+    if (!best || p.shown > best.shown) best = p;
+  }
+  return best ?? planCard(CARD_MODES[CARD_MODES.length - 1], texts, need, area, rows, titleW);
+}
+
+export interface CardPlan {
   mode: CardMode;
   colW: number;
   w: number;
@@ -135,14 +167,35 @@ function planCard(mode: CardMode, texts: readonly { line: string; brief: string 
 
 /** Up to `max` lines: the state line (wrapped only when there's room for three), then the brief; a cut ends in '.'. */
 function cardLines(line: string, brief: string, w: number, max: number): string[] {
-  const head = textWidth(line) <= w ? [line] : max >= 3 ? wrapWidth(line, w).slice(0, 2) : [fitWidth(line, w)];
-  const out = head.map((l) => fitWidth(l, w));
+  const head = textWidth(line) <= w ? [line] : max >= 3 ? wrapWidth(line, w).slice(0, 2) : [fitWords(line, w)];
+  const out = head.map((l) => fitWords(l, w));
   const room = max - out.length;
   if (!brief || room <= 0) return out;
   const b = wrapWidth(brief, w);
-  if (b.length <= room) out.push(...b.map((l) => fitWidth(l, w)));
-  else out.push(...b.slice(0, room - 1), fitWidth(b.slice(room - 1).join(' '), w));
+  if (b.length <= room) out.push(...b.map((l) => fitWords(l, w)));
+  else out.push(...b.slice(0, room - 1), fitWords(b.slice(room - 1).join(' '), w));
   return out;
+}
+
+/** Words a cut line shouldn't end on. */
+const DANGLING = new Set(['A', 'AN', 'THE', 'AND', 'OR', 'FOR', 'TO', 'OF', 'IN', 'ON', 'AT', 'BY', 'AS', 'WITH', 'WITHIN', 'WHILE']);
+
+/**
+ * `text` cut to `w` px at a word boundary, ending in '.'. A number cut off from its unit goes too, then a label cut
+ * off from its number, then any connecting words left at the end ('+30% FIRE RATE.' rather than
+ * '+30% FIRE RATE, 0.5.'; 'T2: 12,000 HP.' rather than 'T2: 12,000 HP, SUPPLY.'; 'BUILD A PUMP.' rather than
+ * 'BUILD A PUMP OR.'). Mid-word only when not even the first word fits.
+ */
+export function fitWords(text: string, w: number): string {
+  if (textWidth(text) <= w) return text;
+  const words = text.split(' ');
+  const cut = (n: number) => `${words.slice(0, n).join(' ').replace(/[,;:]$/, '')}.`;
+  let n = 0;
+  while (n < words.length && textWidth(cut(n + 1)) <= w) n++;
+  if (n >= 2 && n < words.length && /\d$/.test(words[n - 1])) n--;
+  if (n >= 2 && n < words.length && /^[$+-]?\d/.test(words[n]) && !/[,;:]$/.test(words[n - 1])) n--;
+  while (n >= 2 && n < words.length && DANGLING.has(words[n - 1].toUpperCase())) n--;
+  return n ? cut(n) : fitWidth(text, w);
 }
 
 export class StructCard {
@@ -237,11 +290,12 @@ export class StructCard {
     if (n > 1) title = `${n} STRUCTURES`;
     // Rebuild the text and buttons only when something shown changed.
     let key = `${title}|${n}`;
-    for (const a of acts) key += `|${a.key}:${a.label}:${a.on ? 1 : 0}:${a.reason}:${a.note}:${a.brief}:${a.count}:${Math.floor(a.progress * 100)}`;
+    for (const a of acts) key += `|${a.key}:${a.label}:${a.on ? 1 : 0}:${a.reason}:${a.note}:${a.brief}:${a.value}:${a.count}:${Math.floor(a.progress * 100)}`;
     if (key === this.key) return;
     this.key = key;
-    // Rows stack upward from the command card's bottom. The first layout that fits the area wins: one column with
-    // three-line rows (the brief wraps), with two-line rows, the same without the title, then two columns.
+    // Rows stack upward from the command card's bottom, in the first layout that shows them all within the area: one
+    // column with three-line rows (the brief wraps), with two-line rows, the same without the title, then two columns
+    // with and without it (pickPlan).
     const an = this.anchor;
     const area = this.area;
     const rows = Math.min(MAX_ROWS, acts.length);
@@ -254,12 +308,7 @@ export class StructCard {
       texts.push({ line: l.text, color: l.color, brief });
       need = Math.max(need, textWidth(l.text), textWidth(brief));
     }
-    let plan: CardPlan | null = null;
-    for (const m of CARD_MODES) {
-      plan = planCard(m, texts, need, area, rows, textWidth(title));
-      if (plan.h <= area.h) break;
-    }
-    const p = plan!;
+    const p = pickPlan(texts, need, area, rows, textWidth(title));
     const w = Math.min(area.w, Math.max(Math.min(an.w, area.w), p.w));
     const r = { x: this.mirrored ? area.x + area.w - w : area.x, y: an.y + an.h - p.h, w, h: p.h };
     this.shownRect = r;

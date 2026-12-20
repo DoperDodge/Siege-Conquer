@@ -10,8 +10,11 @@ import { GameClient } from '../../game/client';
 import { GameController } from '../../game/controller';
 import type { Intent } from '../../game/intents';
 import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
+import { hudScaleFor } from '../../game/layout';
 import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
+import { fitWords, pickPlan } from '../actions';
+import { textWidth } from '../text';
 import { HudImpl, createHud } from '../index';
 import { overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 
@@ -94,8 +97,8 @@ function unit(id: number, owner: number, def: string, tx: number, ty: number, fl
   return { id, owner, def, x: (tx * 16 + 8) * PX, y: (ty * 16 + 8) * PX, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: flags | rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 } as UnitView;
 }
 
-function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0 } as StructureView;
+function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
+  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o } as StructureView;
 }
 
 function b(id: string, kind: 'unit' | 'structure', tab: string, o: Partial<BuildableView> = {}): BuildableView {
@@ -136,9 +139,9 @@ function view(tick: number): ViewSnapshot {
   } as unknown as ViewSnapshot;
 }
 
-function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1) {
+function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hudScale?: number) {
   const t = new FakeTransport();
-  const scale = Math.max(1, Math.floor(Math.min(w / 640, h / 360)));
+  const scale = hudScale ?? Math.max(1, Math.floor(Math.min(w / 640, h / 360)));
   const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr }, scale, scale);
   let now = 1000;
   const client = new GameClient({ transport: t, state, now: () => now });
@@ -530,6 +533,46 @@ describe('aim strip and player picker (D-CLIENT-29)', () => {
   });
 });
 
+describe('structure card text and layout (D-CLIENT-31)', () => {
+  it('fitWords cuts at a word, never leaving a number without its unit, a label without its number, or a connecting word', () => {
+    expect(fitWords('+30% FIRE RATE, 0.5 WATER/S', 120)).toBe('+30% FIRE RATE.');
+    expect(fitWords('+30% FIRE RATE, 0.5 WATER/S', 150)).toBe('+30% FIRE RATE, 0.5 WATER/S');
+    expect(fitWords('T2: 12,000 HP, SUPPLY 120, 6 DRONES', 120)).toBe('T2: 12,000 HP.');
+    expect(fitWords('T2: 12,000 HP, SUPPLY 120, 6 DRONES', 150)).toBe('T2: 12,000 HP, SUPPLY 120.');
+    expect(fitWords('BUILD A PUMP OR WATER EXTRACTOR', 90)).toBe('BUILD A PUMP.');
+    expect(fitWords('NOT CRAFTING WHILE SHUT DOWN', 120)).toBe('NOT CRAFTING.');
+    expect(fitWords('REVEAL ANY EXPLORED SPOT FOR 8 S', 150)).toBe('REVEAL ANY EXPLORED SPOT.');
+    // One word always stays; a single long word is cut mid-word.
+    expect(fitWords('NEEDS $800', 40)).toBe('NEEDS.');
+    expect(fitWords('SUPERCALIFRAGILISTIC', 60)).toBe('SUPERCALIF.');
+    for (const w of [30, 60, 90, 120]) for (const t of ['+30% FIRE RATE, 0.5 WATER/S', 'HIGH GETS SCARCE INPUTS FIRST', 'TARGET: VEHICLES FIRST']) expect(textWidth(fitWords(t, w))).toBeLessThanOrEqual(w);
+  });
+
+  it('pickPlan: one column while it fits, two without the title in a short landscape area, never fewer rows than fit', () => {
+    const rows = [
+      { line: 'COOLANT OFF', brief: '+30% FIRE RATE, 0.5 WATER/S' },
+      { line: 'TARGET: MIXED', brief: 'NEXT: STRONGEST' },
+      { line: 'SHUT DOWN', brief: 'NOT CRAFTING WHILE SHUT DOWN' },
+      { line: 'PRIORITY: MIXED', brief: 'HIGH GETS SCARCE INPUTS FIRST' },
+    ];
+    const need = Math.max(...rows.flatMap((r) => [textWidth(r.line), textWidth(r.brief)]));
+    const title = textWidth('4 STRUCTURES');
+    const plan = (w: number, h: number, n = 4) => pickPlan(rows.slice(0, n), need, { x: 0, y: 0, w, h }, n, title);
+    // iPhone 13 landscape (360 × 56): all four, as two columns without the title.
+    const short = plan(360, 56);
+    expect([short.shown, short.mode.cols, short.mode.title, short.h <= 56]).toEqual([4, 2, false, true]);
+    // A taller landscape area keeps the title.
+    const mid = plan(360, 100);
+    expect([mid.shown, mid.mode.cols, mid.mode.title, mid.h <= 100]).toEqual([4, 2, true, true]);
+    // Portrait: one column with the brief wrapped.
+    const tall = plan(230, 139);
+    expect([tall.shown, tall.mode.cols, tall.mode.maxLines, tall.h <= 139]).toEqual([4, 1, 3, true]);
+    // Two rows in the short area: one column, no title (as for the Comms Array).
+    const two = plan(360, 56, 2);
+    expect([two.shown, two.mode.cols, two.mode.title]).toEqual([2, 1, false]);
+  });
+});
+
 describe('selection actions in the HUD (D-CLIENT-30)', () => {
   const button = (hud: HudImpl, name: string) => {
     const b = hud.ctx.buttons.find((x) => x.region.name === name);
@@ -613,6 +656,63 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
     ]);
   });
 
+  it('desktop: a crafter gets POWER and PRIORITY, a turret TARGET; the detail line shows each setting (D-CLIENT-31)', () => {
+    const f = setup('desktop');
+    const base = (v: ViewSnapshot, o: Partial<StructureView> = {}) => v.structures.push(struct(65, 0, 'silicon_smelter', 30, 10, 2, 2, o), struct(62, 0, 'spark', 34, 10, 1, 1));
+    push(f, (v) => base(v));
+    f.client.intents.emit({ t: 'Select', id: 65 });
+    f.frame();
+    const [pw, pr] = [0, 1].map((i) => button(f.hud, `sel-action-${i}`));
+    expect([button(f.hud, 'sel-repair').visible, button(f.hud, 'sel-sell').visible, pw.visible, pr.visible]).toEqual([true, true, true, true]);
+    expect(pw.active).toBe(true);
+    // Every label fits its button.
+    for (const b of [pw, pr]) expect(b['label']!.textW).toBeLessThanOrEqual(b.rect.w - 4);
+    expect(pr['label']!.text).toBe('PRIORITY');
+    const detail = f.hud['desktop']!.selection['detail'];
+    expect(detail.text).toBe('POWER ON\nPRIORITY: NORMAL');
+    f.click(pw.rect);
+    f.click(pr.rect);
+    expect(f.t.sent.filter((c) => c.t === 'config')).toEqual([
+      { t: 'config', ids: [65], key: 'on', value: false },
+      { t: 'config', ids: [65], key: 'priority', value: 2 },
+    ]);
+    // The next snapshot carries the change: the toggle goes off, the line follows.
+    push(f, (v) => base(v, { flags: SF.OWN | SF.OFF, priority: 2 }));
+    expect(pw.active).toBe(false);
+    expect(detail.text).toBe('SHUT DOWN\nPRIORITY: HIGH');
+    f.client.intents.emit({ t: 'Select', id: 62 });
+    f.frame();
+    const tg = button(f.hud, 'sel-action-1');
+    expect(tg['label']!.text).toBe('TARGET');
+    expect(detail.text).toBe('COOLANT OFF\nTARGET: NEAREST');
+    f.click(tg.rect);
+    expect(f.t.sent.filter((c) => c.t === 'config').at(-1)).toEqual({ t: 'config', ids: [62], key: 'targeting', value: 'strongest' });
+  });
+
+  it('phone: a crafter card has POWER and PRIORITY rows with their state and what a press does', () => {
+    for (const [w, h] of [
+      [2556, 1179],
+      [1179, 2556],
+    ]) {
+      const f = setup('phone', w, h, 3);
+      push(f, (v) => v.structures.push(struct(65, 0, 'silicon_smelter', 30, 10, 2, 2, { priority: 0 })));
+      f.client.intents.emit({ t: 'Select', id: 65 });
+      f.frame();
+      const sc = f.hud.phone!['structCard'];
+      const l = f.hud.layout as PhoneLayout;
+      const card = sc.rect!;
+      expect(card).not.toBeNull();
+      expect(card.y + card.h).toBe(l.command.y + l.command.h);
+      const rows = [0, 1].map((i) => button(f.hud, `struct-action-${i}`));
+      expect(rows.map((b) => b.visible && !b.disabled)).toEqual([true, true]);
+      expect(rows[0].active).toBe(true);
+      const text = sc['lines'].slice(0, 2).map((t: { text: string }) => t.text.replace(/\n/g, ' '));
+      expect(text).toEqual(['POWER ON SHUT DOWN TO FREE ITS POWER', 'PRIORITY: LOW HIGH GETS SCARCE INPUTS FIRST']);
+      f.click(rows[1].rect, { pointerType: 'touch' });
+      expect(f.t.sent.filter((c) => c.t === 'config')).toEqual([{ t: 'config', ids: [65], key: 'priority', value: 1 }]);
+    }
+  });
+
   it('phone: your Core gets a structure card with a big UPGRADE row; a loaded transport gets the card Unload button', () => {
     const f = setup('phone', 2556, 1179, 3);
     push(f, (v) => {
@@ -643,6 +743,43 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
     f.client.intents.emit({ t: 'Select', id: 2 });
     f.frame();
     expect(un.visible).toBe(false);
+  });
+
+  it('phone: a group with four settings shows all four rows, even in a short landscape area', () => {
+    for (const [w, h] of [
+      [2532, 1170],
+      [2556, 1179],
+      [1179, 2556],
+    ]) {
+      // The game's own phone scale (the big mobile UI): a short card area in landscape.
+      const f = setup('phone', w, h, 3, hudScaleFor('phone', w, h, 3));
+      push(f, (v) =>
+        v.structures.push(
+          struct(65, 0, 'silicon_smelter', 30, 10, 2, 2),
+          struct(66, 0, 'foundry', 33, 10, 2, 2, { flags: SF.OWN | SF.OFF }),
+          struct(62, 0, 'spark', 36, 10, 1, 1),
+          struct(67, 0, 'pulse_laser', 38, 10, 2, 2, { targeting: 'air' }),
+        ),
+      );
+      for (const [i, id] of [65, 66, 62, 67].entries()) f.client.intents.emit({ t: 'Select', id, add: i > 0 });
+      f.frame();
+      const l = f.hud.layout as PhoneLayout;
+      const sc = f.hud.phone!['structCard'];
+      const card = sc.rect!;
+      const within = (o: Rect, r: Rect) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
+      expect(within(l.cardArea, card)).toBe(true);
+      const rows = [0, 1, 2, 3].map((i) => button(f.hud, `struct-action-${i}`));
+      expect(rows.map((b) => b.visible)).toEqual([true, true, true, true]);
+      for (const b of rows) {
+        expect(within(card, b.rect)).toBe(true);
+        expect(b.rect.h).toBeGreaterThanOrEqual(24);
+      }
+      for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) expect(overlaps(rows[i].rect, rows[j].rect)).toBe(false);
+      const text = sc['lines'].slice(0, 4).map((t: { text: string }) => t.text.split('\n')[0]);
+      expect(text).toEqual(['COOLANT OFF', 'TARGET: MIXED', 'SHUT DOWN', 'PRIORITY: NORMAL']);
+      // A cut brief ends on a whole word.
+      for (const t of sc['lines'].slice(0, 4)) for (const line of t.text.split('\n')) expect(line).not.toMatch(/\d\.$/);
+    }
   });
 
   it('phone: a two-option card (Comms Array) stays under the top row and shows each cost and line in full', () => {

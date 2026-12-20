@@ -6,7 +6,7 @@ import { SF, UF, type PrivateState, type StructureView, type UnitView, type View
 import { describe, expect, it } from 'vitest';
 import { CORE, setup as inputSetup } from '../../input/__tests__/helpers';
 import { KeyboardAdapter, type KeyIn } from '../../input/keyboard';
-import { canCoolant, canWaterBoost, insideCounts, selectionActions, selectionHasCargo, shortfall, type ActionWorld } from '../actions';
+import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, selectionActions, selectionHasCargo, shortfall, targetingModes, TARGETING_ORDER, type ActionWorld } from '../actions';
 
 const SUB = 256;
 
@@ -16,7 +16,7 @@ function unit(id: number, owner: number, def: string, tx: number, ty: number, o:
 }
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: owner === 0 ? SF.OWN : owner < 0 ? SF.NEUTRAL : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, ...o };
+  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: owner === 0 ? SF.OWN : owner < 0 ? SF.NEUTRAL : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o };
 }
 
 const CORE_ID = 50;
@@ -154,8 +154,90 @@ describe('selection actions: water toggles (§8.3, §8.9)', () => {
     const acts = selectionActions(w, [63, 65, 64, 66, 67]);
     expect(acts.map((a) => [a.kind, a.on, a.intent])).toEqual([
       ['coolant', false, { t: 'Config', key: 'coolant', ids: [63, 65], on: true }],
+      ['targeting', false, { t: 'Config', key: 'targeting', ids: [63, 65], value: 'strongest' }],
       ['water', true, { t: 'Config', key: 'waterBoost', ids: [64], on: false }],
     ]);
+  });
+});
+
+describe('selection actions: crafter power and priority, turret targeting (§8.5.4, §10.2)', () => {
+  it('crafters are the structures with a recipe', () => {
+    for (const d of ['silicon_smelter', 'foundry', 'vulcanizer', 'circuit_fab', 'recycler']) expect(isCrafter(d)).toBe(true);
+    for (const d of ['mechanical_drill', 'spark', 'core', 'point_defense', 'no_such_def']) expect(isCrafter(d)).toBe(false);
+  });
+
+  it('the targeting cycle keeps only modes that change what the turrets pick', () => {
+    const ground = TARGETING_ORDER.slice(0, 5);
+    expect(ground).toEqual(['nearest', 'strongest', 'weakest', 'infantry', 'vehicles']);
+    expect(targetingModes(['spark'])).toEqual(ground);
+    expect(targetingModes(['railgun', 'arc_coil'])).toEqual(ground);
+    // Flak only ever sees aircraft: Air First would change nothing, nor would Infantry / Vehicles First.
+    expect(targetingModes(['flak_array'])).toEqual(['nearest', 'strongest', 'weakest']);
+    expect(targetingModes(['flak_array', 'spark'])).toEqual(ground);
+    // The Pulse Laser hits both, so Air First means something.
+    expect(targetingModes(['pulse_laser'])).toEqual([...TARGETING_ORDER]);
+    expect(targetingModes(['flak_array', 'pulse_laser'])).toEqual([...TARGETING_ORDER]);
+    // Stepping wraps, and a mode that isn't offered steps to the first.
+    expect(nextTargeting('nearest', ground)).toBe('strongest');
+    expect(nextTargeting('vehicles', ground)).toBe('nearest');
+    expect(nextTargeting('air', ground)).toBe('nearest');
+    expect(nextTargeting('vehicles')).toBe('air');
+    // Priority steps Normal → High → Low → Normal.
+    expect([1, 2, 0].map(nextPriority)).toEqual([2, 0, 1]);
+  });
+
+  it('a crafter gets POWER (sends the opposite) and PRIORITY (shows the setting, sends the next)', () => {
+    const w = world({ structures: [struct(80, 0, 'silicon_smelter', 20, 20, 2, 2), struct(81, 0, 'foundry', 23, 20, 2, 2, { flags: SF.OWN | SF.OFF, priority: 2 })] });
+    const [p, q] = selectionActions(w, [80]);
+    expect(p).toMatchObject({ kind: 'power', key: 'power', label: 'POWER', on: true, reason: '', brief: 'SHUT DOWN TO FREE ITS POWER', intent: { t: 'Config', key: 'on', ids: [80], on: false } });
+    expect(q).toMatchObject({ kind: 'priority', key: 'priority', label: 'PRIORITY', value: 'NORMAL', next: 'HIGH', brief: 'HIGH GETS SCARCE INPUTS FIRST', intent: { t: 'Config', key: 'priority', ids: [80], value: 2 } });
+    const [off, high] = selectionActions(w, [81]);
+    expect(off).toMatchObject({ on: false, brief: 'NOT CRAFTING WHILE SHUT DOWN', intent: { on: true } });
+    expect(high).toMatchObject({ value: 'HIGH', next: 'LOW', intent: { value: 0 } });
+    expect(selectionActions(w, [80, 81]).map((a) => a.kind)).toEqual(['power', 'priority']);
+  });
+
+  it('a turret gets TARGET after COOLANT; the cycle skips modes that mean nothing for it', () => {
+    const w = world({
+      structures: [
+        struct(82, 0, 'spark', 20, 20, 1, 1),
+        struct(83, 0, 'flak_array', 22, 20, 2, 2, { targeting: 'weakest' }),
+        struct(84, 0, 'pulse_laser', 25, 20, 2, 2, { targeting: 'vehicles' }),
+        struct(85, 0, 'point_defense', 28, 20, 1, 1),
+      ],
+    });
+    expect(selectionActions(w, [82]).map((a) => a.kind)).toEqual(['coolant', 'targeting']);
+    expect(selectionActions(w, [82])[1]).toMatchObject({ label: 'TARGET', value: 'NEAREST', next: 'STRONGEST', brief: 'NEXT: STRONGEST', intent: { t: 'Config', key: 'targeting', ids: [82], value: 'strongest' } });
+    expect(selectionActions(w, [83])[1]).toMatchObject({ value: 'WEAKEST', next: 'NEAREST', intent: { value: 'nearest' } });
+    expect(selectionActions(w, [84])[1]).toMatchObject({ value: 'VEHICLES FIRST', next: 'AIR FIRST', intent: { value: 'air' } });
+    // Point Defense shoots projectiles, not targets: no TARGET (the sim's turret targeting never reads it).
+    expect(selectionActions(w, [85])).toEqual([]);
+  });
+
+  it('a group steps on from the first one and shows MIXED when they differ; only own, built structures count', () => {
+    const w = world({
+      structures: [
+        struct(80, 0, 'silicon_smelter', 20, 20, 2, 2),
+        struct(81, 0, 'foundry', 23, 20, 2, 2, { flags: SF.OWN | SF.OFF, priority: 0 }),
+        struct(86, 0, 'vulcanizer', 26, 20, 2, 2, { state: 'plan' }),
+        struct(87, 1, 'foundry', 30, 20, 2, 2),
+        struct(82, 0, 'spark', 34, 20, 1, 1),
+        struct(83, 0, 'flak_array', 36, 20, 2, 2, { targeting: 'air' }),
+      ],
+    });
+    const acts = selectionActions(w, [80, 81, 86, 87, 82, 83]);
+    expect(acts.map((a) => [a.kind, a.on, a.value, a.intent])).toEqual([
+      ['coolant', false, '', { t: 'Config', key: 'coolant', ids: [82, 83], on: true }],
+      ['targeting', false, 'MIXED', { t: 'Config', key: 'targeting', ids: [82, 83], value: 'strongest' }],
+      ['power', false, '', { t: 'Config', key: 'on', ids: [80, 81], on: true }],
+      ['priority', false, 'MIXED', { t: 'Config', key: 'priority', ids: [80, 81], value: 2 }],
+    ]);
+  });
+
+  it("an enemy crafter or turret offers nothing", () => {
+    const w = world({ structures: [struct(87, 1, 'foundry', 30, 20, 2, 2), struct(88, 1, 'spark', 34, 20, 1, 1)] });
+    expect(selectionActions(w, [87])).toEqual([]);
+    expect(selectionActions(w, [88])).toEqual([]);
   });
 });
 
@@ -163,7 +245,7 @@ describe('selection actions: water toggles (§8.3, §8.9)', () => {
 const SKY = 90;
 const sent = (f: { transport: { sent: Command[] } }) => f.transport.sent.filter((c) => c.t !== 'cmdr');
 
-/** The input fixture with a Skylifter (2 riflemen aboard) and an empty one, plus a turret and a drill. */
+/** The input fixture with a Skylifter (2 riflemen aboard) and an empty one, plus a turret, a drill and a crafter. */
 function fixture() {
   const f = inputSetup({ controller: true });
   const v = f.client.view!;
@@ -175,7 +257,7 @@ function fixture() {
   add(unit(91, 0, 'rifleman', 30, 10, { inside: SKY }));
   add(unit(92, 0, 'rifleman', 30, 10, { inside: SKY }));
   add(unit(93, 0, 'skylifter', 32, 10));
-  for (const s of [struct(70, 0, 'spark', 34, 4, 1, 1), struct(71, 0, 'mechanical_drill', 36, 4, 2, 2, { flags: SF.OWN | SF.WATER_BOOST }), struct(72, -1, 'barracks', 40, 4, 2, 3)]) {
+  for (const s of [struct(70, 0, 'spark', 34, 4, 1, 1), struct(71, 0, 'mechanical_drill', 36, 4, 2, 2, { flags: SF.OWN | SF.WATER_BOOST }), struct(72, -1, 'barracks', 40, 4, 2, 3), struct(73, 0, 'silicon_smelter', 44, 4, 2, 2)]) {
     v.structures.push(s);
     f.client.structures.set(s.id, s);
   }
@@ -206,6 +288,36 @@ describe('controller: Unload, Config, Upgrade (D-CLIENT-30)', () => {
       { t: 'config', ids: [70], key: 'coolant', value: true },
       { t: 'config', ids: [71], key: 'waterBoost', value: false },
       { t: 'config', ids: [71], key: 'waterBoost', value: true },
+    ]);
+  });
+
+  it('Config: POWER and PRIORITY on crafters, TARGET on turrets; a cycle steps on from the first one (D-CLIENT-31)', () => {
+    const f = fixture();
+    f.client.intents.emit({ t: 'Config', key: 'on', ids: [73, 70] });
+    f.client.intents.emit({ t: 'Config', key: 'priority', ids: [73] });
+    f.client.intents.emit({ t: 'Config', key: 'priority', ids: [73], value: 0 });
+    f.client.intents.emit({ t: 'Config', key: 'targeting', ids: [70, 71] });
+    f.client.intents.emit({ t: 'Config', key: 'targeting', ids: [70], value: 'weakest' });
+    // Not eligible: a turret has no power switch, a crafter no targeting.
+    f.client.intents.emit({ t: 'Config', key: 'on', ids: [70] });
+    f.client.intents.emit({ t: 'Config', key: 'targeting', ids: [73] });
+    expect(sent(f)).toEqual([
+      { t: 'config', ids: [73], key: 'on', value: false },
+      { t: 'config', ids: [73], key: 'priority', value: 2 },
+      { t: 'config', ids: [73], key: 'priority', value: 0 },
+      { t: 'config', ids: [70], key: 'targeting', value: 'strongest' },
+      { t: 'config', ids: [70], key: 'targeting', value: 'weakest' },
+    ]);
+    // A shut-down crafter is turned back on; the next priority follows the view.
+    const smelter = f.client.structures.get(73)!;
+    smelter.flags |= SF.OFF;
+    smelter.priority = 2;
+    f.transport.sent.length = 0;
+    f.client.intents.emit({ t: 'Config', key: 'on', ids: [73] });
+    f.client.intents.emit({ t: 'Config', key: 'priority', ids: [73] });
+    expect(sent(f)).toEqual([
+      { t: 'config', ids: [73], key: 'on', value: true },
+      { t: 'config', ids: [73], key: 'priority', value: 0 },
     ]);
   });
 
