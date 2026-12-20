@@ -3,9 +3,10 @@
 // camera follow & clamping, placement preview, and expiry of markers/banners/alerts.
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
-import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
+import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type UnitView } from '@fallpoint/shared/net/index';
 import { orbitArea, orbitFit } from '../hud/layout';
+import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
 import { centreTileAt, nearestPick, orbitPhase, randomPick, shownPick, type OrbitPhase } from './drop';
@@ -44,6 +45,8 @@ export class GameController {
   private orbit: OrbitPhase | null = null;
   /** Rerouted landing: the camera pans from the pin to the new spot (world px, start time in ms). */
   private landPan: { x0: number; y0: number; x1: number; y1: number; t0: number } | null = null;
+  /** Scratch for checking a fire point (the shown preview stays untouched). */
+  private readonly fireOut: AimPreview = emptyPreview();
 
   constructor(
     private readonly client: GameClient,
@@ -112,6 +115,7 @@ export class GameController {
 
     this.clampCamera();
     this.updatePlacementPreview();
+    this.updateAim();
 
     // ---- expiry ----
     prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
@@ -172,6 +176,8 @@ export class GameController {
       st.overlays.tactical = false;
       st.placement = null;
       st.mode = 'normal';
+      st.aim = null;
+      st.picker = null;
       setSelection(st, []);
       return;
     }
@@ -368,9 +374,12 @@ export class GameController {
 
   private setMode(mode: ClientState['mode']): void {
     const st = this.st;
+    // Aim mode needs a power to aim (aim()); SetMode can only leave it.
+    if (mode === 'aim' && !st.aim) return;
     if (mode !== 'place') {
       st.placement = null;
     }
+    if (mode !== 'aim') st.aim = null;
     st.mode = mode;
   }
 
@@ -446,6 +455,11 @@ export class GameController {
       case 'PlaceLine':
         return this.placeLine(i);
       case 'ConfirmPlans': {
+        // The phone's OK also fires an aimed power (D-CLIENT-29).
+        if (st.mode === 'aim' && st.aim) {
+          this.fireAim();
+          return;
+        }
         // Send the pending plans that are still valid (a ShiftPlans may have moved some onto blocked tiles);
         // the others stay pending (drawn red) to be shifted or removed.
         const pl = st.placement;
@@ -536,7 +550,25 @@ export class GameController {
         st.manualFire = i.x === null || i.y === null ? null : { x: i.x, y: i.y };
         return;
       case 'Relic':
-        c.send({ t: 'relic_use', slot: i.slot, x: i.x !== undefined ? toSub(i.x) : undefined, y: i.y !== undefined ? toSub(i.y) : undefined, player: i.player });
+        return this.relic(i);
+      case 'Sweep':
+      case 'Relaunch': {
+        const t: AimTarget = { kind: i.t === 'Sweep' ? 'sweep' : 'relaunch', slot: 0, relic: '' };
+        if (i.x !== undefined && i.y !== undefined) {
+          this.fireAt(t, i.x, i.y);
+          return;
+        }
+        const a = st.aim;
+        // The same power again fires at the reticle (like pressing a relic key twice).
+        if (a && a.kind === t.kind) this.fireAim();
+        else this.aim(t);
+        return;
+      }
+      case 'AimAt':
+        if (st.aim) st.aim.at = { x: i.x, y: i.y };
+        return;
+      case 'AimFire':
+        this.fireAim(i.x, i.y);
         return;
       case 'Assist':
         this.sendCmdrIfChanged(this.sentFx, this.sentFy, this.sentBoost, { assist: i.on });
@@ -810,6 +842,7 @@ export class GameController {
     const keepGhosts = st.placement?.ghosts ?? [];
     st.placement = { defId: b.id, rot: 0, lineStart: null, confirm: st.layout === 'phone', diagonal: false, ghosts: keepGhosts, preview: null, linePreview: [] };
     st.mode = 'place';
+    st.aim = null;
   }
 
   private placePlan(i: IntentOf<'PlacePlan'>): void {
@@ -857,6 +890,119 @@ export class GameController {
       c.send({ t: 'plan_add', plans: add });
       if (!i.keep) this.setMode('normal');
     }
+  }
+
+  // ------------------------------------------------------------------------------------------ relics & aim
+  /**
+   * Relic key / button (§13.3): instant relics fire at once; the Signal Scrambler opens the player picker (or fires
+   * at `player`); point relics enter aim mode, and the same slot again fires at the reticle (D-CLIENT-29).
+   */
+  private relic(i: IntentOf<'Relic'>): void {
+    const c = this.client;
+    const st = this.st;
+    const v = c.view;
+    const id = v?.you.relics[i.slot];
+    if (!v || !id) return;
+    const d = relicDef(id);
+    if (!d) return;
+    if (d.targeting === 'none') {
+      if (st.aim) this.setMode('normal');
+      st.picker = null;
+      c.send({ t: 'relic_use', slot: i.slot });
+      return;
+    }
+    if (d.targeting === 'player') {
+      if (st.aim) this.setMode('normal');
+      if (i.player === undefined) {
+        st.picker = st.picker?.slot === i.slot ? null : { slot: i.slot, relic: id };
+        return;
+      }
+      st.picker = null;
+      c.send({ t: 'relic_use', slot: i.slot, player: i.player });
+      return;
+    }
+    st.picker = null;
+    const t: AimTarget = { kind: 'relic', slot: i.slot, relic: id };
+    if (i.x !== undefined && i.y !== undefined) {
+      this.fireAt(t, i.x, i.y);
+      return;
+    }
+    const a = st.aim;
+    if (a && a.kind === 'relic' && a.relic === id) this.fireAim();
+    else this.aim(t);
+  }
+
+  /** Enter aim mode for a power. Touch layouts start with the reticle at the view centre; the mouse carries it. */
+  private aim(t: AimTarget): void {
+    const st = this.st;
+    st.placement = null;
+    st.picker = null;
+    st.aim = aimState(t, st.layout === 'desktop' ? null : { x: st.camera.x, y: st.camera.y });
+    st.mode = 'aim';
+    this.updateAim();
+  }
+
+  /** Per frame: the reticle's preview, and leaving aim mode when the power went away (relic used elsewhere, death). */
+  private updateAim(): void {
+    const c = this.client;
+    const st = this.st;
+    const v = c.view;
+    if (st.picker && v?.you.relics[st.picker.slot] !== st.picker.relic) st.picker = null;
+    const a = st.aim;
+    if (!a) {
+      if (st.mode === 'aim') st.mode = 'normal';
+      return;
+    }
+    if (!v || !v.you.alive || (a.kind === 'relic' && !v.you.relics.includes(a.relic))) {
+      this.setMode('normal');
+      return;
+    }
+    const h = st.hover;
+    const x = a.at ? a.at.x : h.overHud ? NaN : h.wx;
+    const y = a.at ? a.at.y : h.overHud ? NaN : h.wy;
+    aimCheck(c, a, x, y, a.preview);
+  }
+
+  /** Fire the aimed power at world (x, y), or at the reticle; false (still aiming) when it can't go there. */
+  private fireAim(x?: number, y?: number): boolean {
+    const st = this.st;
+    const a = st.aim;
+    if (!a) return false;
+    if (x === undefined || y === undefined) {
+      this.updateAim();
+      if (!st.aim || !a.preview.has) return false;
+      x = a.at ? a.at.x : a.preview.x;
+      y = a.at ? a.at.y : a.preview.y;
+    }
+    const ok = this.fireAt(a, x, y);
+    if (!ok && st.aim) st.aim.denied = this.client.now();
+    return ok;
+  }
+
+  /** Check a power at world (x, y) and send it when valid (leaving aim mode). */
+  private fireAt(t: AimTarget, x: number, y: number): boolean {
+    const c = this.client;
+    const v = c.view;
+    if (!v) return false;
+    const p = aimCheck(c, t, x, y, this.fireOut);
+    if (!p.ok) return false;
+    const sx = toSub(p.x);
+    const sy = toSub(p.y);
+    if (t.kind === 'relic') {
+      // The slot may have shifted since aiming began (the other relic was used): find this relic again.
+      const slot = v.you.relics[t.slot] === t.relic ? t.slot : v.you.relics.indexOf(t.relic);
+      if (slot !== 0 && slot !== 1) return false;
+      c.send({ t: 'relic_use', slot, x: sx, y: sy });
+      this.marker(t.relic === 'orbital_strike' ? 'attack' : 'ping', p.x, p.y);
+    } else if (t.kind === 'sweep') {
+      c.send({ t: 'sweep', x: sx, y: sy });
+      this.marker('ping', p.x, p.y);
+    } else {
+      c.send({ t: 'relaunch', x: sx, y: sy });
+      this.marker('rally', p.x, p.y);
+    }
+    if (this.st.aim) this.setMode('normal');
+    return true;
   }
 
   private ability(i: IntentOf<'Ability'>): void {
@@ -931,6 +1077,10 @@ export class GameController {
     }
     if (st.placement) {
       this.setMode('normal');
+      return;
+    }
+    if (st.picker) {
+      st.picker = null;
       return;
     }
     if (st.mode !== 'normal') {

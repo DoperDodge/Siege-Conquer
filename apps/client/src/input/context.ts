@@ -149,7 +149,7 @@ export function shiftHeld(st: ClientState, shift: boolean): boolean {
 
 /** Something Esc / two-finger tap would cancel before reaching the menu. */
 export function hasSomethingToCancel(st: ClientState): boolean {
-  return !!st.placement || st.mode !== 'normal' || !!st.chatOpen;
+  return !!st.placement || st.mode !== 'normal' || !!st.picker || !!st.chatOpen;
 }
 
 /** A mineable ore tile the viewer has seen (mirrors the controller's check). */

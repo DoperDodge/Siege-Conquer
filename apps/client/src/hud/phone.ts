@@ -12,6 +12,7 @@ import { relicDef } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { BuildableView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText } from './cameos';
 import { defName, type HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, rowRects, type PhoneLayout } from './layout';
@@ -184,6 +185,7 @@ export class PhoneHud {
     this.fullMap = new Radar(ctx.client, ctx.regions, 'full-map', {
       tap: (x, y) => {
         ctx.emit({ t: 'PanTo', x, y });
+        if (touchAiming(ctx)) ctx.emit({ t: 'AimAt', x, y });
         this.toggle('none');
       },
       longPress: (x, y) => ctx.emit({ t: 'Ping', x, y }),
@@ -356,7 +358,8 @@ export class PhoneHud {
     this.pause.active = !you.cmdr.assist;
     this.units.active = st.mode === 'command' || st.mode === 'attack_move';
     const ghosts = pl ? pl.ghosts.length : 0;
-    this.ok.disabled = ghosts === 0;
+    // OK also fires an aimed power (ConfirmPlans → the controller), like the aim card's USE.
+    this.ok.disabled = ghosts === 0 && !(st.mode === 'aim' && st.aim);
     if (ghosts !== this.okKey) {
       this.okKey = ghosts;
       this.ok.setBadge(ghosts > 0 ? String(ghosts) : '', INK.accent);

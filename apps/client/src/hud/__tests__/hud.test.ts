@@ -430,3 +430,102 @@ describe('Orbital View HUD (§4.1, §4.4)', () => {
     });
   }
 });
+
+describe('aim strip and player picker (D-CLIENT-29)', () => {
+  const button = (hud: HudImpl, name: string) => {
+    const b = hud.ctx.buttons.find((x) => x.region.name === name);
+    if (!b) throw new Error(`no button ${name}`);
+    return b;
+  };
+  const relics = (client: GameClient, ids: string[], pings: PrivateState['pings'] = []) => {
+    const you = client.view!.you;
+    you.relics = ids;
+    you.pings = pings;
+  };
+
+  it('desktop: a relic button starts aiming, the strip shows it over the view, its ✗ cancels', () => {
+    const { client, state, hud, click, frame, phys } = setup('desktop');
+    relics(client, ['orbital_strike']);
+    frame();
+    const l = hud.layout as DesktopLayout;
+    click(l.relics[0]);
+    expect(state.mode).toBe('aim');
+    frame();
+    const x = button(hud, 'aim-cancel');
+    expect(x.visible).toBe(true);
+    expect(button(hud, 'aim-use').visible).toBe(false); // the mouse clicks the map instead
+    // The strip sits above the commander / relic buttons, inside its layout rect, and takes the pointer.
+    expect(x.rect.x).toBeGreaterThanOrEqual(l.aim.x);
+    expect(x.rect.y + x.rect.h).toBeLessThanOrEqual(l.aim.y + l.aim.h);
+    expect(l.aim.y + l.aim.h).toBeLessThanOrEqual(l.cmdr[0].y);
+    const strip = phys({ x: l.aim.x + 4, y: l.aim.y + l.aim.h - 4, w: 0, h: 0 });
+    expect(hud.hitTest(strip.x, strip.y)).toBe(true);
+    click(x.rect);
+    expect(state.mode).toBe('normal');
+    expect(state.aim).toBeNull();
+    frame();
+    expect(x.visible).toBe(false);
+    expect(hud.hitTest(strip.x, strip.y)).toBe(false);
+  });
+
+  it('phone: RELIC → slot aims at the view centre; the card covers the build panel; USE fires', () => {
+    const { t, client, state, hud, click, frame } = setup('phone', 2556, 1179, 3);
+    relics(client, ['orbital_strike']);
+    frame();
+    const l = hud.layout as PhoneLayout;
+    click(l.relic, { pointerType: 'touch' });
+    frame();
+    click(button(hud, 'relic-slot-0').rect, { pointerType: 'touch' });
+    expect(state.mode).toBe('aim');
+    expect(state.aim!.at).toEqual({ x: state.camera.x, y: state.camera.y });
+    frame();
+    const use = button(hud, 'aim-use');
+    const cancel = button(hud, 'aim-cancel');
+    expect(use.visible && cancel.visible).toBe(true);
+    // Both inside the build panel's place; USE on the thumb's (outer, right) side.
+    for (const r of [use.rect, cancel.rect]) {
+      expect(r.x).toBeGreaterThanOrEqual(l.buildPanel.x);
+      expect(r.x + r.w).toBeLessThanOrEqual(l.buildPanel.x + l.buildPanel.w);
+      expect(r.y + r.h).toBeLessThanOrEqual(l.buildPanel.y + l.buildPanel.h);
+      expect(r.h).toBeGreaterThanOrEqual(28);
+    }
+    expect(use.rect.x).toBeGreaterThan(cancel.rect.x);
+    // The card takes taps meant for the cameos under it.
+    const g = l.grid;
+    click({ x: g.x, y: g.y, w: g.cellW, h: g.cellH }, { pointerType: 'touch' });
+    expect(state.placement).toBeNull();
+    click(use.rect, { pointerType: 'touch' });
+    expect(t.sent.filter((c) => c.t === 'relic_use')).toEqual([{ t: 'relic_use', slot: 0, x: Math.round(state.camera.x * PX), y: Math.round(state.camera.y * PX) }]);
+    expect(state.mode).toBe('normal');
+    frame();
+    expect(use.visible).toBe(false);
+  });
+
+  it('the Signal Scrambler picker lists pinged enemies; a row fires at that player, ✗ closes it', () => {
+    const { t, client, state, hud, click, frame } = setup('desktop');
+    relics(client, ['signal_scrambler'], [{ target: 1, x: 0, y: 0, r: 1, tick: 1 }]);
+    frame();
+    const l = hud.layout as DesktopLayout;
+    click(l.relics[0]);
+    expect(state.picker).toEqual({ slot: 0, relic: 'signal_scrambler' });
+    frame();
+    const row = button(hud, 'picker-0');
+    expect(row.visible).toBe(true);
+    expect(button(hud, 'picker-1').visible).toBe(false);
+    click(row.rect);
+    expect(t.sent.at(-1)).toEqual({ t: 'relic_use', slot: 0, player: 1 });
+    expect(state.picker).toBeNull();
+    frame();
+    expect(row.visible).toBe(false);
+    // With no pings: an empty list and the ✗.
+    relics(client, ['signal_scrambler'], []);
+    click(l.relics[0]);
+    frame();
+    expect(button(hud, 'picker-0').visible).toBe(false);
+    const x = button(hud, 'picker-close');
+    expect(x.visible).toBe(true);
+    click(x.rect);
+    expect(state.picker).toBeNull();
+    expect(state.menuOpen).toBe(false);
+  });
+});

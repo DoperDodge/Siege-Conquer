@@ -1,0 +1,427 @@
+// Aim mode (D-CLIENT-29): the pure target rules (game/aim.ts) on plain view data, then the controller's relic /
+// Sweep / Relaunch flows on the input fixture (real GameClient + GameController, fake transport).
+import '@fallpoint/shared';
+import { RELAUNCH, RELIC_EFFECTS, T, TICK_RATE, UPGRADES, defaultSettings, type Command } from '@fallpoint/shared';
+import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, type GhostView, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { describe, expect, it } from 'vitest';
+import { setup as inputSetup } from '../../input/__tests__/helpers';
+import {
+  DENIED_FLASH_MS,
+  LANDING_SNAP,
+  aimBlocked,
+  aimCheck,
+  aimEffect,
+  aimFootprint,
+  aimRadius,
+  aimState,
+  aimStatus,
+  aimTitle,
+  deniedFlash,
+  knownEnemyCores,
+  landingReason,
+  landingSpot,
+  relaunchBlockedView,
+  scramblerTargets,
+  sweepBlocked,
+  type AimTarget,
+  type AimWorld,
+} from '../aim';
+
+const N = 64;
+const TILE = 16;
+
+function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
+  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, ...o };
+}
+
+function ghost(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number): GhostView {
+  return { id, owner, def, tx, ty, w, h, hp: 1, maxHp: 1, state: 'active', seenTick: 1, stale: false };
+}
+
+interface WorldOpts {
+  you?: Partial<PrivateState>;
+  structures?: StructureView[];
+  ghosts?: GhostView[];
+  fog?: number;
+  phase?: ViewSnapshot['phase'];
+  matchSec?: number;
+  tick?: number;
+  faction?: string;
+  /** Player 2 is your ally (team 0). */
+  ally?: boolean;
+  alive?: boolean[];
+}
+
+/** A 64×64 grass map: you (player 0) with a Core at (4, 4), an enemy (1) and a third player (2). */
+function world(o: WorldOpts = {}): AimWorld & { info: MatchInfo; view: ViewSnapshot; fog: Uint8Array } {
+  const n = N * N;
+  const info = {
+    version: 1, mapId: 't', mapName: 'T', seed: 1, settings: defaultSettings(),
+    players: [
+      { id: 0, name: 'Me', faction: o.faction ?? 'plunder', team: 0, color: 0, isBot: false },
+      { id: 1, name: 'Foe', faction: 'bulwark', team: 1, color: 1, isBot: true },
+      { id: 2, name: 'Third', faction: 'bulwark', team: o.ally ? 0 : 2, color: 2, isBot: true },
+    ],
+    you: 0, team: 0, mapW: N, mapH: N,
+    terrain: new Uint8Array(n), elevation: new Uint8Array(n), ore: new Uint8Array(n), oreAmount: new Uint8Array(n), coreRadius: 18, sites: [], tick: 0,
+  } as MatchInfo;
+  const alive = o.alive ?? [true, true, true];
+  const you = {
+    pid: 0, alive: alive[0], coreId: 50, cash: 10_000_000, materials: { steel: 1_000_000 }, upgrades: [], relics: [], pings: [], sweepReadyTick: 0,
+    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, ...o.you,
+  } as unknown as PrivateState;
+  const view = {
+    tick: o.tick ?? 20_000, phase: o.phase ?? 'live', matchSec: o.matchSec ?? 1000, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false,
+    players: alive.map((a, id) => ({ id, alive: a, placement: 0, connected: true, wanted: false })),
+    units: [], structures: o.structures ?? [struct(50, 0, 'core', 4, 4, 4, 4)], ghosts: o.ghosts ?? [], projectiles: [], pickups: [],
+    fogVersion: 1, fog: null, tilePatches: null, events: [], you,
+  } as unknown as ViewSnapshot;
+  const fog = new Uint8Array(n).fill(o.fog ?? FOG_VISIBLE);
+  return {
+    info,
+    view,
+    fog,
+    me: 0,
+    relation: (owner) => (owner < 0 ? 'neutral' : owner === 0 ? 'own' : info.players[owner].team === 0 ? 'ally' : 'enemy'),
+  };
+}
+
+const relic = (id: string, slot: 0 | 1 = 0): AimTarget => ({ kind: 'relic', slot, relic: id });
+const SWEEP: AimTarget = { kind: 'sweep', slot: 0, relic: '' };
+const RELAUNCH_T: AimTarget = { kind: 'relaunch', slot: 0, relic: '' };
+const px = (t: number) => t * TILE + 8;
+
+describe('aim shapes and words', () => {
+  it('lands a Core for Relaunch and Emergency Thrusters, else hits a point with the power radius', () => {
+    expect(aimFootprint(RELAUNCH_T)).toBe(true);
+    expect(aimFootprint(relic('emergency_thrusters'))).toBe(true);
+    expect(aimFootprint(relic('orbital_strike'))).toBe(false);
+    expect(aimRadius(SWEEP)).toBe(UPGRADES.sweep.radius);
+    expect(aimRadius(relic('orbital_strike'))).toBe(RELIC_EFFECTS.orbitalStrike.radius);
+    expect(aimRadius(relic('cloak_field'))).toBe(RELIC_EFFECTS.cloakField.radius);
+    expect(aimRadius(RELAUNCH_T)).toBe(0);
+    expect(aimTitle(relic('orbital_strike'))).toBe('ORBITAL STRIKE BEACON');
+    expect(aimTitle(SWEEP)).toBe('SWEEP');
+    expect(aimTitle(RELAUNCH_T)).toBe('CORE RELAUNCH');
+  });
+
+  it('says why not in red, what a valid pick does in green, and what to pick with nothing under the reticle', () => {
+    const w = world();
+    const a = aimState(relic('orbital_strike'));
+    aimCheck(w, a, NaN, NaN, a.preview);
+    expect(aimStatus(a)).toEqual({ text: 'PICK A SPOT YOU CAN SEE', tone: 'text' });
+    w.fog.fill(FOG_EXPLORED);
+    aimCheck(w, a, px(30), px(30), a.preview);
+    expect(aimStatus(a)).toEqual({ text: 'NEEDS VISION', tone: 'bad' });
+    w.fog.fill(FOG_VISIBLE);
+    aimCheck(w, a, px(30), px(30), a.preview);
+    expect(aimStatus(a)).toEqual({ text: `${RELIC_EFFECTS.orbitalStrike.damage} DAMAGE IN RADIUS 3`, tone: 'good' });
+    const r = aimState(RELAUNCH_T);
+    aimCheck(w, r, px(40), px(40), r.preview);
+    expect(aimStatus(r).text).toBe(`LANDS IN ${RELAUNCH.prepSec + RELAUNCH.flightSec}S, $${RELAUNCH.cost.cash} + ${RELAUNCH.cost.materials.steel} STEEL`);
+    expect(aimStatus(r, true).text).toBe(`LANDS IN ${RELAUNCH.prepSec + RELAUNCH.flightSec}S, FREE`);
+    expect(aimEffect({ kind: 'relic', relic: 'cloak_field', preview: { ...r.preview, hits: [1] } })).toMatch(/^HIDES 1 STRUCTURE FOR/);
+    // Blocked wins over everything.
+    const s = aimState(SWEEP);
+    aimCheck(w, s, px(30), px(30), s.preview);
+    expect(aimStatus(s)).toEqual({ text: 'RESEARCH SWEEP AT A COMMS ARRAY', tone: 'bad' });
+  });
+
+  it('a refused fire blinks for DENIED_FLASH_MS', () => {
+    expect(deniedFlash({ denied: 0 }, 10)).toBe(false);
+    expect(deniedFlash({ denied: 1000 }, 1000)).toBe(true);
+    expect(deniedFlash({ denied: 1000 }, 1080)).toBe(false); // the off beat
+    expect(deniedFlash({ denied: 1000 }, 1160)).toBe(true);
+    expect(deniedFlash({ denied: 1000 }, 1000 + DENIED_FLASH_MS)).toBe(false);
+  });
+});
+
+describe('point targets (§13.3, §9.2)', () => {
+  it('Orbital Strike needs a tile you can see now', () => {
+    const w = world();
+    w.fog[30 * N + 30] = FOG_EXPLORED;
+    w.fog[31 * N + 30] = FOG_SHROUD;
+    expect(aimCheck(w, relic('orbital_strike'), px(20), px(20)).ok).toBe(true);
+    expect(aimCheck(w, relic('orbital_strike'), px(30), px(30)).reason).toBe('NEEDS VISION');
+    expect(aimCheck(w, relic('orbital_strike'), px(30), px(31)).reason).toBe('NEEDS VISION');
+    expect(aimCheck(w, relic('orbital_strike'), -5, px(3)).reason).toBe('OFF THE MAP');
+  });
+
+  it('Cloak Field needs own structures within 10 tiles and lists them', () => {
+    const w = world({ structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(51, 0, 'barracks', 20, 4, 2, 3), struct(52, 0, 'barracks', 40, 4, 2, 3, { state: 'plan' }), struct(60, 1, 'barracks', 22, 8, 2, 3)] });
+    const p = aimCheck(w, relic('cloak_field'), px(14), px(6));
+    expect(p.ok).toBe(true);
+    expect([...p.hits].sort()).toEqual([50, 51]); // the Core's centre (6, 6) and the barracks' (21, 5.5); not plans or enemies
+    const far = aimCheck(w, relic('cloak_field'), px(40), px(40));
+    expect(far.reason).toBe('NO STRUCTURES OF YOURS IN RANGE');
+    expect(far.hits).toEqual([]);
+  });
+
+  it('Gold Seeder needs explored, open, ore-free ground without a structure on it', () => {
+    const w = world({ structures: [struct(50, 0, 'core', 4, 4, 4, 4)] });
+    w.fog[20 * N + 20] = FOG_SHROUD;
+    w.info.terrain[21 * N + 20] = T.ShallowWater;
+    w.info.ore[22 * N + 20] = 1;
+    expect(aimCheck(w, relic('gold_seeder'), px(20), px(20)).reason).toBe('UNEXPLORED');
+    expect(aimCheck(w, relic('gold_seeder'), px(20), px(21)).reason).toBe('NEEDS OPEN GROUND');
+    expect(aimCheck(w, relic('gold_seeder'), px(20), px(22)).reason).toBe('ORE IS ALREADY HERE');
+    expect(aimCheck(w, relic('gold_seeder'), px(5), px(5)).reason).toBe('BLOCKED');
+    expect(aimCheck(w, relic('gold_seeder'), px(20), px(23)).ok).toBe(true);
+    // Explored (not visible) is enough.
+    w.fog.fill(FOG_EXPLORED);
+    expect(aimCheck(w, relic('gold_seeder'), px(20), px(23)).ok).toBe(true);
+  });
+
+  it('Sweep needs the research, a working Comms Array, the cooldown and an explored spot', () => {
+    const comms = (o: Partial<StructureView> = {}) => struct(70, 0, 'comms_array', 10, 10, 2, 2, o);
+    expect(sweepBlocked(world().view, 0)).toBe('RESEARCH SWEEP AT A COMMS ARRAY');
+    expect(sweepBlocked(world({ you: { upgrades: ['sweep'] } }).view, 0)).toBe('NEEDS A POWERED COMMS ARRAY');
+    expect(sweepBlocked(world({ you: { upgrades: ['sweep'] }, structures: [comms({ flags: SF.OWN | SF.OFF })] }).view, 0)).toBe('NEEDS A POWERED COMMS ARRAY');
+    expect(sweepBlocked(world({ you: { upgrades: ['sweep'] }, structures: [comms({ satisfaction: 0 })] }).view, 0)).toBe('NEEDS A POWERED COMMS ARRAY');
+    expect(sweepBlocked(world({ you: { upgrades: ['sweep'] }, structures: [comms({ state: 'building' })] }).view, 0)).toBe('NEEDS A POWERED COMMS ARRAY');
+    expect(sweepBlocked(world({ you: { upgrades: ['sweep'], sweepReadyTick: 20_000 + 30 * TICK_RATE }, structures: [comms()] }).view, 0)).toBe('READY IN 0:30');
+    const w = world({ you: { upgrades: ['sweep'] }, structures: [comms()] });
+    expect(sweepBlocked(w.view, 0)).toBe('');
+    w.fog[30 * N + 30] = FOG_SHROUD;
+    expect(aimCheck(w, SWEEP, px(30), px(30)).reason).toBe('UNEXPLORED');
+    w.fog[30 * N + 30] = FOG_EXPLORED;
+    expect(aimCheck(w, SWEEP, px(30), px(30)).ok).toBe(true);
+    expect(aimBlocked(world({ alive: [false, true, true] }), relic('orbital_strike'))).toBe('ELIMINATED');
+  });
+});
+
+describe('Core Relaunch (§13.8)', () => {
+  it('mirrors the sim: Core, weapons free, one at a time, the Caravan, the clock, the cooldown, then the cost', () => {
+    const v = (o: WorldOpts) => world(o);
+    expect(relaunchBlockedView(v({ you: { exile: { untilTick: 1, channel: 0 } } }).view, null)).toBe('NO CORE');
+    expect(relaunchBlockedView(v({ phase: 'grace' }).view, null)).toBe('WEAPONS FREE FIRST');
+    expect(relaunchBlockedView(v({ structures: [] }).view, null)).toBe('NO CORE');
+    expect(relaunchBlockedView(v({ you: { relaunch: { stage: 'prep', untilTick: 1, tx: 1, ty: 1 } } }).view, null)).toBe('ALREADY RELAUNCHING');
+    const caravan = v({ faction: 'iron_caravan' });
+    expect(relaunchBlockedView(caravan.view, caravan.info)).toBe('THE CARAVAN DRIVES INSTEAD');
+    expect(relaunchBlockedView(v({ matchSec: RELAUNCH.availableSec - 1 }).view, null)).toBe('AVAILABLE FROM 10:00');
+    expect(relaunchBlockedView(v({ you: { relaunchReadyTick: 20_000 + 61 * TICK_RATE } }).view, null)).toBe('COOLING DOWN 1:01');
+    expect(relaunchBlockedView(v({ you: { cash: RELAUNCH.cost.cash * 1000 - 1 } }).view, null)).toBe('INSUFFICIENT FUNDS');
+    expect(relaunchBlockedView(v({ you: { materials: { steel: 0 } as PrivateState['materials'] } }).view, null)).toBe('INSUFFICIENT MATERIALS');
+    expect(relaunchBlockedView(v({ you: { cash: 0, materials: {} as PrivateState['materials'], relaunchFree: true } }).view, null)).toBe('');
+    // Emergency Thrusters skip the clock, the cooldown and the cost, not the rest.
+    const early = v({ matchSec: 10, you: { cash: 0, relaunchReadyTick: 1e9 } });
+    expect(relaunchBlockedView(early.view, early.info, true)).toBe('');
+    expect(aimBlocked(early, relic('emergency_thrusters'))).toBe('');
+    expect(aimBlocked(early, RELAUNCH_T)).toBe('AVAILABLE FROM 10:00');
+  });
+
+  it('lands on explored, landable, open ground 30+ tiles from known enemy Cores', () => {
+    const w = world({ structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 1, 'core', 50, 50, 4, 4)], ghosts: [ghost(61, 2, 'core', 50, 4, 4, 4)] });
+    expect(landingReason(w, -1, 10)).toBe('OFF THE MAP');
+    expect(landingReason(w, 61, 10)).toBe('OFF THE MAP');
+    expect(landingReason(w, 20, 20)).toBe('');
+    w.fog[23 * N + 23] = FOG_SHROUD;
+    expect(landingReason(w, 20, 20)).toBe('UNEXPLORED');
+    w.info.terrain[25 * N + 25] = T.Cliff;
+    expect(landingReason(w, 24, 24)).toBe("CAN'T LAND HERE");
+    expect(landingReason(w, 3, 3)).toBe('BLOCKED'); // overlaps your Core
+    // Enemy Cores you see or remember (a ghost) keep landings 30 tiles from their centres; allies' don't.
+    expect(knownEnemyCores(w)).toEqual([
+      { x: 52 * TILE, y: 52 * TILE },
+      { x: 52 * TILE, y: 6 * TILE },
+    ]);
+    expect(landingReason(w, 30, 30)).toBe('TOO CLOSE TO AN ENEMY CORE'); // centre (32, 32): 20√2 ≈ 28.3 tiles
+    expect(landingReason(w, 20, 30)).toBe(''); // centre (22, 32): 36.1 and 39.7 tiles away
+    const ally = world({ ally: true, ghosts: [ghost(61, 2, 'core', 50, 4, 4, 4)] });
+    expect(knownEnemyCores(ally)).toEqual([]);
+    // Packed wagons and plans don't block.
+    const packed = world({ structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(80, 0, 'barracks', 20, 20, 2, 2, { state: 'packed' }), struct(81, 0, 'barracks', 22, 22, 2, 2, { state: 'plan' })] });
+    expect(landingReason(packed, 20, 20)).toBe('');
+  });
+
+  it(`snaps a pick to the nearest valid spot within ${LANDING_SNAP} tiles and reports the Core's centre`, () => {
+    const w = world();
+    // A cliff column at x = 22: a Core centred on (21, 20) would cover it; one tile west is clear.
+    for (let y = 0; y < N; y++) w.info.terrain[y * N + 22] = T.Cliff;
+    expect(landingSpot(w, 21, 20)).toEqual({ tx: 18, ty: 18, reason: '' });
+    const p = aimCheck(w, RELAUNCH_T, 21 * TILE + 3, 20 * TILE - 2);
+    expect(p).toMatchObject({ ok: true, tx: 18, ty: 18, x: 20 * TILE, y: 20 * TILE });
+    // Nothing valid nearby: the spot itself with its reason.
+    for (let y = 0; y < N; y++) for (let x = 14; x < 30; x++) w.info.terrain[y * N + x] = T.DeepWater;
+    expect(landingSpot(w, 21, 20)).toEqual({ tx: 19, ty: 18, reason: "CAN'T LAND HERE" });
+    expect(aimCheck(w, RELAUNCH_T, 21 * TILE, 20 * TILE).ok).toBe(false);
+  });
+});
+
+describe('Signal Scrambler targets (§13.3)', () => {
+  it('lists pinged enemies once each, alive, in ping order; not allies or superweapon pings', () => {
+    const pings = [
+      { target: 2, x: 0, y: 0, r: 1, tick: 1 },
+      { target: 1, x: 0, y: 0, r: 1, tick: 2 },
+      { target: 2, x: 0, y: 0, r: 1, tick: 3 },
+      { target: 1, x: 0, y: 0, r: 1, tick: 4, kind: 'superweapon' },
+    ];
+    expect(scramblerTargets(world({ you: { pings } }))).toEqual([2, 1]);
+    expect(scramblerTargets(world({ you: { pings }, alive: [true, false, true] }))).toEqual([2]);
+    expect(scramblerTargets(world({ you: { pings }, ally: true }))).toEqual([1]);
+    expect(scramblerTargets(world({ you: { pings: [pings[3]] } }))).toEqual([]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------ controller
+function relicFixture(layout: 'desktop' | 'phone' = 'desktop', relics: string[] = ['orbital_strike', 'cloak_field']) {
+  const f = inputSetup({ controller: true, layout });
+  const v = f.client.view!;
+  v.you.relics = relics;
+  v.matchSec = 1000;
+  v.you.cash = 10_000_000;
+  v.you.materials = { steel: 1_000_000 } as PrivateState['materials'];
+  return f;
+}
+
+/** Commands sent, without the commander's flight updates (the phone's follow camera sends those each frame). */
+const sent = (f: { transport: { sent: Command[] } }) => f.transport.sent.filter((c) => c.t !== 'cmdr');
+
+describe('controller: relics, Sweep and Relaunch (D-CLIENT-29)', () => {
+  it('desktop: a point relic aims at the cursor; a click fires it and leaves aim mode', () => {
+    const f = relicFixture();
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(st.mode).toBe('aim');
+    expect(st.aim).toMatchObject({ kind: 'relic', slot: 0, relic: 'orbital_strike', at: null });
+    expect(sent(f)).toEqual([]);
+    // The reticle follows the cursor; nothing to aim at over the HUD.
+    st.hover.wx = px(20);
+    st.hover.wy = px(12);
+    st.hover.overHud = false;
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.aim!.preview).toMatchObject({ has: true, ok: true, x: px(20), y: px(12) });
+    st.hover.overHud = true;
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.aim!.preview.has).toBe(false);
+    client.intents.emit({ t: 'AimFire', x: px(20), y: px(12) });
+    expect(sent(f).at(-1)).toEqual({ t: 'relic_use', slot: 0, x: px(20) * 256, y: px(12) * 256 });
+    expect(st.mode).toBe('normal');
+    expect(st.aim).toBeNull();
+    expect(st.markers.at(-1)).toMatchObject({ kind: 'attack' });
+  });
+
+  it('the same relic key again fires at the cursor; an invalid spot keeps the relic and flashes', () => {
+    const f = relicFixture();
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    // Unexplored under the cursor: refused, still aiming, the refusal stamped for the flash.
+    client.view!.fog!.fill(FOG_SHROUD);
+    st.hover.wx = px(30);
+    st.hover.wy = px(30);
+    st.hover.overHud = false;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(sent(f)).toEqual([]);
+    expect(st.mode).toBe('aim');
+    expect(st.aim!.denied).toBe(f.clock.t);
+    expect(st.aim!.preview.reason).toBe('NEEDS VISION');
+    client.view!.fog!.fill(FOG_VISIBLE);
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(sent(f).at(-1)).toEqual({ t: 'relic_use', slot: 0, x: px(30) * 256, y: px(30) * 256 });
+    expect(st.mode).toBe('normal');
+  });
+
+  it('the other slot switches aims; Cancel and setting another mode end it', () => {
+    const f = relicFixture();
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    expect(st.aim).toMatchObject({ slot: 1, relic: 'cloak_field' });
+    client.intents.emit({ t: 'Cancel' });
+    expect(st.mode).toBe('normal');
+    expect(st.aim).toBeNull();
+    expect(st.menuOpen).toBe(false);
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    client.intents.emit({ t: 'Build', id: 'barracks' });
+    expect(st.mode).toBe('place');
+    expect(st.aim).toBeNull();
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(st.placement).toBeNull();
+    expect(st.mode).toBe('aim');
+  });
+
+  it('instant relics go at once; the Signal Scrambler opens a picker, then fires at the player picked', () => {
+    const f = relicFixture('desktop', ['chrono_battery', 'signal_scrambler']);
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(sent(f).at(-1)).toEqual({ t: 'relic_use', slot: 0 });
+    expect(st.mode).toBe('normal');
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    expect(st.picker).toEqual({ slot: 1, relic: 'signal_scrambler' });
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    expect(st.picker).toBeNull();
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    client.intents.emit({ t: 'Cancel' });
+    expect(st.picker).toBeNull();
+    expect(st.menuOpen).toBe(false);
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    client.intents.emit({ t: 'Relic', slot: 1, player: 1 });
+    expect(sent(f).at(-1)).toEqual({ t: 'relic_use', slot: 1, player: 1 });
+    expect(st.picker).toBeNull();
+  });
+
+  it('touch: the reticle starts at the view centre, taps move it, USE / OK fire at it', () => {
+    const f = relicFixture('phone');
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(st.aim!.at).toEqual({ x: st.camera.x, y: st.camera.y });
+    client.intents.emit({ t: 'AimAt', x: px(25), y: px(9) });
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.aim!.preview).toMatchObject({ has: true, ok: true, x: px(25), y: px(9) });
+    client.intents.emit({ t: 'ConfirmPlans' }); // the phone's OK
+    expect(sent(f).at(-1)).toEqual({ t: 'relic_use', slot: 0, x: px(25) * 256, y: px(9) * 256 });
+    expect(st.mode).toBe('normal');
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    client.intents.emit({ t: 'AimAt', x: px(50), y: px(50) }); // nothing of yours within 10 tiles
+    client.intents.emit({ t: 'AimFire' });
+    expect(sent(f).length).toBe(1);
+    expect(st.aim!.denied).toBeGreaterThan(0);
+    client.intents.emit({ t: 'AimAt', x: px(8), y: px(8) });
+    client.intents.emit({ t: 'AimFire' });
+    expect(sent(f).at(-1)).toMatchObject({ t: 'relic_use', slot: 1, x: px(8) * 256, y: px(8) * 256 });
+  });
+
+  it('aiming ends when the relic leaves its slot, and fires from the slot it moved to', () => {
+    const f = relicFixture();
+    const { client, st } = f;
+    client.intents.emit({ t: 'Relic', slot: 1 });
+    // The slot-0 relic was used (from another device): cloak_field shifts to slot 0.
+    client.view!.you.relics = ['cloak_field'];
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.mode).toBe('aim');
+    client.intents.emit({ t: 'AimFire', x: px(8), y: px(8) });
+    expect(sent(f).at(-1)).toMatchObject({ t: 'relic_use', slot: 0 });
+    client.intents.emit({ t: 'Relic', slot: 0 });
+    client.view!.you.relics = [];
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.mode).toBe('normal');
+    expect(st.aim).toBeNull();
+  });
+
+  it('Sweep and Relaunch: blocked powers aim but refuse to fire; valid ones send the command', () => {
+    const f = relicFixture();
+    const { client, st } = f;
+    client.intents.emit({ t: 'Sweep' });
+    expect(st.aim).toMatchObject({ kind: 'sweep' });
+    expect(st.aim!.preview.blocked).toBe('RESEARCH SWEEP AT A COMMS ARRAY');
+    client.intents.emit({ t: 'AimFire', x: px(30), y: px(30) });
+    expect(sent(f)).toEqual([]);
+    const v = client.view!;
+    v.you.upgrades = ['sweep'];
+    v.structures.push(struct(70, 0, 'comms_array', 30, 4, 2, 2));
+    client.intents.emit({ t: 'AimFire', x: px(30), y: px(30) });
+    expect(sent(f).at(-1)).toEqual({ t: 'sweep', x: px(30) * 256, y: px(30) * 256 });
+    expect(st.mode).toBe('normal');
+    // Relaunch: the Core lands centred on the nearest tile corner; the command carries that centre.
+    client.intents.emit({ t: 'Relaunch' });
+    expect(st.aim).toMatchObject({ kind: 'relaunch' });
+    client.intents.emit({ t: 'AimFire', x: 40 * TILE + 5, y: 30 * TILE - 6 });
+    expect(sent(f).at(-1)).toEqual({ t: 'relaunch', x: 40 * TILE * 256, y: 30 * TILE * 256 });
+    expect(st.markers.at(-1)).toMatchObject({ kind: 'rally' });
+    // Sweep with coordinates fires straight away (no aim mode).
+    client.intents.emit({ t: 'Sweep', x: px(31), y: px(31) });
+    expect(sent(f).at(-1)).toEqual({ t: 'sweep', x: px(31) * 256, y: px(31) * 256 });
+    expect(st.mode).toBe('normal');
+  });
+});

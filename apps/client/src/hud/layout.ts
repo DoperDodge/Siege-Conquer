@@ -75,6 +75,8 @@ export const PHONE_COLS = 4;
 export const PHONE_ROWS = 3;
 /** Sidebar tab order (§18.3; F1–F8 on desktop, §17.1). */
 export const TABS = ['CMD', 'IND', 'PWR', 'DEF', 'INF', 'VEH', 'AIR', 'SPC'] as const;
+/** Tallest the desktop / tablet aim strip gets (title, two status lines, the mouse help line). */
+export const AIM_MAX_H = 46;
 /** Mini-icons (cameo crops) for group selections and production queues (§18.7). */
 export const MINI_W = 20;
 export const MINI_H = 16;
@@ -338,6 +340,8 @@ export interface DesktopLayout {
   /** Commander Q / E (§17.3, §18.2). */
   cmdr: Rect[];
   relics: Rect[];
+  /** Aim strip (D-CLIENT-29): the most room it may take, above the commander / relic buttons; it grows up from the bottom. */
+  aim: Rect;
   /** Expanded materials list (floats left of the sidebar). */
   materialsList: Rect;
   /** Area popups (scoreboard) centre in. */
@@ -375,6 +379,8 @@ export interface PhoneLayout {
   power: Rect;
   /** Compact command card (§17.4: appears when units are selected / in command mode). */
   command: Rect;
+  /** Aim card (D-CLIENT-29): covers the build panel while a power is being aimed. */
+  aim: Rect;
   feed: FeedAnchor;
   chat: FeedAnchor;
   alerts: AlertAnchor;
@@ -447,6 +453,7 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
   const ch = touch ? 16 : 13;
   const controls = controlStrip(viewW - 2, 2, ch, touch ? 18 : 14, touch ? 20 : 16, touch ? 38 : 32);
   const listH = 4 + 13 * 9 + 2;
+  const aimW = Math.max(120, Math.min(touch ? 260 : 240, viewW - 4 - cx));
   return {
     kind,
     canvas,
@@ -463,6 +470,7 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     groups,
     cmdr,
     relics,
+    aim: rect(cx, cy - 3 - AIM_MAX_H, aimW, AIM_MAX_H),
     materialsList: rect(sidebar.rect.x - 2 - 112, Math.min(sidebar.materials.y - 2, H - 2 - listH), 112, listH),
     popupArea: rect(8, 20, viewW - 16, H - 40),
   };
@@ -714,6 +722,7 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     cash: m(p.cash),
     power: m(p.power),
     command: m(p.command),
+    aim: m(bp.panel),
     feed: p.feed,
     chat: mirrored ? { x: W - 3, y: chatY, align: 'right', maxLines: 4, w: chatW } : { x: 3, y: chatY, align: 'left', maxLines: 4, w: chatW },
     alerts: mirrored ? { x: W - 2 - alertsW, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: 'right' } : { x: 2, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: 'left' },

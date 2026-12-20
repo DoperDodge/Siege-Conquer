@@ -12,11 +12,12 @@
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
 // and commands keep working (§18.6 "fully playable"). Blip pixels are scaled by the device pixel ratio (1..3)
 // so they keep the same CSS size on phones.
-import { ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
+import { CORE_SIZE, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
+import { aimFootprint, aimRadius } from '../game/aim';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import { MARKER_TTL_MS } from '../game/state';
 import type { BlipClass, RenderCtx } from './context';
@@ -293,6 +294,20 @@ export class TacticalView {
         this.ring(sx, sy, r, col, false);
         if (blink) this.rect(Math.round(sx) - bu, Math.round(sy) - bu, 2 * bu + 1, 2 * bu + 1, col);
       } else this.ring(sx, sy, r, threat ? P.red : ramp.indices[1], true);
+    }
+    // The aim reticle (game/aim.ts): the effect radius or the Core's footprint, white when valid, red when not.
+    const a = st.aim;
+    if (a && st.mode === 'aim' && a.preview.has) {
+      const col = a.preview.ok ? P.white : P.brightRed;
+      if (aimFootprint(a)) {
+        const s = Math.max(2, Math.round(CORE_SIZE * k));
+        this.outline(Math.round(ox + a.preview.tx * k), Math.round(oy + a.preview.ty * k), s, s, col);
+      } else {
+        const sx = ox + a.preview.x * ppw;
+        const sy = oy + a.preview.y * ppw;
+        this.ring(sx, sy, Math.max(3 * bu, aimRadius(a) * k), col, false);
+        this.rect(Math.round(sx) - bu, Math.round(sy) - bu, 2 * bu + 1, 2 * bu + 1, col);
+      }
     }
     const db = st.dragBox;
     if (db) {

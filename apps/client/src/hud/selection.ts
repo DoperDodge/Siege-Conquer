@@ -59,12 +59,13 @@ export function ownUnitsSelected(ctx: HudCtx): number {
   return n;
 }
 
-/** Use the relic in a slot (point relics aim at the view centre; keys aim at the cursor). */
+/**
+ * Use the relic in a slot: instant relics go at once, the Signal Scrambler opens its player picker, point relics
+ * start aiming (D-CLIENT-29; the controller decides, the same as for the Y / Shift+Y keys).
+ */
 export function useRelic(ctx: HudCtx, slot: 0 | 1): void {
-  const id = ctx.client.view?.you.relics[slot];
-  if (!id) return;
-  const d = relicDef(id);
-  ctx.emit({ t: 'Relic', slot, ...(d?.targeting === 'point' ? aimPoint(ctx) : {}) });
+  if (!ctx.client.view?.you.relics[slot]) return;
+  ctx.emit({ t: 'Relic', slot });
 }
 
 // ------------------------------------------------------------------------------------------ mini cell

@@ -91,7 +91,8 @@ function struct(id: number, owner: number, def: string, tx: number, ty: number, 
 function view(tick: number): ViewSnapshot {
   const n = MAP * MAP;
   const you = {
-    pid: 0, coreId: CORE, coreTier: 1, commanderId: COMMANDER, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null,
+    pid: 0, alive: true, coreId: CORE, coreTier: 1, commanderId: COMMANDER, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null,
+    cash: 0, materials: {}, upgrades: [], relics: [], pings: [], sweepReadyTick: 0, relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null,
     buildables: [
       { id: 'rifleman', kind: 'unit', tab: 'INF', cat: 'infantry', cost: {}, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0 },
       { id: 'barracks', kind: 'structure', tab: 'CMD', cat: null, cost: {}, enabled: true, reason: null, afford: true, hotkey: 'B', queued: 0, progress: 0 },
@@ -120,6 +121,8 @@ function view(tick: number): ViewSnapshot {
 
 export interface Fixture {
   client: GameClient;
+  /** The real controller (with `controller: true`), else null. */
+  ctl: GameController | null;
   st: ClientState;
   ctx: InputContext;
   transport: FakeTransport;
@@ -171,12 +174,13 @@ export function setup(o: FixtureOptions = {}): Fixture {
     destroy() {},
   };
   const hud: Hud = { update() {}, resize() {}, hitTest: (sx) => sx >= st.screen.w - HUD_W, destroy() {} };
-  if (o.controller) new GameController(client, renderer);
+  const ctl = o.controller ? new GameController(client, renderer) : null;
   const intents: Intent[] = [];
   client.intents.history = intents;
   const ctx = createContext(client, renderer, hud);
   return {
     client,
+    ctl,
     st,
     ctx,
     transport,

@@ -195,3 +195,27 @@ describe('MMB and wheel', () => {
     expect(p.take()).toEqual([]);
   });
 });
+
+describe('aim mode (relics, Sweep, Relaunch: D-CLIENT-29)', () => {
+  it('LMB fires at the cursor, a drag neither fires nor box-selects, RMB cancels', () => {
+    const t = mouse({ controller: true });
+    t.client.view!.you.relics = ['orbital_strike'];
+    t.client.intents.emit({ t: 'Relic', slot: 0 });
+    expect(t.st.mode).toBe('aim');
+    t.take();
+    t.click(500, 400);
+    expect(t.take()).toEqual([{ t: 'AimFire', ...t.world(500, 400) }]);
+    expect(t.transport.sent.at(-1)).toMatchObject({ t: 'relic_use', slot: 0 });
+    expect(t.st.mode).toBe('normal');
+    t.client.intents.emit({ t: 'Relic', slot: 0 });
+    t.take();
+    t.drag(300, 300, 500, 450);
+    expect(t.take()).toEqual([]);
+    expect(t.st.mode).toBe('aim');
+    expect(t.st.selection.size).toBe(0);
+    t.click(500, 400, 2);
+    expect(t.take()).toEqual([{ t: 'Cancel' }]);
+    expect(t.st.mode).toBe('normal');
+    expect(t.st.aim).toBeNull();
+  });
+});

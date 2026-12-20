@@ -1,0 +1,410 @@
+// Aim mode (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch): the reticle you place before a point power goes out.
+// Pure rules shared by the controller (validity, what to send), the renderer (the reticle) and the HUD (the aim
+// strip): what each power targets, whether it can be used right now, and whether a spot is a valid target for it.
+//
+// The client checks what it can see so a bad click keeps the relic and says why (the server re-checks everything
+// and answers "Unable to relaunch." / keeps the relic when it disagrees, D-BR-14). What the client can't know is
+// left to the server: enemy Cores it has never seen, structures built in the fog since it last looked.
+import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, TERRAIN, TICK_RATE, UPGRADES, relicDef, structureRole } from '@fallpoint/shared';
+import { FOG_SHROUD, FOG_VISIBLE, SF, type MatchInfo, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { dropMask } from './drop';
+
+export type AimKind = 'relic' | 'sweep' | 'relaunch';
+type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
+
+/** The power being aimed: a relic in a slot (and which relic, to notice the slot changing), Sweep or Relaunch. */
+export interface AimTarget {
+  kind: AimKind;
+  /** Relic slot (kind 'relic'). */
+  slot: 0 | 1;
+  /** Relic id (kind 'relic'), '' otherwise. */
+  relic: string;
+}
+
+/** What the reticle shows this frame (recomputed by the controller, read by the renderer and the HUD). */
+export interface AimPreview {
+  /** A target point is known: the cursor is over the map, or a touch reticle has been placed. */
+  has: boolean;
+  /** The target in world px: the cursor for point powers, the Core's centre (a tile corner) for a landing. */
+  x: number;
+  y: number;
+  /** Footprint powers: the Core's top-left tile. */
+  tx: number;
+  ty: number;
+  /** The power can be used now and the spot is valid. */
+  ok: boolean;
+  /** Why the power can't be used right now ('' = it can). */
+  blocked: string;
+  /** Why this spot isn't a valid target ('' = it is). */
+  reason: string;
+  /** Cloak Field: the own structures it would hide. */
+  hits: number[];
+}
+
+export interface AimState extends AimTarget {
+  /** Touch: the reticle placed by a tap (world px); null = it follows the cursor (mouse). */
+  at: { x: number; y: number } | null;
+  preview: AimPreview;
+  /** client.now() of the last refused fire (the reticle and the aim strip flash), 0 = none. */
+  denied: number;
+}
+
+/** The slice of the GameClient the rules read (tests build it from plain objects). */
+export interface AimWorld {
+  readonly info: MatchInfo | null;
+  readonly view: ViewSnapshot | null;
+  readonly fog: Uint8Array | null;
+  readonly me: number;
+  relation(owner: number): Relation;
+}
+
+/** A refused fire flashes the reticle and the aim strip this long (ms). */
+export const DENIED_FLASH_MS = 450;
+
+/** The refused-fire flash is lit at `now` (it blinks every 75 ms for DENIED_FLASH_MS). */
+export function deniedFlash(a: Pick<AimState, 'denied'>, now: number): boolean {
+  if (!a.denied) return false;
+  const t = now - a.denied;
+  return t >= 0 && t < DENIED_FLASH_MS && (Math.floor(t / 75) & 1) === 0;
+}
+
+export function emptyPreview(): AimPreview {
+  return { has: false, x: 0, y: 0, tx: 0, ty: 0, ok: false, blocked: '', reason: '', hits: [] };
+}
+
+export function aimState(t: AimTarget, at: { x: number; y: number } | null = null): AimState {
+  return { kind: t.kind, slot: t.slot, relic: t.relic, at, preview: emptyPreview(), denied: 0 };
+}
+
+// ------------------------------------------------------------------------------------------ shapes & words
+/** Lands a Core (a 4×4 footprint on tile corners) instead of hitting a point. */
+export function aimFootprint(t: Pick<AimTarget, 'kind' | 'relic'>): boolean {
+  return t.kind === 'relaunch' || (t.kind === 'relic' && t.relic === 'emergency_thrusters');
+}
+
+/** Effect radius in tiles drawn around a point target (0 for footprints). The Gold Seeder's 16-tile vein ≈ r 2. */
+export function aimRadius(t: Pick<AimTarget, 'kind' | 'relic'>): number {
+  if (t.kind === 'sweep') return UPGRADES.sweep.radius;
+  if (t.kind !== 'relic') return 0;
+  switch (t.relic) {
+    case 'orbital_strike':
+      return RELIC_EFFECTS.orbitalStrike.radius;
+    case 'cloak_field':
+      return RELIC_EFFECTS.cloakField.radius;
+    case 'gold_seeder':
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+/** The aim strip's title. */
+export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic'>): string {
+  if (t.kind === 'sweep') return 'SWEEP';
+  if (t.kind === 'relaunch') return 'CORE RELAUNCH';
+  return (relicDef(t.relic)?.name ?? t.relic).toUpperCase();
+}
+
+/** What to pick, under the title. */
+export function aimHint(t: Pick<AimTarget, 'kind' | 'relic'>): string {
+  if (t.kind === 'sweep') return 'PICK AN EXPLORED SPOT TO REVEAL';
+  if (aimFootprint(t)) return `PICK EXPLORED GROUND ${RELAUNCH.minDistFromEnemyCore}+ TILES FROM ENEMY CORES`;
+  switch (t.relic) {
+    case 'orbital_strike':
+      return 'PICK A SPOT YOU CAN SEE';
+    case 'cloak_field':
+      return 'PICK A SPOT NEAR YOUR STRUCTURES';
+    case 'gold_seeder':
+      return 'PICK OPEN, EXPLORED GROUND';
+    default:
+      return 'PICK A TARGET';
+  }
+}
+
+function clock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Tone of the aim strip's status line. */
+export type AimTone = 'bad' | 'good' | 'text';
+
+/**
+ * The aim strip's status line: why the power can't go (red), what it does at the spot under the reticle (green), or
+ * what to pick while nothing is under it. `free`: the next Core Relaunch costs nothing (Starfall's first).
+ */
+export function aimStatus(a: AimState, free = false): { text: string; tone: AimTone } {
+  const p = a.preview;
+  if (p.blocked) return { text: p.blocked, tone: 'bad' };
+  if (!p.has) return { text: aimHint(a), tone: 'text' };
+  if (p.reason) return { text: p.reason, tone: 'bad' };
+  return { text: aimEffect(a, free), tone: 'good' };
+}
+
+/** What the aimed power does at a valid spot. */
+export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'preview'>, free = false): string {
+  if (a.kind === 'sweep') return `REVEALS RADIUS ${UPGRADES.sweep.radius} FOR ${UPGRADES.sweep.durationSec}S`;
+  const flight = RELAUNCH.flightSec;
+  if (a.kind === 'relaunch') {
+    const cost = free ? 'FREE' : `$${RELAUNCH.cost.cash} + ${RELAUNCH.cost.materials.steel} STEEL`;
+    return `LANDS IN ${RELAUNCH.prepSec + flight}S, ${cost}`;
+  }
+  switch (a.relic) {
+    case 'orbital_strike':
+      return `${RELIC_EFFECTS.orbitalStrike.damage} DAMAGE IN RADIUS ${RELIC_EFFECTS.orbitalStrike.radius}`;
+    case 'cloak_field': {
+      const n = a.preview.hits.length;
+      return `HIDES ${n} STRUCTURE${n === 1 ? '' : 'S'} FOR ${RELIC_EFFECTS.cloakField.sec}S`;
+    }
+    case 'gold_seeder':
+      return `SEEDS A ${RELIC_EFFECTS.goldSeeder.tiles}-TILE GOLD VEIN`;
+    case 'emergency_thrusters':
+      return `LANDS IN ${RELIC_EFFECTS.emergencyThrusters.prepSec + flight}S, FREE`;
+    default:
+      return 'READY';
+  }
+}
+
+// ------------------------------------------------------------------------------------------ availability
+/** A working Comms Array of yours (Sweep needs one, §9.2): built, switched on and with some power. */
+export function hasWorkingComms(v: ViewSnapshot, me: number): boolean {
+  for (const s of v.structures) {
+    if (s.owner !== me || s.state !== 'active' || s.hp <= 0 || structureRole(s.def) !== 'comms_array') continue;
+    if (s.flags & SF.OFF) continue;
+    if (s.satisfaction === 0) continue;
+    return true;
+  }
+  return false;
+}
+
+/** Why Sweep can't be used now, or '' (§9.2: researched, a working Comms Array, off cooldown). */
+export function sweepBlocked(v: ViewSnapshot, me: number): string {
+  const you = v.you;
+  if (!you.alive) return 'ELIMINATED';
+  if (!you.upgrades.includes('sweep')) return 'RESEARCH SWEEP AT A COMMS ARRAY';
+  if (!hasWorkingComms(v, me)) return 'NEEDS A POWERED COMMS ARRAY';
+  if (v.tick < you.sweepReadyTick) return `READY IN ${clock((you.sweepReadyTick - v.tick) / TICK_RATE)}`;
+  return '';
+}
+
+/**
+ * Why a Core Relaunch can't start now, or '' (mirrors the sim's relaunchBlocked, §13.8). Emergency Thrusters skip
+ * the clock, the cooldown and the cost.
+ */
+export function relaunchBlockedView(v: ViewSnapshot, info: MatchInfo | null, emergency = false): string {
+  const you = v.you;
+  if (!you.alive || you.exile) return 'NO CORE';
+  if (v.phase !== 'live') return 'WEAPONS FREE FIRST';
+  const core = you.coreId ? v.structures.find((s) => s.id === you.coreId) : undefined;
+  if (!core || core.state !== 'active' || core.hp <= 0) return 'NO CORE';
+  if (you.relaunch) return 'ALREADY RELAUNCHING';
+  if (info?.players.find((p) => p.id === you.pid)?.faction === 'iron_caravan') return 'THE CARAVAN DRIVES INSTEAD';
+  if (emergency) return '';
+  if (v.matchSec < RELAUNCH.availableSec) return `AVAILABLE FROM ${clock(RELAUNCH.availableSec)}`;
+  if (v.tick < you.relaunchReadyTick) return `COOLING DOWN ${clock((you.relaunchReadyTick - v.tick) / TICK_RATE)}`;
+  if (!you.relaunchFree) {
+    if (you.cash < RELAUNCH.cost.cash * 1000) return 'INSUFFICIENT FUNDS';
+    if ((you.materials.steel ?? 0) < RELAUNCH.cost.materials.steel * 1000) return 'INSUFFICIENT MATERIALS';
+  }
+  return '';
+}
+
+/** Why the aimed power can't be used right now, or ''. A relic that left its slot ends the aim (controller). */
+export function aimBlocked(w: AimWorld, t: AimTarget): string {
+  const v = w.view;
+  if (!v) return 'NOT IN A MATCH';
+  if (t.kind === 'sweep') return sweepBlocked(v, w.me);
+  if (t.kind === 'relaunch') return relaunchBlockedView(v, w.info);
+  if (!v.you.alive) return 'ELIMINATED';
+  if (t.relic === 'emergency_thrusters') return relaunchBlockedView(v, w.info, true);
+  return '';
+}
+
+// ------------------------------------------------------------------------------------------ spots
+const fogAt = (w: AimWorld, i: number): number => (w.fog ? w.fog[i] : FOG_VISIBLE);
+
+/** A known structure (seen now, or remembered in the fog) stands on tile (tx, ty); plans and packed wagons don't. */
+function structureOn(v: ViewSnapshot, tx: number, ty: number): boolean {
+  for (const s of v.structures) {
+    if (s.state === 'plan' || s.state === 'packed') continue;
+    if (tx >= s.tx && tx < s.tx + s.w && ty >= s.ty && ty < s.ty + s.h) return true;
+  }
+  for (const g of v.ghosts) {
+    if (g.state === 'plan' || g.state === 'packed') continue;
+    if (tx >= g.tx && tx < g.tx + g.w && ty >= g.ty && ty < g.ty + g.h) return true;
+  }
+  return false;
+}
+
+/**
+ * Why a Core can't land with its top-left on (tx, ty), or '' (§13.8 / D-CLIENT-29): ground a drop could land on
+ * (§4.2: terrain, edge margin, neutral sites), every tile explored, no known structure in the way, and the Core's
+ * centre at least 30 tiles from every enemy Core you know of.
+ */
+export function landingReason(w: AimWorld, tx: number, ty: number): string {
+  const info = w.info;
+  const v = w.view;
+  if (!info || !v) return 'NOT IN A MATCH';
+  const W = info.mapW;
+  const H = info.mapH;
+  if (tx < 0 || ty < 0 || tx + CORE_SIZE > W || ty + CORE_SIZE > H) return 'OFF THE MAP';
+  for (let y = ty; y < ty + CORE_SIZE; y++) for (let x = tx; x < tx + CORE_SIZE; x++) if (fogAt(w, y * W + x) === FOG_SHROUD) return 'UNEXPLORED';
+  const mask = dropMask(info);
+  if (mask) {
+    if (mask[ty * W + tx] !== 1) return "CAN'T LAND HERE";
+  } else {
+    for (let y = ty; y < ty + CORE_SIZE; y++) for (let x = tx; x < tx + CORE_SIZE; x++) if (!TERRAIN[info.terrain[y * W + x]]?.landable) return "CAN'T LAND HERE";
+  }
+  for (const s of v.structures) {
+    if (s.state === 'plan' || s.state === 'packed') continue;
+    if (s.tx < tx + CORE_SIZE && tx < s.tx + s.w && s.ty < ty + CORE_SIZE && ty < s.ty + s.h) return 'BLOCKED';
+  }
+  for (const g of v.ghosts) {
+    if (g.state === 'plan' || g.state === 'packed') continue;
+    if (g.tx < tx + CORE_SIZE && tx < g.tx + g.w && g.ty < ty + CORE_SIZE && ty < g.ty + g.h) return 'BLOCKED';
+  }
+  const cx = tx + CORE_SIZE / 2;
+  const cy = ty + CORE_SIZE / 2;
+  const min2 = RELAUNCH.minDistFromEnemyCore * RELAUNCH.minDistFromEnemyCore;
+  for (const c of knownEnemyCores(w)) {
+    const dx = c.x / PX_PER_TILE - cx;
+    const dy = c.y / PX_PER_TILE - cy;
+    if (dx * dx + dy * dy < min2) return 'TOO CLOSE TO AN ENEMY CORE';
+  }
+  return '';
+}
+
+/** Centres (world px) of the enemy Cores you can see or remember. */
+export function knownEnemyCores(w: AimWorld, out: { x: number; y: number }[] = []): { x: number; y: number }[] {
+  out.length = 0;
+  const v = w.view;
+  if (!v) return out;
+  for (const s of v.structures) {
+    if (structureRole(s.def) !== 'core' || s.owner < 0 || w.relation(s.owner) !== 'enemy' || s.state === 'packed') continue;
+    out.push({ x: (s.tx + s.w / 2) * PX_PER_TILE, y: (s.ty + s.h / 2) * PX_PER_TILE });
+  }
+  for (const g of v.ghosts) {
+    if (structureRole(g.def) !== 'core' || g.owner < 0 || w.relation(g.owner) !== 'enemy') continue;
+    if (v.structures.some((s) => s.id === g.id)) continue;
+    out.push({ x: (g.tx + g.w / 2) * PX_PER_TILE, y: (g.ty + g.h / 2) * PX_PER_TILE });
+  }
+  return out;
+}
+
+/** How far (tiles, Chebyshev) a landing pick snaps to the nearest valid spot. */
+export const LANDING_SNAP = 2;
+
+/**
+ * The landing spot for a Core centred on tile corner (cx, cy): that spot if valid, else the valid one nearest to it
+ * within LANDING_SNAP tiles (so a pick a tile too close to a cliff still lands), else the spot itself with its reason.
+ */
+export function landingSpot(w: AimWorld, cx: number, cy: number): { tx: number; ty: number; reason: string } {
+  const tx0 = cx - CORE_SIZE / 2;
+  const ty0 = cy - CORE_SIZE / 2;
+  const reason = landingReason(w, tx0, ty0);
+  if (!reason) return { tx: tx0, ty: ty0, reason };
+  let best: { tx: number; ty: number } | null = null;
+  let bestD = Infinity;
+  for (let dy = -LANDING_SNAP; dy <= LANDING_SNAP; dy++) {
+    for (let dx = -LANDING_SNAP; dx <= LANDING_SNAP; dx++) {
+      const d = dx * dx + dy * dy;
+      if (d === 0 || d >= bestD) continue;
+      if (!landingReason(w, tx0 + dx, ty0 + dy)) {
+        best = { tx: tx0 + dx, ty: ty0 + dy };
+        bestD = d;
+      }
+    }
+  }
+  return best ? { tx: best.tx, ty: best.ty, reason: '' } : { tx: tx0, ty: ty0, reason };
+}
+
+/** Own structures (built or building) whose centre is within `r` tiles of a world point: what a Cloak Field hides. */
+export function cloakHits(w: AimWorld, x: number, y: number, r: number, out: number[] = []): number[] {
+  out.length = 0;
+  const v = w.view;
+  if (!v) return out;
+  const R = r * PX_PER_TILE;
+  for (const s of v.structures) {
+    if (s.owner !== w.me || s.state === 'plan' || s.hp <= 0) continue;
+    const dx = (s.tx + s.w / 2) * PX_PER_TILE - x;
+    const dy = (s.ty + s.h / 2) * PX_PER_TILE - y;
+    if (dx * dx + dy * dy <= R * R) out.push(s.id);
+  }
+  return out;
+}
+
+/** Why a point (world px) isn't a valid target for a point power, or '' (the sim's rules, §13.3 / §9.2). */
+export function pointReason(w: AimWorld, t: AimTarget, x: number, y: number, hits: number[] = []): string {
+  hits.length = 0;
+  const info = w.info;
+  const v = w.view;
+  if (!info || !v) return 'NOT IN A MATCH';
+  const tx = Math.floor(x / PX_PER_TILE);
+  const ty = Math.floor(y / PX_PER_TILE);
+  if (tx < 0 || ty < 0 || tx >= info.mapW || ty >= info.mapH) return 'OFF THE MAP';
+  const i = ty * info.mapW + tx;
+  if (t.kind === 'sweep') return fogAt(w, i) === FOG_SHROUD ? 'UNEXPLORED' : '';
+  switch (t.relic) {
+    case 'orbital_strike':
+      return fogAt(w, i) === FOG_VISIBLE ? '' : 'NEEDS VISION';
+    case 'cloak_field':
+      return cloakHits(w, x, y, RELIC_EFFECTS.cloakField.radius, hits).length ? '' : 'NO STRUCTURES OF YOURS IN RANGE';
+    case 'gold_seeder':
+      if (fogAt(w, i) === FOG_SHROUD) return 'UNEXPLORED';
+      if (NON_ORE_TERRAIN.has(info.terrain[i])) return 'NEEDS OPEN GROUND';
+      if (info.ore[i] !== Ore.None) return 'ORE IS ALREADY HERE';
+      if (structureOn(v, tx, ty)) return 'BLOCKED';
+      return '';
+    default:
+      return '';
+  }
+}
+
+/**
+ * Fill `out` for the power aimed at world point (wx, wy): snapped position, availability and spot validity.
+ * `has` false (nothing to aim at) when the point is NaN.
+ */
+export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out: AimPreview = emptyPreview()): AimPreview {
+  out.hits.length = 0;
+  out.blocked = aimBlocked(w, t);
+  if (Number.isNaN(wx) || Number.isNaN(wy) || !w.info || !w.view) {
+    out.has = false;
+    out.ok = false;
+    out.reason = '';
+    return out;
+  }
+  out.has = true;
+  if (aimFootprint(t)) {
+    const cx = Math.round(wx / PX_PER_TILE);
+    const cy = Math.round(wy / PX_PER_TILE);
+    const spot = landingSpot(w, cx, cy);
+    out.tx = spot.tx;
+    out.ty = spot.ty;
+    out.x = (spot.tx + CORE_SIZE / 2) * PX_PER_TILE;
+    out.y = (spot.ty + CORE_SIZE / 2) * PX_PER_TILE;
+    out.reason = spot.reason;
+  } else {
+    out.x = Math.round(wx);
+    out.y = Math.round(wy);
+    out.tx = Math.floor(wx / PX_PER_TILE);
+    out.ty = Math.floor(wy / PX_PER_TILE);
+    out.reason = pointReason(w, t, out.x, out.y, out.hits);
+  }
+  out.ok = !out.blocked && !out.reason;
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------ Signal Scrambler
+/** Enemies you hold a Locator ping on (the Signal Scrambler's targets, §13.3), each once, alive, in ping order. */
+export function scramblerTargets(w: AimWorld, out: number[] = []): number[] {
+  out.length = 0;
+  const v = w.view;
+  if (!v) return out;
+  for (const p of v.you.pings) {
+    if (p.kind === 'superweapon' || out.includes(p.target)) continue;
+    if (w.relation(p.target) !== 'enemy') continue;
+    if (!v.players.find((q) => q.id === p.target)?.alive) continue;
+    out.push(p.target);
+  }
+  return out;
+}

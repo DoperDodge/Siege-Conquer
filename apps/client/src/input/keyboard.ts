@@ -240,10 +240,9 @@ export class KeyboardAdapter {
     }
     switch (a) {
       case 'relic_1':
-      case 'relic_2': {
-        const has = this.hooks.aim(this.aimPt);
-        return emit({ t: 'Relic', slot: a === 'relic_1' ? 0 : 1, x: has ? this.aimPt.x : undefined, y: has ? this.aimPt.y : undefined });
-      }
+      case 'relic_2':
+        // Point relics aim first (the reticle follows the cursor); the same key again fires at it (D-CLIENT-29).
+        return emit({ t: 'Relic', slot: a === 'relic_1' ? 0 : 1 });
       case 'camera_follow':
         return emit({ t: 'CameraFollow' });
       case 'snap_commander':

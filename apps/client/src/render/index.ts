@@ -26,6 +26,7 @@ import { getArt } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { Renderer } from '../game/contracts';
 import { BenchScene } from './bench';
+import { AimLayer } from './aim';
 import { BrMarks } from './brmarks';
 import { ChunkLayer } from './chunks';
 import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from './context';
@@ -110,6 +111,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const orbit = new OrbitView();
   const landing = new LandingFx();
   const brmarks = new BrMarks();
+  const aim = new AimLayer();
   const bench = new BenchScene();
   const fog = new FogLayer();
 
@@ -119,7 +121,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const fogRoot = new Container();
   fogRoot.addChild(fog.mesh);
   const overlayRoot = new Container();
-  overlayRoot.addChild(overlays.layer.container, brmarks.layer.container, landing.layer.container);
+  overlayRoot.addChild(overlays.layer.container, brmarks.layer.container, aim.layer.container, landing.layer.container);
 
   // On the stage, under the HUD (the renderer is created first; addChildAt(0) keeps it at the bottom anyway).
   const stageRoot = new Container();
@@ -209,6 +211,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     overlayRoot.position.set(-geom.viewX, -geom.viewY);
     overlays.draw(ctx);
     brmarks.draw(ctx);
+    aim.draw(ctx);
     landing.draw(ctx);
     pixi.render({ container: overlayRoot, target: frt, clear: false });
     screenSprite.texture = frt;
@@ -244,6 +247,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         orbit.reset();
         landing.reset();
         brmarks.reset();
+        aim.reset();
         effects.reset();
         terrainVersion = -1;
       }
@@ -273,7 +277,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         drawPixelZoom();
         drawn = entities.drawn;
       }
-      stats.sprites = orbitView ? orbit.count : geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + effects.spriteCount + overlays.count + brmarks.count + landing.count + 1;
+      stats.sprites = orbitView ? orbit.count : geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + effects.spriteCount + overlays.count + brmarks.count + aim.count + landing.count + 1;
       stats.chunksBuilt = chunks.built;
       stats.chunksCached = chunks.cached;
       stats.drawnEntities = drawn;
@@ -310,6 +314,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       orbit.destroy();
       landing.destroy();
       brmarks.destroy();
+      aim.destroy();
       fog.destroy();
       worldRoot.destroy({ children: true });
       fogRoot.destroy({ children: true });

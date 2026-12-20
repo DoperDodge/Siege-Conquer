@@ -75,8 +75,19 @@ export type Intent =
   | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number }
   /** Phone long-press: manual fire toward a point while held (null releases). */
   | { t: 'ManualFire'; x: number | null; y: number | null }
-  /** Use relic 1/2 (§13.3). */
+  /**
+   * Use relic 1/2 (§13.3, Y / Shift+Y / relic buttons). Without a target: instant relics fire, point relics enter
+   * aim mode (pressing the same slot again fires at the reticle), the Signal Scrambler opens the player picker.
+   * With x/y (world px) or a player: fire at it.
+   */
   | { t: 'Relic'; slot: 0 | 1; x?: number; y?: number; player?: number }
+  /** Comms Array Sweep (§9.2) / Core Relaunch (§13.8): enter aim mode, or fire at x/y (world px) when given. */
+  | { t: 'Sweep'; x?: number; y?: number }
+  | { t: 'Relaunch'; x?: number; y?: number }
+  /** Touch aim: put the reticle on a world point (world px); the aim strip's USE fires it (game/aim.ts). */
+  | { t: 'AimAt'; x: number; y: number }
+  /** Fire the aimed power at a world point (mouse click), or at the reticle when x/y are omitted (USE). */
+  | { t: 'AimFire'; x?: number; y?: number }
   /** Commander Assist mode (Classic preset/phone force it on). */
   | { t: 'Assist'; on: boolean }
   // ---- modes ----------------------------------------------------------------------------------

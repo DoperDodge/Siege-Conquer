@@ -5,6 +5,8 @@
 //  - RMB: smart command (Ctrl on ground = attack-move, Ctrl on an ally/structure or Ctrl+Alt on
 //    ground = force-fire, Alt = force-move, Shift = queue); cancels placement instead while placing;
 //    with only factories selected it sets their rally point (C&C convention).
+//  - Aim mode (relic / Sweep / Relaunch, game/aim.ts): LMB fires at the cursor (AimFire; an invalid spot
+//    keeps the aim), RMB cancels, like a placement.
 //  - MMB drag pans; the wheel zooms by integer steps anchored at the cursor (D-CLIENT-7); over the
 //    sidebar (desktop / tablet layouts) it scrolls the cameo grid by whole rows (SidebarScroll, §18.3).
 // Everything works in Tactical View too (§18.6): coordinates go through Renderer.screenToWorld.
@@ -13,7 +15,7 @@ import { BoxDrag, LineDrag } from './drags';
 import { PICK_SLOP_CSS, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
 import { TapCounter, WheelAccumulator, exceeds, gestureConfig, wheelPixels } from './gestures';
 
-type PressKind = 'select' | 'place' | 'command' | 'pan' | 'none';
+type PressKind = 'select' | 'place' | 'aim' | 'command' | 'pan' | 'none';
 
 /** PointerEvent.buttons bit for a PointerEvent.button value. */
 const BUTTON_BIT = [1, 4, 2, 8, 16];
@@ -60,7 +62,7 @@ export class MouseAdapter implements PointerAdapter {
     this.wx0 = w.x;
     this.wy0 = w.y;
     this.t0 = p.t;
-    this.kind = p.button === 0 ? (st.placement ? 'place' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
+    this.kind = p.button === 0 ? (st.placement ? 'place' : st.mode === 'aim' ? 'aim' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
   }
 
   move(p: PointerIn): void {
@@ -116,9 +118,12 @@ export class MouseAdapter implements PointerAdapter {
         if (this.dragging) this.box.end(shift);
         else this.click(p, wx, wy, shift);
         return;
+      case 'aim':
+        if (!this.dragging && st.mode === 'aim') this.ctx.emit({ t: 'AimFire', x: wx, y: wy });
+        return;
       case 'command':
         if (this.dragging) return;
-        if (st.placement) this.ctx.emit({ t: 'Cancel' });
+        if (st.placement || st.mode === 'aim') this.ctx.emit({ t: 'Cancel' });
         else this.command(p, wx, wy, shift);
         return;
       default:

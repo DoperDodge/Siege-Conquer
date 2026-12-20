@@ -466,3 +466,62 @@ describe('Apple Pencil (§17.3)', () => {
     expect(got.filter((x) => x === 'BoxSelect').length).toBe(1);
   });
 });
+
+describe('aim mode (relics, Sweep, Relaunch: D-CLIENT-29)', () => {
+  for (const layout of ['tablet', 'phone'] as const) {
+    it(`${layout}: a tap or long-press puts the reticle down, a drag from it carries it, other drags pan, two fingers cancel`, () => {
+      const t = rig({ layout });
+      t.client.view!.you.relics = ['orbital_strike'];
+      t.client.intents.emit({ t: 'Relic', slot: 0 });
+      expect(t.st.aim!.at).toEqual({ x: t.st.camera.x, y: t.st.camera.y });
+      t.take();
+      // A tap (even on a unit) moves the reticle: no selection, no order.
+      const r = t.tile(12, 10);
+      t.tap(r.x, r.y);
+      expect(t.take()).toEqual([{ t: 'AimAt', ...t.world(r.x, r.y) }]);
+      expect(t.st.selection.size).toBe(0);
+      // A drag that starts on the reticle carries it; the camera stays.
+      t.wait(500);
+      const cam = { x: t.st.camera.x, y: t.st.camera.y };
+      const end = t.world(r.x + 100, r.y + 40);
+      t.drag(r.x + 4, r.y, r.x + 100, r.y + 40);
+      const moves = t.only('AimAt', t.take());
+      expect(moves.length).toBeGreaterThan(1);
+      expect(moves.at(-1)).toEqual({ t: 'AimAt', ...end });
+      expect(t.st.aim!.at).toEqual(end);
+      expect(t.st.camera).toMatchObject(cam);
+      // A drag away from it pans.
+      t.wait(500);
+      t.drag(EMPTY.x, EMPTY.y, EMPTY.x - 64, EMPTY.y);
+      expect(t.only('AimAt', t.take())).toEqual([]);
+      expect(t.st.camera.x).not.toBe(cam.x);
+      // A long-press puts it under the finger, and the drag that follows carries it.
+      t.wait(500);
+      const q = t.tile(20, 14);
+      const qw = t.world(q.x, q.y);
+      t.down(1, q.x, q.y);
+      t.wait(t.st.settings.longPressMs + 50);
+      expect(t.take()).toEqual([{ t: 'AimAt', ...qw }]);
+      for (let k = 1; k <= 3; k++) {
+        t.move(1, q.x + 20 * k, q.y);
+        t.wait(16);
+      }
+      t.up(1, q.x + 60, q.y);
+      t.wait(16);
+      expect(t.st.aim!.at).toEqual(t.world(q.x + 60, q.y));
+      // Two fingers cancel the aim.
+      t.wait(500);
+      t.take();
+      t.down(1, 400, 400);
+      t.wait(20);
+      t.down(2, 600, 400);
+      t.wait(60);
+      t.up(1, 400, 400);
+      t.up(2, 600, 400);
+      t.wait(16);
+      expect(t.take()).toEqual([{ t: 'Cancel' }]);
+      expect(t.st.mode).toBe('normal');
+      expect(t.transport.sent.filter((c) => c.t === 'relic_use')).toEqual([]);
+    });
+  }
+});

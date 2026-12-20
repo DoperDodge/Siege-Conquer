@@ -8,10 +8,14 @@
 import type { SidebarTab } from '@fallpoint/shared';
 import type { PlanSpec } from '@fallpoint/shared';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
+import type { AimState } from './aim';
 import type { ControlPreset, Layout, Settings } from './settings';
 
-/** §17.1–17.4 interaction modes. 'command' = phone units mode; G/P/A-move/force-fire wait for a target. */
-export type InputMode = 'normal' | 'place' | 'sell' | 'repair' | 'command' | 'attack_move' | 'force_fire' | 'patrol' | 'guard';
+/**
+ * §17.1–17.4 interaction modes. 'command' = phone units mode; G/P/A-move/force-fire wait for a target; 'aim' = a
+ * relic, Sweep or Core Relaunch waits for its target (ClientState.aim, game/aim.ts).
+ */
+export type InputMode = 'normal' | 'place' | 'sell' | 'repair' | 'command' | 'attack_move' | 'force_fire' | 'patrol' | 'guard' | 'aim';
 
 export interface Camera {
   /** World px of the view centre (integers). */
@@ -132,6 +136,10 @@ export interface ClientState {
   /** Phone Queue toggle: orders queue without Shift. */
   queueToggle: boolean;
   placement: PlacementState | null;
+  /** The power being aimed while mode is 'aim' (§13.3, §9.2, §13.8), else null. */
+  aim: AimState | null;
+  /** Signal Scrambler (§13.3): the player picker is open for this relic slot, else null. */
+  picker: { slot: 0 | 1; relic: string } | null;
   overlays: { grid: boolean; tactical: boolean; ranges: boolean; scoreboard: boolean };
   alerts: AlertEntry[];
   /** Index into `alerts` for repeated Backspace presses (−1 = newest next). */
@@ -193,6 +201,8 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     mode: 'normal',
     queueToggle: false,
     placement: null,
+    aim: null,
+    picker: null,
     overlays: { grid: false, tactical: false, ranges: false, scoreboard: false },
     alerts: [],
     alertCursor: -1,

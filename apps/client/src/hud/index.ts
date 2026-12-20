@@ -10,7 +10,8 @@
 //     relic slots (selection.ts);
 //   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
 //   drop phase and landing (any device) → orbit.ts (the Orbital View panel, then the landing letterbox) + feeds;
-//   all → tooltip, info card, joystick, scoreboard (popups.ts).
+//   all → tooltip, info card, joystick, scoreboard (popups.ts); the aim strip / card and the Signal Scrambler's
+//     player picker (aim.ts).
 //
 // Input: the HUD owns its pointers (pointer.ts listens on app.canvas). The input module calls
 // hitTest(sx, sy) on pointerdown and ignores the press when it is true, so hitTest is true exactly over
@@ -21,6 +22,7 @@ import type { GameClient } from '../game/client';
 import type { Hud } from '../game/contracts';
 import { orbitPhase } from '../game/drop';
 import type { Layout } from '../game/settings';
+import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
 import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
 import { computeLayout, hudCanvas, orbitLayout, toHud, type DesktopLayout, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
@@ -54,6 +56,8 @@ interface CommonParts {
   info: InfoCard;
   joystick: Joystick;
   scoreboard: Scoreboard;
+  aim: AimBar;
+  picker: PlayerPicker;
 }
 
 export class HudImpl implements Hud {
@@ -156,6 +160,10 @@ export class HudImpl implements Hud {
     c.banner.layout(l.banner);
     c.alerts.layout(l.alerts);
     c.scoreboard.layout(l.popupArea);
+    if (l.kind === 'orbit') c.aim.layout(null, 'mouse');
+    else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
+    else c.aim.layout(l.aim, l.kind === 'tablet' ? 'touch' : 'mouse');
+    c.picker.layout(l.popupArea, st.layout !== 'desktop');
     this.pointer?.refreshHover();
   }
 
@@ -180,6 +188,8 @@ export class HudImpl implements Hud {
       banner: new Banner(ctx),
       alerts: new AlertList(ctx),
       scoreboard: new Scoreboard(ctx),
+      aim: new AimBar(ctx),
+      picker: new PlayerPicker(ctx),
       info: new InfoCard(ctx),
       joystick: new Joystick(ctx),
       tooltip: new Tooltip(ctx),
@@ -250,6 +260,8 @@ export class HudImpl implements Hud {
     c.banner.update(now);
     c.alerts.update(now);
     c.scoreboard.update(now);
+    c.aim.update(now);
+    c.picker.update(now);
     c.info.update(now);
     c.joystick.update();
     const buttons = ctx.buttons;

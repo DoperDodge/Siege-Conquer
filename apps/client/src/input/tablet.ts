@@ -20,6 +20,7 @@ export class TabletScheme extends TouchScheme {
     const w = this.ctx.toWorld(x, y);
     const wx = w.x;
     const wy = w.y;
+    if (this.aimTap(wx, wy)) return;
     if (this.rallyTap(wx, wy)) return;
     if (st.placement) return this.placeTap(wx, wy);
     const id = pickAt(this.ctx, wx, wy, this.slop);

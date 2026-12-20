@@ -12,15 +12,19 @@
 // (which says "Long-press, then tap the map: rally point") and the next tap on the map sets the rally
 // point. Pans and pinches in between keep it armed; a two-finger tap, another long-press, a placement
 // or a command mode disarms it, and a long-press that turns into a drag never arms it.
+// Aim mode (relic / Sweep / Relaunch, game/aim.ts) is shared too: a tap or long-press puts the reticle there,
+// pressing on the reticle and dragging moves it, other drags pan; the aim strip's USE fires (D-CLIENT-29).
 import { PX_PER_TILE } from '@fallpoint/shared';
 import { BoxDrag, LineDrag } from './drags';
-import { PICK_SLOP_CSS, ownPlanAt, pendingGhostAt, pickAt, type InputContext, type Mods } from './context';
+import { PICK_SLOP_CSS, cssPx, ownPlanAt, pendingGhostAt, pickAt, type InputContext, type Mods } from './context';
 import type { HoverTracker } from './hover';
 
 /** §17.4 step 4: a line needs a drag of at least 3 tiles. */
 export const LINE_MIN_TILES = 3;
+/** A press this close to the aim reticle's centre (CSS px) grabs it: dragging moves it instead of panning. */
+export const RETICLE_GRAB_CSS = 28;
 
-type DragMode = 'none' | 'box' | 'line' | 'shift' | 'aim';
+type DragMode = 'none' | 'box' | 'line' | 'shift' | 'aim' | 'reticle';
 
 export abstract class TouchScheme {
   protected readonly box: BoxDrag;
@@ -41,6 +45,8 @@ export abstract class TouchScheme {
   private shiftDy = 0;
   /** This gesture's long-press opened the info card (a drag that follows closes it again). */
   private cardOpened = false;
+  /** The press landed on the aim reticle (drag = move it). */
+  private pressOnReticle = false;
   /** Factory whose rally point the next tap sets (0 = none). */
   private rallyFor = 0;
 
@@ -88,10 +94,23 @@ export abstract class TouchScheme {
       const w = this.ctx.toWorld(x, y);
       this.pressOnGhost = pendingGhostAt(st, w.x, w.y) >= 0;
     } else this.pressOnGhost = false;
+    const at = st.mode === 'aim' ? st.aim?.at : null;
+    if (at) {
+      const w = this.ctx.toWorld(x, y);
+      const grab = cssPx(this.ctx, RETICLE_GRAB_CSS) / this.ctx.scale();
+      this.pressOnReticle = Math.hypot(w.x - at.x, w.y - at.y) <= grab;
+    } else this.pressOnReticle = false;
   }
 
   longPress(x: number, y: number): void {
     this.rallyFor = 0;
+    if (this.ctx.st.mode === 'aim') {
+      const w = this.ctx.toWorld(x, y);
+      this.ctx.emit({ t: 'AimAt', x: w.x, y: w.y });
+      // The reticle is under the finger now: dragging from here carries it.
+      this.pressOnReticle = true;
+      return;
+    }
     if (this.ctx.st.placement) {
       if (this.pressOnGhost) return;
       // Show where the plan (or the line's first plan) goes.
@@ -123,6 +142,11 @@ export abstract class TouchScheme {
       this.cardOpened = false;
       this.rallyFor = 0;
       st.infoCard = null;
+    }
+    if (st.mode === 'aim') {
+      if (!this.pressOnReticle) return false;
+      this.drag = 'reticle';
+      return true;
     }
     if (st.placement) {
       const w = this.ctx.toWorld(x0, y0);
@@ -170,6 +194,11 @@ export abstract class TouchScheme {
       }
       case 'aim':
         return this.aimMove(x, y);
+      case 'reticle': {
+        const w = this.ctx.toWorld(x, y);
+        this.ctx.emit({ t: 'AimAt', x: w.x, y: w.y });
+        return;
+      }
       default:
         return;
     }
@@ -203,6 +232,13 @@ export abstract class TouchScheme {
     if (this.drag === 'aim') this.aimEnd();
     this.drag = 'none';
     this.longPressEndOther();
+  }
+
+  /** Aim mode takes every tap: the reticle goes there (true). */
+  protected aimTap(wx: number, wy: number): boolean {
+    if (this.ctx.st.mode !== 'aim') return false;
+    this.ctx.emit({ t: 'AimAt', x: wx, y: wy });
+    return true;
   }
 
   /** Placement tap (§17.4 step 2): tapping a plan removes it, anywhere else adds one. */

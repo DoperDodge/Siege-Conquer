@@ -8,6 +8,7 @@ import { MATERIALS, MATERIAL_SHORT, type MaterialId, type SidebarTab } from '@fa
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { BuildableView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures } from './cameos';
 import type { HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, type SidebarLayout } from './layout';
@@ -79,9 +80,12 @@ export class Sidebar {
       press: (x, y, e) => {
         pinging = e.alt;
         ctx.emit(e.alt ? { t: 'Ping', x, y } : { t: 'PanTo', x, y });
+        if (!e.alt && touchAiming(ctx)) ctx.emit({ t: 'AimAt', x, y });
       },
       drag: (x, y) => {
-        if (!pinging) ctx.emit({ t: 'PanTo', x, y });
+        if (pinging) return;
+        ctx.emit({ t: 'PanTo', x, y });
+        if (touchAiming(ctx)) ctx.emit({ t: 'AimAt', x, y });
       },
       longPress: (x, y) => ctx.emit({ t: 'Ping', x, y }),
     });

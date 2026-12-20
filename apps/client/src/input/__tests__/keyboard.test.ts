@@ -76,8 +76,9 @@ describe('Commander preset', () => {
     const cases: [string, Partial<KeyIn>, unknown][] = [
       ['KeyQ', {}, { t: 'Ability', slot: 'Q', x: 100, y: 200, target: undefined }],
       ['KeyE', {}, { t: 'Ability', slot: 'E', x: 100, y: 200, target: undefined }],
-      ['KeyY', {}, { t: 'Relic', slot: 0, x: 100, y: 200 }],
-      ['KeyY', { shift: true }, { t: 'Relic', slot: 1, x: 100, y: 200 }],
+      // Relic keys only name the slot: the controller aims a point relic, or fires it on the second press (D-CLIENT-29).
+      ['KeyY', {}, { t: 'Relic', slot: 0 }],
+      ['KeyY', { shift: true }, { t: 'Relic', slot: 1 }],
       ['KeyF', {}, { t: 'CameraFollow' }],
       ['Space', {}, { t: 'SnapToCommander' }],
       ['Backspace', {}, { t: 'JumpAlert' }],
