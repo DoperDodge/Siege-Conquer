@@ -22,8 +22,9 @@ export class HudPointer {
   /** Region under the mouse and since when (for tooltips). */
   hoverRegion: Region | null = null;
   hoverSince = 0;
-  /** A press hides the tooltip until the pointer reaches another region. */
+  /** A press hides the tooltip until the pointer reaches another region (or another part of it: a cameo cell). */
   private tipSuppressed = false;
+  private hoverPart = -1;
   private lastX = 0;
   private lastY = 0;
   private readonly ev: HudPointerEvent = { hx: 0, hy: 0, button: 0, shift: false, ctrl: false, alt: false, touch: false };
@@ -151,11 +152,13 @@ export class HudPointer {
     this.hoverX = hx;
     this.hoverY = hy;
     const r = Number.isNaN(hx) ? null : this.regions.at(hx, hy);
+    const part = r?.part ? r.part(hx, hy) : -1;
     if (r !== this.hoverRegion) {
       this.hoverRegion = r;
       this.hoverSince = this.now();
       this.tipSuppressed = false;
-    }
+    } else if (part !== this.hoverPart) this.tipSuppressed = false; // the delay already ran: the next cell's tip shows at once
+    this.hoverPart = part;
     this.ui.hover = r;
   }
 

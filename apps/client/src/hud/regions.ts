@@ -46,6 +46,11 @@ export interface RegionHandlers {
   release?(e: HudPointerEvent): void;
   /** Desktop hover tooltip. */
   tooltip?(): TooltipSpec | null;
+  /**
+   * Which part of the region is under (hx, hy), for regions made of several items with their own tooltips (the
+   * cameo grid's cells): reaching another part ends a click's tooltip suppression, as reaching another region does.
+   */
+  part?(hx: number, hy: number): number;
 }
 
 export class Region implements RegionHandlers {
@@ -63,6 +68,7 @@ export class Region implements RegionHandlers {
   drag?: RegionHandlers['drag'];
   release?: RegionHandlers['release'];
   tooltip?: RegionHandlers['tooltip'];
+  part?: RegionHandlers['part'];
 
   constructor(
     readonly name: string,
@@ -76,6 +82,7 @@ export class Region implements RegionHandlers {
     this.drag = h.drag;
     this.release = h.release;
     this.tooltip = h.tooltip;
+    this.part = h.part;
   }
 
   set(x: number, y: number, w: number, h: number, active = true): this {

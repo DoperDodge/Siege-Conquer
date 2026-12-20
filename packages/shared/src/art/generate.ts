@@ -8,7 +8,7 @@ import { unitSheets } from './units';
 import { structureSheets } from './structures';
 import { fxSheets } from './effects';
 import { terrainSheets } from './terrain';
-import { cameoSheet, iconSheets } from './ui';
+import { cameoSheet, iconSheets, powerCameoSheet } from './ui';
 import type { ArtSet, SpriteSheet } from './types';
 
 export interface GenerateOptions {
@@ -47,11 +47,15 @@ export function generateArt(opts: GenerateOptions = {}): ArtSet {
     }
   }
   if (o.structures) {
+    // The SPC tab's powers draw their cameos from the structures that grant them (D-CLIENT-32).
+    const powerFrom: Record<string, { id: 'sweep' | 'relaunch'; name: string }> = { comms_array: { id: 'sweep', name: 'Sweep' }, core: { id: 'relaunch', name: 'Relaunch' } };
     for (const d of o.structureDefs ?? allStructureDefs()) {
       if (!want(d.id)) continue;
       const s = structureSheets(d);
       sheets.push(...s);
       if (o.cameos && isBuildableStructure(d)) sheets.push(cameoSheet(d.id, d.name, s));
+      const power = powerFrom[d.id];
+      if (o.cameos && power) sheets.push(powerCameoSheet(power.id, power.name, s));
     }
   }
   if (o.fx) sheets.push(...fxSheets());

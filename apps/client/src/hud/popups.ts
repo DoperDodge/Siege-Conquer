@@ -7,7 +7,8 @@
 import { factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
-import { buildableTooltip } from './cameos';
+import { isPowerId, spcPowers } from '../game/powers';
+import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
 import { toHud, type Rect } from './layout';
 import { fmtInt } from './model';
@@ -188,6 +189,10 @@ export class InfoCard {
   private spec(card: { id?: number; defId?: string }): TooltipSpec | null {
     const c = this.ctx.client;
     if (card.defId) {
+      if (isPowerId(card.defId)) {
+        const p = spcPowers(c, this.ctx.st.aim?.kind ?? null).find((x) => x.id === card.defId);
+        return p ? powerTooltip(p) : null;
+      }
       const b = c.view?.you.buildables.find((x) => x.id === card.defId);
       if (b) return buildableTooltip(b);
       const relic = relicDef(card.defId);

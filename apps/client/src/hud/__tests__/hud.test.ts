@@ -14,6 +14,7 @@ import { hudScaleFor } from '../../game/layout';
 import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { fitWords, pickPlan } from '../actions';
+import { buildableTooltip, type CameoGrid } from '../cameos';
 import { textWidth } from '../text';
 import { HudImpl, createHud } from '../index';
 import { overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
@@ -810,5 +811,163 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
       const text = sc['lines'].slice(0, 2).map((t: { text: string }) => t.text.replace(/\n/g, ' '));
       expect(text).toEqual(['$1,000 Si30 REVEAL ANY EXPLORED SPOT FOR 8 S', '$800 SEES STEALTH WITHIN 8 TILES']);
     }
+  });
+});
+
+describe('SPC powers in the HUD (D-CLIENT-32)', () => {
+  type Fx = ReturnType<typeof setup>;
+  let tick = 100;
+  /** A fresh snapshot with `edit` applied. */
+  const push = (f: Fx, edit: (v: ViewSnapshot) => void) => {
+    const v = view(++tick);
+    edit(v);
+    f.t.views.emit(v);
+    f.frame();
+  };
+  /** Sweep researched, with a powered Comms Array. */
+  const comms = (v: ViewSnapshot) => {
+    v.you.upgrades = ['sweep'];
+    v.structures.push(struct(64, 0, 'comms_array', 34, 4, 2, 2));
+  };
+  const cellRect = (g: { x: number; y: number; cols: number; cellW: number; cellH: number; gap: number }, i: number): Rect => ({
+    x: g.x + (i % g.cols) * (g.cellW + g.gap),
+    y: g.y + Math.floor(i / g.cols) * (g.cellH + g.gap),
+    w: g.cellW,
+    h: g.cellH,
+  });
+  /** The text a cameo shows over its wipe (the % or the clock) and its label (ON HOLD / LAUNCH / IN FLIGHT). */
+  const shown = (grid: CameoGrid, i: number) => {
+    const cell = grid['cells'][i];
+    return { pct: cell['pct'].text as string, label: cell['hold'].visible ? (cell['hold'].text as string) : '', dim: cell['dim'].visible as boolean };
+  };
+
+  it('desktop: the SPC tab ends with Sweep and Core Relaunch; a click aims Sweep, again stops; blocked and waiting ones do nothing', () => {
+    const f = setup('desktop');
+    const l = f.hud.layout as DesktopLayout;
+    const grid = f.hud['desktop']!.sidebar.grid;
+    // Nothing usable on SPC yet: the tab is muted, Sweep greyed (not researched), Relaunch counting down to 10:00.
+    expect(f.hud['desktop']!.sidebar['tabs'][7].muted).toBe(true);
+    f.click(l.sidebar.tabs[7]);
+    expect(f.state.sidebar.tab).toBe('SPC');
+    f.frame();
+    expect(grid.items.map((x) => x.id)).toEqual(['sweep', 'relaunch']);
+    expect(shown(grid, 0)).toEqual({ pct: '', label: '', dim: true });
+    expect(shown(grid, 1)).toEqual({ pct: '9:48', label: '', dim: false }); // 0:12 into the match
+    f.history.length = 0;
+    f.click(cellRect(l.sidebar.grid, 0));
+    f.click(cellRect(l.sidebar.grid, 1));
+    expect(f.history.filter((i) => i.t === 'Sweep' || i.t === 'Relaunch')).toEqual([]);
+    expect(f.state.mode).toBe('normal');
+    // Researched, with a working Comms Array: the tab lights up, a click aims, a second click (or RMB) stops.
+    push(f, comms);
+    expect(f.hud['desktop']!.sidebar['tabs'][7].muted).toBe(false);
+    expect(shown(grid, 0).dim).toBe(false);
+    f.click(cellRect(l.sidebar.grid, 0));
+    expect(f.state.mode).toBe('aim');
+    expect(f.state.aim?.kind).toBe('sweep');
+    expect(buildableTooltip(grid.items[0])).toMatchObject({ title: 'SWEEP', lines: [{ text: 'FREE TO USE' }, { text: 'HOTKEY S' }, { text: 'PICK A SPOT (RMB / ESC: CANCEL)' }, {}] });
+    f.click(cellRect(l.sidebar.grid, 0));
+    expect(f.state.mode).toBe('normal');
+    f.click(cellRect(l.sidebar.grid, 0));
+    f.click(cellRect(l.sidebar.grid, 0), { button: 2 });
+    expect(f.state.mode).toBe('normal');
+    // Recharging: the clock wipe with the time left, and a click does nothing.
+    push(f, (v) => {
+      comms(v);
+      v.you.sweepReadyTick = v.tick + 20 * 42;
+    });
+    expect(shown(grid, 0)).toEqual({ pct: '0:42', label: '', dim: false });
+    f.click(cellRect(l.sidebar.grid, 0));
+    expect(f.state.mode).toBe('normal');
+    expect(buildableTooltip(grid.items[0]).lines?.[2]).toMatchObject({ text: 'READY IN 0:42' });
+  });
+
+  it('desktop: Core Relaunch aims once it opens, then shows LAUNCH and IN FLIGHT with their clocks', () => {
+    const f = setup('desktop');
+    const l = f.hud.layout as DesktopLayout;
+    const grid = f.hud['desktop']!.sidebar.grid;
+    f.click(l.sidebar.tabs[7]);
+    const live = (v: ViewSnapshot) => {
+      (v as { phase: string }).phase = 'live';
+      v.matchSec = 700;
+      v.you.cash = 5_000_000;
+      v.you.materials.steel = 200_000;
+    };
+    push(f, live);
+    expect(shown(grid, 1)).toEqual({ pct: '', label: '', dim: false });
+    f.click(cellRect(l.sidebar.grid, 1));
+    expect(f.state.aim?.kind).toBe('relaunch');
+    f.click(cellRect(l.sidebar.grid, 1));
+    expect(f.state.mode).toBe('normal');
+    // Short of steel: greyed out with the shortfall.
+    push(f, (v) => {
+      live(v);
+      v.you.materials.steel = 0;
+    });
+    expect(shown(grid, 1).dim).toBe(true);
+    expect(grid.items[1]).toMatchObject({ enabled: false, reason: 'NEEDS 150 STEEL' });
+    // Under way: the stage, its clock, and taps do nothing (the prep can't be cancelled).
+    push(f, (v) => {
+      live(v);
+      v.you.relaunch = { stage: 'prep', untilTick: v.tick + 20 * 15, tx: 30, ty: 30 } as PrivateState['relaunch'];
+    });
+    expect(shown(grid, 1)).toEqual({ pct: '0:15', label: 'LAUNCH', dim: false });
+    push(f, (v) => {
+      live(v);
+      v.you.relaunch = { stage: 'flight', untilTick: v.tick + 20 * 4, tx: 30, ty: 30 } as PrivateState['relaunch'];
+    });
+    expect(shown(grid, 1)).toEqual({ pct: '0:04', label: 'IN FLIGHT', dim: false });
+    f.click(cellRect(l.sidebar.grid, 1));
+    expect(f.state.mode).toBe('normal');
+  });
+
+  it("desktop: after a click, the next cameo's tooltip shows without leaving the grid", () => {
+    const f = setup('desktop');
+    const l = f.hud.layout as DesktopLayout;
+    f.click(l.sidebar.tabs[7]);
+    push(f, comms);
+    const ptr = f.hud['pointer']!;
+    const due = () => ptr.tooltipDue(f.hud['lastNow']) && ptr.hoverRegion?.tooltip?.()?.title;
+    const p0 = f.at(cellRect(l.sidebar.grid, 0));
+    const p1 = f.at(cellRect(l.sidebar.grid, 1));
+    f.canvas.fire('pointermove', p0.x, p0.y);
+    f.frame(500);
+    expect(due()).toBe('SWEEP');
+    // A click hides it while the pointer stays on that cameo...
+    f.click(cellRect(l.sidebar.grid, 0));
+    f.frame(500);
+    expect(due()).toBe(false);
+    // ...and the next cameo's shows at once (the hover delay already ran), as on reaching another region.
+    f.canvas.fire('pointermove', p1.x, p1.y);
+    f.frame(16);
+    expect(due()).toBe('CORE RELAUNCH');
+  });
+
+  it('phone: SPC → Sweep aims (the USE card covers the panel); a blocked Relaunch tap opens its info card; the info row names it', () => {
+    const f = setup('phone', 2556, 1179, 3);
+    const l = f.hud.layout as PhoneLayout;
+    const grid = f.hud.phone!.grid;
+    push(f, comms);
+    f.click(l.cats[7], { pointerType: 'touch' });
+    expect(f.state.sidebar.tab).toBe('SPC');
+    f.frame();
+    expect(grid.items.map((x) => x.id)).toEqual(['sweep', 'relaunch']);
+    // Waiting for 10:00: a tap shows why (touch has no hover tooltips), and the info row says it.
+    f.click(cellRect(l.grid, 1), { pointerType: 'touch' });
+    expect(f.state.infoCard?.defId).toBe('relaunch');
+    expect(f.hud['common']!.info['spec']({ defId: 'relaunch' })).toMatchObject({ title: 'CORE RELAUNCH', lines: [{ text: '$2,500 St150' }, { text: 'HOTKEY L' }, { text: 'AVAILABLE AT 10:00' }, {}] });
+    f.frame();
+    expect(f.hud.phone!['info'].text).toBe('CORE RELAUNCH  AVAILABLE AT 10:00');
+    const view = f.at({ x: 300, y: 150, w: 0, h: 0 }); // the game view: any press dismisses the card
+    f.canvas.fire('pointerdown', view.x, view.y, { pointerType: 'touch' });
+    f.canvas.fire('pointerup', view.x, view.y, { pointerType: 'touch' });
+    expect(f.state.infoCard).toBeNull();
+    f.frame();
+    f.click(cellRect(l.grid, 0), { pointerType: 'touch' });
+    expect(f.state.mode).toBe('aim');
+    expect(f.state.aim?.kind).toBe('sweep');
+    expect(f.hud.phone!['info'].text).toBe('SWEEP  READY');
+    f.frame();
+    expect(f.hud.ctx.buttons.find((b) => b.region.name === 'aim-use')?.visible).toBe(true);
   });
 });

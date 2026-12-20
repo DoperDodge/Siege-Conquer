@@ -249,7 +249,15 @@ export function portraitOf(sheets: readonly SpriteSheet[]): IndexedImage | null 
   return b ? cropImage(img, b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0) : null;
 }
 
-export function cameoImage(name: string, portrait: IndexedImage | null): IndexedImage {
+/** Where the portrait went in a cameo (cameoImage's `decorate` draws around it). */
+export interface CameoArtBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export function cameoImage(name: string, portrait: IndexedImage | null, decorate?: (img: IndexedImage, box: CameoArtBox) => void): IndexedImage {
   const img = createImage(CAMEO_W, CAMEO_H, P.night);
   // Background: navy → night dithered gradient (§19.1 rule 8: no alpha gradients).
   for (let y = 1; y < 30; y++) for (let x = 1; x < CAMEO_W - 1; x++) if (dither(x, y, Math.max(0, (14 - y) >> 1))) setPx(img, x, y, P.navy);
@@ -269,10 +277,72 @@ export function cameoImage(name: string, portrait: IndexedImage | null): Indexed
     const k = Math.floor(Math.min(aw / art.w, ah / art.h));
     if (k >= 1) art = upscale(art, Math.min(k, 3));
     else art = downsample(art, Math.ceil(Math.max(art.w / aw, art.h / ah)));
-    blit(img, art, 2 + ((aw - art.w) >> 1), 2 + ((ah - art.h) >> 1));
+    const box = { x: 2 + ((aw - art.w) >> 1), y: 2 + ((ah - art.h) >> 1), w: art.w, h: art.h };
+    blit(img, art, box.x, box.y);
+    decorate?.(img, box);
   }
   renderText(img, fitText(name, CAMEO_W - 4, FONT_5x7), CAMEO_W >> 1, 31, P.white, { align: 'center' });
   return img;
+}
+
+/** A pixel inside the cameo's art area (above the name strip, inside the frame). */
+function artPx(img: IndexedImage, x: number, y: number, c: number): void {
+  if (x >= 1 && x < CAMEO_W - 1 && y >= 1 && y < 30) setPx(img, x, y, c);
+}
+
+/** A dotted circle (every other point of a midpoint circle) clipped to the art area. */
+function dottedRing(img: IndexedImage, cx: number, cy: number, r: number, c: number): void {
+  let x = r;
+  let y = 0;
+  let err = 1 - r;
+  for (let k = 0; x >= y; k++) {
+    if ((k & 1) === 0) {
+      for (const [dx, dy] of [[x, y], [y, x], [-y, x], [-x, y], [-x, -y], [-y, -x], [y, -x], [x, -y]]) artPx(img, cx + dx, cy + dy, c);
+    }
+    y++;
+    if (err < 0) err += 2 * y + 1;
+    else {
+      x--;
+      err += 2 * (y - x) + 1;
+    }
+  }
+}
+
+/** An upward chevron, 5 px wide and 3 tall, tip at (cx, cy). */
+function chevronUp(img: IndexedImage, cx: number, cy: number, c: number): void {
+  artPx(img, cx, cy, c);
+  artPx(img, cx - 1, cy + 1, c);
+  artPx(img, cx + 1, cy + 1, c);
+  artPx(img, cx - 2, cy + 2, c);
+  artPx(img, cx + 2, cy + 2, c);
+}
+
+/**
+ * Cameos for the SPC tab's powers (D-CLIENT-32), from the structures that grant them: Sweep is the Comms Array inside
+ * dotted scan rings; Core Relaunch is the Core on thruster flames between lift-off chevrons.
+ */
+export function powerCameoSheet(id: 'sweep' | 'relaunch', name: string, sheets: readonly SpriteSheet[]): SpriteSheet {
+  const portrait = portraitOf(sheets);
+  const decorate = (img: IndexedImage, b: CameoArtBox): void => {
+    const cx = b.x + (b.w >> 1);
+    const cy = b.y + (b.h >> 1);
+    if (id === 'sweep') {
+      const r = Math.max(b.w, b.h) >> 1;
+      dottedRing(img, cx, cy, r + 3, P.skyLight);
+      dottedRing(img, cx, cy, r + 7, P.sky);
+      line(img, cx, cy, cx + r + 5, cy - r - 2, P.skyLight);
+      return;
+    }
+    // Thrusters under the Core (yellow cores, orange edges) and chevrons rising on both sides.
+    const fy = b.y + b.h;
+    for (const fx of [b.x + (b.w >> 2), cx, b.x + b.w - 1 - (b.w >> 2)]) {
+      for (let y = fy; y < fy + 3; y++) artPx(img, fx, y, y === fy ? P.paleYellow : P.yellow);
+      artPx(img, fx - 1, fy, P.orange);
+      artPx(img, fx + 1, fy, P.orange);
+    }
+    for (const x of [b.x - 5, b.x + b.w + 4]) for (const y of [cy - 7, cy - 2, cy + 3]) chevronUp(img, x, y, P.aquaLight);
+  };
+  return buildSheet({ key: cameoKey(id), kind: 'cameo', w: CAMEO_W, h: CAMEO_H, dirs: 1, mirror: false, anims: { idle: 1 }, anchor: { x: 0, y: 0 } }, () => cameoImage(name, portrait, decorate));
 }
 
 export function cameoSheet(defId: string, name: string, sheets: readonly SpriteSheet[]): SpriteSheet {

@@ -13,18 +13,19 @@ import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { BuildableView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { selectionActions, type SelAction } from '../game/actions';
-import { StructCard } from './actions';
+import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText } from './cameos';
 import { defName, type HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
-import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type PowerModel } from './model';
+import { isPowerId, powerShortName, spcPowers, type PowerItem } from '../game/powers';
+import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE, drawPanel } from './panel';
 import { Radar } from './radar';
 import { Region, Z_POPUP, Z_POPUP_BUTTON } from './regions';
 import { CommanderBar, ownUnitsSelected, useRelic } from './selection';
 import { TAB_NAMES } from './sidebar';
-import { fitWidth, PixelText } from './text';
+import { fitWidth, PixelText, textWidth } from './text';
 import { ClockControls, TopText } from './topbar';
 import { ditherTexture, hudIcon, sharedIcon } from './textures';
 import { PanelBox, type Button } from './widgets';
@@ -63,7 +64,8 @@ export class PhoneHud {
   private picked: string | null = null;
   private infoId: string | null | undefined = undefined;
   private infoFlags = -2;
-  private readonly items: BuildableView[] = [];
+  private readonly items: CameoItem[] = [];
+  private readonly powers: PowerItem[] = [];
   // ---- clusters ----
   private readonly cmdr: CommanderBar;
   private readonly brk: Button;
@@ -340,6 +342,7 @@ export class PhoneHud {
 
     // ---- build panel ----
     const all = you.buildables;
+    const powers = spcPowers(c, st.aim?.kind ?? null, this.powers);
     for (let i = 0; i < TABS.length; i++) {
       const tab = TABS[i];
       const b = this.cats[i];
@@ -352,10 +355,11 @@ export class PhoneHud {
         if (x.enabled) any = true;
         if (x.kind === 'unit' && x.queued > 0) busy = true;
       }
+      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powers[k].enabled) any = true;
       b.muted = !any;
       b.setBadge(busy ? '\u2022' : '', INK.good);
     }
-    const items = tabItems(all, st.sidebar.tab, this.items);
+    const items = tabItems(all, st.sidebar.tab, this.items, powers);
     const rows = this.grid.visibleRows;
     const scroll = clampScroll(st.sidebar.scroll, items.length, this.grid.cols, rows);
     if (scroll !== st.sidebar.scroll) st.sidebar.scroll = scroll;
@@ -365,7 +369,7 @@ export class PhoneHud {
     const ms = maxScroll(items.length, this.grid.cols, rows);
     this.up.disabled = scroll <= 0;
     this.down.disabled = scroll >= ms;
-    this.updateInfo(all);
+    this.updateInfo(all, powers);
 
     // ---- clusters ----
     this.cmdr.update();
@@ -438,25 +442,41 @@ export class PhoneHud {
   }
 
   /** Info row: the placing item, else the last tapped one: name, cost, hotkey (§18.4). */
-  private updateInfo(all: readonly BuildableView[]): void {
+  private updateInfo(all: readonly BuildableView[], powers: readonly PowerItem[]): void {
     const st = this.ctx.st;
     const id = st.placement?.defId ?? this.picked;
     let b: BuildableView | undefined;
-    if (id) for (let i = 0; i < all.length && !b; i++) if (all[i].id === id) b = all[i];
+    let p: PowerItem | undefined;
+    if (id && isPowerId(id)) p = powers.find((x) => x.id === id);
+    else if (id) for (let i = 0; i < all.length && !b; i++) if (all[i].id === id) b = all[i];
+    const l = this.l!;
+    if (p) {
+      // A power: its name, then its cost when ready, else why not, shortened to fit a portrait phone ('RELAUNCH  OPENS
+      // AT 10:00'). The wait ticks, so this one is keyed on its text.
+      const status = p.enabled ? (p.cost.cash || p.cost.materials ? costText(p.cost) : 'READY') : p.reason;
+      const short = powerShortName(p.id);
+      const text = firstFit([`${p.name}  ${status}`, `${short}  ${status}`, `${short}  ${p.enabled ? status : p.brief}`], l.info.w - 6);
+      if (this.infoId === text) return;
+      this.infoId = text;
+      this.infoFlags = -2;
+      this.info.setText(text, p.enabled ? INK.good : p.blocked ? INK.bad : INK.warn);
+      return;
+    }
     // Keyed on the fields shown (rebuilt only on change; no per-frame strings when steady).
     const flags = b ? (b.afford ? 1 : 0) + (b.enabled ? 2 : 0) : -1;
     const shownId = b ? b.id : null;
     if (shownId === this.infoId && flags === this.infoFlags) return;
     this.infoId = shownId;
     this.infoFlags = flags;
-    const l = this.l!;
     if (!b) {
-      this.info.setText(fitWidth('TAP A CATEGORY, THEN AN ITEM', l.info.w - 6), INK.dim);
+      this.info.setText(firstFit(['TAP A CATEGORY, THEN AN ITEM', 'TAP A TAB, THEN AN ITEM'], l.info.w - 6), INK.dim);
       return;
     }
-    const hk = b.hotkey ? ` [${b.hotkey}]` : '';
-    const text = `${defName(b.id).toUpperCase()}  ${costText(b.cost)}${hk}`;
-    this.info.setText(fitWidth(text, l.info.w - 6), !b.enabled ? INK.dim : b.afford ? INK.text : INK.bad);
+    // Name and cost, with the hotkey when there's room (a cost is cut by character, never dropped whole).
+    const text = `${defName(b.id).toUpperCase()}  ${costText(b.cost)}`;
+    const hk = b.hotkey ? `${text} [${b.hotkey}]` : text;
+    const w = l.info.w - 6;
+    this.info.setText(textWidth(hk) <= w ? hk : fitWidth(text, w), !b.enabled ? INK.dim : b.afford ? INK.text : INK.bad);
   }
 
   private drawPower(now: number): void {

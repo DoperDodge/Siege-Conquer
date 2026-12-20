@@ -260,6 +260,26 @@ describe('Classic preset (§17.2)', () => {
     t.press('KeyZ', { key: 'w' });
     expect(t.take()).toEqual([{ t: 'QuickBuild', letter: 'W' }]);
   });
+
+  it("the SPC tab's power letters work directly too (D-CLIENT-32): S aims Sweep once it's ready", () => {
+    const t = kb({ preset: 'classic', controller: true });
+    const v = t.client.view!;
+    const core = v.structures.find((s) => s.def === 'core')!;
+    const comms = { ...core, id: 977, def: 'comms_array', tx: core.tx + 8, w: 2, h: 2 };
+    v.structures.push(comms);
+    t.client.structures.set(comms.id, comms);
+    t.client.intents.emit({ t: 'SidebarTab', tab: 'SPC' });
+    t.take();
+    // Not researched yet: the greyed cameo still shows S, so the letter is claimed (as for a greyed buildable) and does nothing.
+    t.press('KeyS', { key: 's' });
+    expect(t.take()).toEqual([{ t: 'QuickBuild', letter: 'S' }]);
+    expect(t.st.mode).toBe('normal');
+    v.you.upgrades = ['sweep'];
+    t.press('KeyS', { key: 's' });
+    expect(t.take()).toEqual([{ t: 'QuickBuild', letter: 'S' }]);
+    expect(t.st.mode).toBe('aim');
+    expect(t.st.aim?.kind).toBe('sweep');
+  });
 });
 
 describe('§17.5 options', () => {

@@ -11,8 +11,12 @@
 import { MATERIALS, TICK_RATE } from '@fallpoint/shared';
 import type { MaterialId, QueueCategory } from '@fallpoint/shared';
 import type { BuildableView, PlayerStatus, PowerView, QueueView, ViewSnapshot } from '@fallpoint/shared/net/index';
+import type { PowerItem } from '../game/powers';
 
 // ------------------------------------------------------------------------------------------ cameos
+/** A cameo: a buildable from the server, or one of the SPC tab's powers (client-side, game/powers.ts). */
+export type CameoItem = BuildableView | PowerItem;
+
 export interface CameoModel {
   disabled: boolean;
   /** Disabled reason for the tooltip / info card ("Requires Tech Lab", "Limit reached"...). */
@@ -30,10 +34,14 @@ export interface CameoModel {
   /** Can pay the full cost right now (cost is paid progressively, so this never disables). */
   afford: boolean;
   hotkey: string;
+  /** Powers: seconds left, shown as a clock over the wipe in place of the % (−1 = show the %). */
+  secs: number;
+  /** A word over the cameo: 'ON HOLD' (a paused queue), 'LAUNCH' / 'IN FLIGHT' (a Relaunch under way); '' = none. */
+  label: string;
 }
 
 export function emptyCameo(): CameoModel {
-  return { disabled: false, reason: null, producing: false, progress: 0, count: 0, placing: false, paused: false, afford: true, hotkey: '' };
+  return { disabled: false, reason: null, producing: false, progress: 0, count: 0, placing: false, paused: false, afford: true, hotkey: '', secs: -1, label: '' };
 }
 
 export function findQueue(queues: readonly QueueView[], cat: QueueCategory | null): QueueView | undefined {
@@ -43,7 +51,9 @@ export function findQueue(queues: readonly QueueView[], cat: QueueCategory | nul
 }
 
 /** Derive a cameo's display state (writes into `out` to avoid per-frame allocation). */
-export function cameoModel(b: BuildableView, queues: readonly QueueView[], placingDef: string | null, out: CameoModel = emptyCameo()): CameoModel {
+export function cameoModel(b: CameoItem, queues: readonly QueueView[], placingDef: string | null, out: CameoModel = emptyCameo()): CameoModel {
+  if (b.kind === 'power') return powerCameo(b, out);
+  out.secs = -1;
   out.disabled = !b.enabled;
   out.reason = b.enabled ? null : b.reason;
   out.afford = b.afford;
@@ -64,13 +74,34 @@ export function cameoModel(b: BuildableView, queues: readonly QueueView[], placi
       }
     }
   }
+  out.label = out.paused ? 'ON HOLD' : '';
   return out;
 }
 
-/** Buildables of one sidebar tab, in roster order (written into `out`). */
-export function tabItems(all: readonly BuildableView[], tab: string, out: BuildableView[] = []): BuildableView[] {
+/**
+ * A power's cameo (D-CLIENT-32): greyed out when blocked; a clock wipe with the time left while it recharges or
+ * waits for the match clock; framed while aimed or under way, with LAUNCH / IN FLIGHT over a Relaunch's stage wipe.
+ */
+export function powerCameo(p: PowerItem, out: CameoModel = emptyCameo()): CameoModel {
+  out.disabled = p.blocked;
+  out.reason = p.reason || null;
+  out.afford = p.afford;
+  out.hotkey = p.hotkey;
+  out.count = 0;
+  out.paused = false;
+  out.placing = p.aiming || p.stage !== '';
+  out.producing = p.wait > 0 || p.stage !== '';
+  out.progress = p.stage ? Math.round(p.stageDone * 1000) : Math.round((1 - p.wait) * 1000);
+  out.secs = out.producing ? p.secs : -1;
+  out.label = p.stage === 'prep' ? 'LAUNCH' : p.stage === 'flight' ? 'IN FLIGHT' : '';
+  return out;
+}
+
+/** Buildables of one sidebar tab, in roster order, then the tab's `powers` (SPC; written into `out`). */
+export function tabItems(all: readonly BuildableView[], tab: string, out: CameoItem[] = [], powers: readonly PowerItem[] = []): CameoItem[] {
   out.length = 0;
   for (let i = 0; i < all.length; i++) if (all[i].tab === tab) out.push(all[i]);
+  for (let i = 0; i < powers.length; i++) if (powers[i].tab === tab) out.push(powers[i]);
   return out;
 }
 

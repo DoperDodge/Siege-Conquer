@@ -11,6 +11,7 @@ import type { SidebarTab } from '@fallpoint/shared';
 import { selectionHasCargo } from '../game/actions';
 import { orbitPhase } from '../game/drop';
 import type { AbilitySlot } from '../game/intents';
+import { spcPowers } from '../game/powers';
 import type { ControlPreset } from '../game/settings';
 import type { InputMode } from '../game/state';
 import { MODIFIER_CODES, actionDef, compileBindings, parseChord, resolveKey, type ActionId, type CompiledBindings, type KeyResolution } from './bindings';
@@ -347,7 +348,9 @@ export class KeyboardAdapter {
   private tabHasHotkey(letter: string): boolean {
     const st = this.ctx.st;
     const list = this.ctx.client.view?.you.buildables;
-    return !!list && list.some((b) => b.tab === st.sidebar.tab && b.hotkey === letter);
+    if (list && list.some((b) => b.tab === st.sidebar.tab && b.hotkey === letter)) return true;
+    // The SPC tab's powers have letters too (D-CLIENT-32).
+    return st.sidebar.tab === 'SPC' && spcPowers(this.ctx.client).some((p) => p.hotkey === letter);
   }
 
   private blocked(): boolean {

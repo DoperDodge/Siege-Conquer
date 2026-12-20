@@ -121,7 +121,8 @@ export function aimHint(t: Pick<AimTarget, 'kind' | 'relic'>): string {
   }
 }
 
-function clock(sec: number): string {
+/** '0:42' / '10:00' for a number of seconds (rounded up). */
+export function clock(sec: number): string {
   const s = Math.max(0, Math.ceil(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
@@ -177,13 +178,41 @@ export function hasWorkingComms(v: ViewSnapshot, me: number): boolean {
   return false;
 }
 
-/** Why Sweep can't be used now, or '' (§9.2: researched, a working Comms Array, off cooldown). */
-export function sweepBlocked(v: ViewSnapshot, me: number): string {
+/** Why Sweep can't be used at all right now, whatever its cooldown (eliminated, not researched, no working Comms Array). */
+export function sweepUnavailable(v: ViewSnapshot, me: number): string {
   const you = v.you;
   if (!you.alive) return 'ELIMINATED';
   if (!you.upgrades.includes('sweep')) return 'RESEARCH SWEEP AT A COMMS ARRAY';
   if (!hasWorkingComms(v, me)) return 'NEEDS A POWERED COMMS ARRAY';
+  return '';
+}
+
+/** Why Sweep can't be used now, or '' (§9.2: researched, a working Comms Array, off cooldown). */
+export function sweepBlocked(v: ViewSnapshot, me: number): string {
+  const you = v.you;
+  const hard = sweepUnavailable(v, me);
+  if (hard) return hard;
   if (v.tick < you.sweepReadyTick) return `READY IN ${clock((you.sweepReadyTick - v.tick) / TICK_RATE)}`;
+  return '';
+}
+
+/** The Iron Caravan never relaunches: it drives instead (§13.8). */
+export function drivesInstead(v: ViewSnapshot, info: MatchInfo | null): boolean {
+  return info?.players.find((p) => p.id === v.you.pid)?.faction === 'iron_caravan';
+}
+
+/**
+ * Why you can't relaunch at all right now, whatever the clock, cooldown and cost: no Core (eliminated, in Exile, or
+ * not built), not Weapons Free yet, a Relaunch already under way, or the Caravan. '' otherwise.
+ */
+export function relaunchUnavailable(v: ViewSnapshot, info: MatchInfo | null): string {
+  const you = v.you;
+  if (!you.alive || you.exile) return 'NO CORE';
+  if (v.phase !== 'live') return 'WEAPONS FREE FIRST';
+  const core = you.coreId ? v.structures.find((s) => s.id === you.coreId) : undefined;
+  if (!core || core.state !== 'active' || core.hp <= 0) return 'NO CORE';
+  if (you.relaunch) return 'ALREADY RELAUNCHING';
+  if (drivesInstead(v, info)) return 'THE CARAVAN DRIVES INSTEAD';
   return '';
 }
 
@@ -193,13 +222,8 @@ export function sweepBlocked(v: ViewSnapshot, me: number): string {
  */
 export function relaunchBlockedView(v: ViewSnapshot, info: MatchInfo | null, emergency = false): string {
   const you = v.you;
-  if (!you.alive || you.exile) return 'NO CORE';
-  if (v.phase !== 'live') return 'WEAPONS FREE FIRST';
-  const core = you.coreId ? v.structures.find((s) => s.id === you.coreId) : undefined;
-  if (!core || core.state !== 'active' || core.hp <= 0) return 'NO CORE';
-  if (you.relaunch) return 'ALREADY RELAUNCHING';
-  if (info?.players.find((p) => p.id === you.pid)?.faction === 'iron_caravan') return 'THE CARAVAN DRIVES INSTEAD';
-  if (emergency) return '';
+  const hard = relaunchUnavailable(v, info);
+  if (hard || emergency) return hard;
   if (v.matchSec < RELAUNCH.availableSec) return `AVAILABLE FROM ${clock(RELAUNCH.availableSec)}`;
   if (v.tick < you.relaunchReadyTick) return `COOLING DOWN ${clock((you.relaunchReadyTick - v.tick) / TICK_RATE)}`;
   if (!you.relaunchFree) {

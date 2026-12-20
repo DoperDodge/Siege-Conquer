@@ -10,6 +10,7 @@ import {
   CORE_TIERS,
   DEFENSES,
   ECON,
+  MATERIAL_SHORT,
   MILLI,
   TICK_RATE,
   UPGRADES,
@@ -158,14 +159,14 @@ function techReason(w: ActionWorld, tier: number): string {
   return '';
 }
 
-/** "NEEDS $1,000" / "NEEDS 30 SILICON" when the cost can't be paid now, else ''. */
-export function shortfall(view: ViewSnapshot, cost: Cost): string {
+/** "NEEDS $1,000" / "NEEDS 30 SILICON" ("NEEDS Si30" when `compact`) when the cost can't be paid now, else ''. */
+export function shortfall(view: ViewSnapshot, cost: Cost, compact = false): string {
   // Costs are whole units; your cash and stores are milli-units (the server's canAfford scales the same way).
   const you = view.you;
   if (cost.cash && you.cash < cost.cash * MILLI) return `NEEDS $${cost.cash.toLocaleString('en-US')}`;
   if (cost.materials) {
     for (const [k, v] of Object.entries(cost.materials) as [MaterialId, number][]) {
-      if (v && (you.materials[k] ?? 0) < v * MILLI) return `NEEDS ${v} ${k.toUpperCase()}`;
+      if (v && (you.materials[k] ?? 0) < v * MILLI) return compact ? `NEEDS ${MATERIAL_SHORT[k]}${v}` : `NEEDS ${v} ${k.toUpperCase()}`;
     }
   }
   return '';

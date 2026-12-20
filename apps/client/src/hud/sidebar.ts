@@ -6,13 +6,13 @@
 //   drag inside the grid, state.sidebar.scroll clamped here).
 import { MATERIALS, MATERIAL_SHORT, type MaterialId, type SidebarTab } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
-import type { BuildableView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures } from './cameos';
 import type { HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, type SidebarLayout } from './layout';
-import { fmtCredits, fmtRate, fmtShort, powerModel, tabItems, tickCounter, topMaterials, type PowerModel } from './model';
+import { spcPowers, type PowerItem } from '../game/powers';
+import { fmtCredits, fmtRate, fmtShort, powerModel, tabItems, tickCounter, topMaterials, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE } from './panel';
 import { Radar } from './radar';
 import { Region, Z_BUTTON, Z_POPUP, type TooltipSpec } from './regions';
@@ -67,7 +67,8 @@ export class Sidebar {
   private powerKey = -1;
   private readonly listRect = { x: 0, y: 0, w: 112, h: 6 + MATERIALS.length * 9 };
   private lastNow = 0;
-  private readonly items: BuildableView[] = [];
+  private readonly items: CameoItem[] = [];
+  private readonly powers: PowerItem[] = [];
 
   constructor(private readonly ctx: HudCtx) {
     const base = ctx.layers.base;
@@ -246,6 +247,7 @@ export class Sidebar {
     this.buttons[1].active = st.mode === 'sell';
     this.buttons[2].active = st.overlays.grid;
     const all = you.buildables;
+    const powers = spcPowers(c, st.aim?.kind ?? null, this.powers);
     for (let i = 0; i < TABS.length; i++) {
       const tab = TABS[i];
       const b = this.tabs[i];
@@ -258,12 +260,13 @@ export class Sidebar {
         if (x.enabled) any = true;
         if (x.kind === 'unit' && x.queued > 0) busy = true;
       }
+      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powers[k].enabled) any = true;
       b.muted = !any;
       b.setBadge(busy ? '\u2022' : '', INK.good);
     }
 
     // ---- cameo grid ----
-    const items = tabItems(all, st.sidebar.tab, this.items);
+    const items = tabItems(all, st.sidebar.tab, this.items, powers);
     const rows = this.grid.visibleRows;
     const scroll = clampScroll(st.sidebar.scroll, items.length, this.grid.cols, rows);
     if (scroll !== st.sidebar.scroll) st.sidebar.scroll = scroll;

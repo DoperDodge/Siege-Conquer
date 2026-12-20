@@ -8,6 +8,7 @@ import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type Struc
 import { orbitArea, orbitFit } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
+import { spcPowers } from './powers';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
 import { centreTileAt, nearestPick, orbitPhase, randomPick, shownPick, type OrbitPhase } from './drop';
@@ -492,7 +493,16 @@ export class GameController {
       case 'QuickBuild': {
         const list = c.view?.you.buildables ?? [];
         const L = i.letter.toUpperCase();
-        const hit = list.find((b) => b.tab === st.sidebar.tab && b.hotkey === L) ?? list.find((b) => b.hotkey === L && b.kind === 'structure');
+        let hit = list.find((b) => b.tab === st.sidebar.tab && b.hotkey === L);
+        // The SPC tab's powers have letters too (D-CLIENT-32): B, then S aims Sweep; B, then L a Core Relaunch.
+        if (!hit && st.sidebar.tab === 'SPC') {
+          const p = spcPowers(c).find((x) => x.hotkey === L);
+          if (p) {
+            if (p.enabled) this.handle(p.intent);
+            return;
+          }
+        }
+        hit ??= list.find((b) => b.hotkey === L && b.kind === 'structure');
         if (hit) this.build({ t: 'Build', id: hit.id });
         return;
       }

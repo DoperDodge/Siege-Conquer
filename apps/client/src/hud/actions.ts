@@ -180,6 +180,12 @@ function cardLines(line: string, brief: string, w: number, max: number): string[
 /** Words a cut line shouldn't end on. */
 const DANGLING = new Set(['A', 'AN', 'THE', 'AND', 'OR', 'FOR', 'TO', 'OF', 'IN', 'ON', 'AT', 'BY', 'AS', 'WITH', 'WITHIN', 'WHILE']);
 
+/** The first of `texts` (longest first) that fits `w` px, else the last cut at a word (fitWords). */
+export function firstFit(texts: readonly string[], w: number): string {
+  for (let i = 0; i < texts.length; i++) if (textWidth(texts[i]) <= w) return texts[i];
+  return fitWords(texts[texts.length - 1], w);
+}
+
 /**
  * `text` cut to `w` px at a word boundary, ending in '.'. A number cut off from its unit goes too, then a label cut
  * off from its number, then any connecting words left at the end ('+30% FIRE RATE.' rather than

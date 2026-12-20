@@ -3,17 +3,20 @@
 //
 // Cameo states (§18.3): available · producing (dithered clock wipe + %) · queued ×N badge · placing
 // (yellow frame while the ghost follows the cursor) · disabled (dithered grey + tooltip reason) ·
-// hotkey letter in the corner · ON HOLD when the category queue is paused.
+// hotkey letter in the corner · ON HOLD when the category queue is paused. The SPC tab's powers (Sweep, Core
+// Relaunch; D-CLIENT-32) reuse them: a clock wipe with the time left while they recharge, the frame while aimed.
 //
 // Cells are pooled (one per visible slot); scrolling or switching tabs only re-points them.
 import { MATERIAL_SHORT, type Cost, type MaterialId } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
-import type { BuildableView, QueueView } from '@fallpoint/shared/net/index';
+import type { QueueView } from '@fallpoint/shared/net/index';
+import { clock } from '../game/aim';
+import { powerDesc, type PowerItem } from '../game/powers';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { defDesc, defName, type HudCtx } from './context';
-import { cameoModel, emptyCameo, fmtInt, wipeStep, type CameoModel } from './model';
+import { cameoModel, emptyCameo, fmtInt, wipeStep, type CameoItem, type CameoModel } from './model';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { PixelText } from './text';
@@ -28,8 +31,9 @@ export function costText(c: Cost): string {
   return parts.length ? parts.join(' ') : 'FREE';
 }
 
-/** Tooltip / info-card lines for a buildable (§18.3 tooltip with disabled reason). */
-export function buildableTooltip(b: BuildableView): TooltipSpec {
+/** Tooltip / info-card lines for a buildable (§18.3 tooltip with disabled reason), or for a power. */
+export function buildableTooltip(b: CameoItem): TooltipSpec {
+  if (b.kind === 'power') return powerTooltip(b);
   const lines: { text: string; color?: number }[] = [{ text: costText(b.cost), color: b.afford ? INK.accent : INK.bad }];
   if (b.hotkey) lines.push({ text: `HOTKEY ${b.hotkey}`, color: INK.dim });
   if (b.reason) lines.push({ text: b.reason, color: INK.bad });
@@ -38,7 +42,21 @@ export function buildableTooltip(b: BuildableView): TooltipSpec {
   return { title: defName(b.id), lines };
 }
 
+/** Tooltip / info card for a power: its cost per use, its letter, whether it's ready (or why not), what it does. */
+export function powerTooltip(p: PowerItem): TooltipSpec {
+  const paid = !!p.cost.cash || Object.values(p.cost.materials ?? {}).some((v) => !!v);
+  const lines: { text: string; color?: number }[] = [{ text: paid ? costText(p.cost) : 'FREE TO USE', color: p.afford ? INK.accent : INK.bad }];
+  lines.push({ text: `HOTKEY ${p.hotkey}`, color: INK.dim });
+  if (p.enabled) lines.push({ text: p.aiming ? 'PICK A SPOT (RMB / ESC: CANCEL)' : 'READY', color: INK.good });
+  else lines.push({ text: p.reason, color: p.blocked ? INK.bad : INK.warn });
+  lines.push({ text: powerDesc(p.id), color: INK.text });
+  return { title: p.name, lines };
+}
+
 // ------------------------------------------------------------------------------------------ cell
+/** Words a cameo can show over itself (CameoModel.label), numbered for the change key. */
+const LABELS = ['', 'ON HOLD', 'LAUNCH', 'IN FLIGHT'];
+
 export class CameoCell {
   readonly view = new Container();
   private readonly base = new Sprite();
@@ -64,7 +82,6 @@ export class CameoCell {
     this.pct.position.set(CAMEO_W >> 1, 12);
     this.hold.position.set(CAMEO_W >> 1, 20);
     this.hot.position.set(1, 1);
-    this.hold.setText('ON HOLD');
   }
 
   setDef(def: string, ramp: RampDef): void {
@@ -87,17 +104,20 @@ export class CameoCell {
   /** Apply a cameo model; `hover` draws the white hover frame. Cheap when nothing changed. */
   apply(m: CameoModel, hover: boolean, blink: boolean): void {
     const step = m.producing ? wipeStep(m.progress, WIPE_STEPS) : -1;
-    const pctv = m.producing ? Math.floor(m.progress / 10) : -1;
+    // What the wipe shows: a % (0..100), or a clock's seconds (101 + s), −1 = nothing.
+    const shown = !m.producing ? -1 : m.secs >= 0 ? 101 + Math.min(m.secs, 3999) : Math.floor(m.progress / 10);
+    const label = Math.max(0, LABELS.indexOf(m.label));
     // Numeric change key (no per-frame string building).
     const flags = (m.disabled ? 1 : 0) | (m.placing ? (blink ? 4 : 2) : 0) | (hover ? 8 : 0) | (m.paused ? 16 : 0);
-    const key = (((flags * 64 + step + 1) * 256 + Math.min(255, m.count)) * 128 + pctv + 1) * 256 + (m.hotkey.charCodeAt(0) || 0);
+    const key = ((((flags * 8 + label) * 64 + step + 1) * 256 + Math.min(255, m.count)) * 4200 + shown + 1) * 256 + (m.hotkey.charCodeAt(0) || 0);
     if (key === this.key) return;
     this.key = key;
     this.dim.visible = m.disabled;
     this.wipe.visible = m.producing;
     if (m.producing) this.wipe.texture = wipeTexture(CAMEO_W, CAMEO_H, step);
-    this.pct.setText(m.producing ? `${Math.floor(m.progress / 10)}%` : '');
-    this.hold.visible = m.paused;
+    this.pct.setText(shown < 0 ? '' : shown > 100 ? clock(shown - 101) : `${shown}%`);
+    this.hold.setText(m.label);
+    this.hold.visible = m.label !== '';
     // Hotkey letter on an ink chip in the top-left corner.
     this.hot.setText(m.hotkey, m.disabled ? INK.dim : INK.accent);
     this.hotBg.place(0, 0, m.hotkey ? this.hot.textW + 2 : 0, 9);
@@ -116,9 +136,9 @@ export class CameoCell {
 
 // ------------------------------------------------------------------------------------------ grid
 export interface CameoGridHandlers {
-  press?(b: BuildableView, e: HudPointerEvent): void;
-  tap?(b: BuildableView, e: HudPointerEvent): void;
-  longPress?(b: BuildableView, e: HudPointerEvent): void;
+  press?(b: CameoItem, e: HudPointerEvent): void;
+  tap?(b: CameoItem, e: HudPointerEvent): void;
+  longPress?(b: CameoItem, e: HudPointerEvent): void;
   /** Grid dragged by whole rows (+1 = scroll down). */
   scroll(rows: number): void;
 }
@@ -128,14 +148,14 @@ export class CameoGrid {
   readonly region: Region;
   private cells: CameoCell[] = [];
   private spec: GridSpec = { x: 0, y: 0, cols: 1, rows: 1, cellW: CAMEO_W, cellH: CAMEO_H, gap: 2 };
-  items: BuildableView[] = [];
+  items: CameoItem[] = [];
   scroll = 0;
   private readonly models: CameoModel[] = [];
   private dragAcc = 0;
   private hoverIndex = -1;
   private readonly tmp: Rect = { x: 0, y: 0, w: 0, h: 0 };
   /** Item pressed by the current gesture. */
-  private pressed: BuildableView | null = null;
+  private pressed: CameoItem | null = null;
 
   constructor(
     regions: RegionSet,
@@ -151,7 +171,7 @@ export class CameoGrid {
           if (this.pressed) this.h.press?.(this.pressed, e);
         },
         tap: (e) => {
-          // Snapshots replace the BuildableView objects, so compare ids across press → release.
+          // Snapshots replace the item objects, so compare ids across press → release.
           const b = this.itemAt(e.hx, e.hy);
           if (b && this.pressed && b.id === this.pressed.id) this.h.tap?.(b, e);
         },
@@ -174,6 +194,7 @@ export class CameoGrid {
           this.pressed = null;
         },
         tooltip: () => (this.hoverIndex >= 0 && this.items[this.hoverIndex] ? buildableTooltip(this.items[this.hoverIndex]) : null),
+        part: (hx, hy) => cellAt(this.spec, hx, hy, this.scroll, this.items.length),
       }),
     );
     this.region.z = Z_BUTTON;
@@ -204,7 +225,7 @@ export class CameoGrid {
     return hx >= r.x && hy >= r.y && hx < r.x + r.w && hy < r.y + r.h;
   }
 
-  itemAt(hx: number, hy: number): BuildableView | null {
+  itemAt(hx: number, hy: number): CameoItem | null {
     const i = cellAt(this.spec, hx, hy, this.scroll, this.items.length);
     return i >= 0 ? this.items[i] : null;
   }
@@ -215,7 +236,7 @@ export class CameoGrid {
   }
 
   /** Re-point the pooled cells at `items` (scrolled) and apply their states. */
-  update(items: BuildableView[], scroll: number, queues: readonly QueueView[], placingDef: string | null, ramp: RampDef, blink: boolean, setVisible = true): void {
+  update(items: CameoItem[], scroll: number, queues: readonly QueueView[], placingDef: string | null, ramp: RampDef, blink: boolean, setVisible = true): void {
     this.items = items;
     this.scroll = scroll;
     this.view.visible = setVisible;
@@ -251,8 +272,22 @@ export class CameoGrid {
  *  - drag inside the grid → scroll by whole rows (SidebarScroll);
  *  - drag a structure cameo out over the game view and release → PlacePlan there (tablet, §17.3).
  */
-export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: BuildableView) => void): CameoGridHandlers {
+export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoItem) => void): CameoGridHandlers {
   let started: string | null = null;
+  /** A power (D-CLIENT-32): a tap aims it, again (or RMB) stops aiming; a blocked one shows why on touch. */
+  const tapPower = (p: PowerItem, e: HudPointerEvent) => {
+    const st = ctx.st;
+    const aiming = st.mode === 'aim' && st.aim?.kind === p.id;
+    if (aiming || e.button === 2) {
+      if (aiming) ctx.emit({ t: 'SetMode', mode: 'normal' });
+      return;
+    }
+    if (!p.enabled) {
+      if (e.touch) ctx.infoCardForDef(p.id, e.hx, e.hy);
+      return;
+    }
+    ctx.emit(p.intent);
+  };
   return {
     press(b, e) {
       started = null;
@@ -263,6 +298,7 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: Buildabl
       }
     },
     tap(b, e) {
+      if (b.kind === 'power') return tapPower(b, e);
       if (!b.enabled && e.touch) {
         ctx.infoCardForDef(b.id, e.hx, e.hy);
         return;
@@ -275,6 +311,10 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: Buildabl
     longPress(b, e) {
       // Touch only: a slow mouse click must not swap a placement for the info card (desktop has tooltips).
       if (!e.touch) return;
+      if (b.kind === 'power') {
+        ctx.infoCardForDef(b.id, e.hx, e.hy);
+        return;
+      }
       if (phone && b.kind === 'unit' && b.enabled) {
         ctx.emit({ t: 'Build', id: b.id, count: 5 });
         return;
