@@ -24,7 +24,7 @@ interface ActionSpec {
   readonly group: BindingGroup;
   readonly kind: ActionKind;
   /** Only meaningful with own units selected / while placing (Classic cameo letters fall through otherwise, §17.2). */
-  readonly when?: 'units' | 'placing';
+  readonly when?: 'units' | 'placing' | 'cargo';
 }
 
 export const ACTIONS = [
@@ -66,6 +66,7 @@ export const ACTIONS = [
   { id: 'hold', label: 'Hold', group: 'orders', kind: 'press', when: 'units' },
   { id: 'guard', label: 'Guard (then click)', group: 'orders', kind: 'press', when: 'units' },
   { id: 'patrol', label: 'Patrol (then click)', group: 'orders', kind: 'press', when: 'units' },
+  { id: 'unload', label: 'Unload transports / garrisons', group: 'orders', kind: 'press', when: 'cargo' },
   { id: 'unit_ability_z', label: 'Unit ability 1', group: 'orders', kind: 'press', when: 'units' },
   { id: 'unit_ability_x', label: 'Unit ability 2', group: 'orders', kind: 'press', when: 'units' },
   { id: 'unit_ability_c', label: 'Unit ability 3', group: 'orders', kind: 'press', when: 'units' },
@@ -141,6 +142,7 @@ const COMMON: TableSpec = {
   hold: 'KeyH',
   guard: 'KeyG',
   patrol: 'KeyP',
+  unload: 'KeyU',
   unit_ability_z: 'KeyZ',
   unit_ability_x: 'KeyX',
   unit_ability_c: 'KeyC',

@@ -6,6 +6,7 @@
 import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type UnitView } from '@fallpoint/shared/net/index';
 import { orbitArea, orbitFit } from '../hud/layout';
+import { canCoolant, canWaterBoost, insideCounts } from './actions';
 import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
@@ -338,6 +339,22 @@ export class GameController {
     return out;
   }
 
+  /** Loaded transports and garrisoned buildings among `ids` let their passengers out where they are (§11.9). */
+  private unload(ids: number[]): void {
+    const c = this.client;
+    const counts = insideCounts(c, ids);
+    for (const id of ids) {
+      if (!counts.get(id)) continue;
+      const u = c.units.get(id);
+      if (u) {
+        if (u.owner === c.me && u.flags & UF.SELECTABLE) c.send({ t: 'unload', unit: id, x: u.x, y: u.y });
+        continue;
+      }
+      const s = c.structures.get(id);
+      if (s) c.send({ t: 'unload', unit: id, x: toSub((s.tx + s.w / 2) * PX_PER_TILE), y: toSub((s.ty + s.h / 2) * PX_PER_TILE) });
+    }
+  }
+
   private selectedOwnStructures(): number[] {
     const out: number[] = [];
     for (const id of this.st.selection) {
@@ -440,6 +457,24 @@ export class GameController {
       }
       case 'SetPrimary':
         c.send({ t: 'primary', id: i.id });
+        return;
+      case 'Unload':
+        return this.unload(i.ids ?? [...st.selection]);
+      case 'Config': {
+        // Water toggles (D-CLIENT-30): the eligible structures only; `on` omitted = on unless all of them are.
+        const eligible = i.key === 'coolant' ? canCoolant : canWaterBoost;
+        const ids = (i.ids ?? this.selectedOwnStructures()).filter((id) => {
+          const s = c.structures.get(id);
+          return !!s && s.owner === c.me && s.state !== 'plan' && eligible(s.def);
+        });
+        if (!ids.length) return;
+        const flag = i.key === 'coolant' ? SF.COOLANT : SF.WATER_BOOST;
+        const on = i.on ?? !ids.every((id) => (c.structures.get(id)!.flags & flag) !== 0);
+        c.send({ t: 'config', ids, key: i.key, value: on });
+        return;
+      }
+      case 'Upgrade':
+        c.send(i.id === undefined ? { t: 'upgrade', upgrade: i.upgrade } : { t: 'upgrade', upgrade: i.upgrade, id: i.id });
         return;
       case 'Build':
         return this.build(i);

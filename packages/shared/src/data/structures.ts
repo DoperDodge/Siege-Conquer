@@ -111,11 +111,11 @@ export const NEUTRAL_SITE_STRUCTURE: Record<string, string> = {
   fallen_star: 'fallen_star',
 };
 
-/** Comms Array upgrades (§9.2) and Locator upgrades (§6.4). */
+/** Comms Array upgrades (§9.2) and Locator upgrades (§6.4). `short` labels the button, `brief` is one line for small screens, `desc` the tooltip. */
 export const UPGRADES = {
-  sweep: { id: 'sweep', name: 'Sweep', on: 'comms_array', cost: { cash: 1000, materials: { silicon: 30 } }, tier: 2, radius: 10, durationSec: 8, cooldownSec: 60 },
-  detection_suite: { id: 'detection_suite', name: 'Detection Suite', on: 'comms_array', cost: { cash: 800 }, tier: 2, detection: 8 },
-  phased_array: { id: 'phased_array', name: 'Phased Array', on: 'locator_array', cost: { cash: 1500, materials: { silicon: 40 } }, tier: 2 },
-  deep_scan: { id: 'deep_scan', name: 'Deep Scan', on: 'locator_array', cost: { cash: 2000, materials: { circuits: 40 } }, tier: 3 },
+  sweep: { id: 'sweep', name: 'Sweep', short: 'SWEEP', brief: 'Reveal any explored spot for 8 s', desc: 'Active ability: reveal radius 10 at any explored point for 8 s (stealth and burrow too). 60 s cooldown.', on: 'comms_array', cost: { cash: 1000, materials: { silicon: 30 } }, tier: 2, radius: 10, durationSec: 8, cooldownSec: 60 },
+  detection_suite: { id: 'detection_suite', name: 'Detection Suite', short: 'DETECT', brief: 'Sees stealth within 8 tiles', desc: 'The Comms Array detects stealthed and burrowed units within 8 tiles.', on: 'comms_array', cost: { cash: 800 }, tier: 2, detection: 8 },
+  phased_array: { id: 'phased_array', name: 'Phased Array', short: 'PHASED', brief: 'Locator pings: error ×0.7', desc: 'Your Locator pings come back sharper: their error radius is ×0.7.', on: 'locator_array', cost: { cash: 1500, materials: { silicon: 40 } }, tier: 2 },
+  deep_scan: { id: 'deep_scan', name: 'Deep Scan', short: 'DEEP SCAN', brief: 'Pings show army size', desc: 'Each ping also shows the army size near that Core (Small / Medium / Large / Huge).', on: 'locator_array', cost: { cash: 2000, materials: { circuits: 40 } }, tier: 3 },
 } as const;
 export type UpgradeId = keyof typeof UPGRADES;

@@ -42,6 +42,8 @@ export type Intent =
   /** Rally point for the selected factories (or `ids`). */
   | { t: 'Rally'; x: number; y: number; target?: number; ids?: number[] }
   | { t: 'SetPrimary'; id: number }
+  /** U: loaded transports and garrisoned buildings (ids, or the selection) let their passengers out where they are. */
+  | { t: 'Unload'; ids?: number[] }
   // ---- building (§9.1, §17.1 placement, §17.4 plan-then-confirm) -----------------------------
   /** Pick a sidebar cameo: units → queue `count` (cancel removes), structures → enter placement. */
   | { t: 'Build'; id: string; count?: number; cancel?: boolean }
@@ -65,6 +67,11 @@ export type Intent =
   | { t: 'Sell'; ids?: number[] }
   /** Toggle repair on structures (ids, or the selection). */
   | { t: 'Repair'; ids?: number[]; on?: boolean }
+  /** Water toggles (§8.3 Water Boost on drills, §8.9 Coolant on turrets) on the eligible ids, or the selection;
+   * `on` omitted = turn on unless all of them already are. */
+  | { t: 'Config'; key: 'coolant' | 'waterBoost'; ids?: number[]; on?: boolean }
+  /** Core tier upgrade ('core' / 'core_cancel') or research on its host structure (Sweep, Detection Suite...). */
+  | { t: 'Upgrade'; upgrade: string; id?: number }
   /** Pause/resume building (phone ⏸) or a production category. */
   | { t: 'QueuePause'; cat: QueueCategory | 'plans'; paused: boolean }
   // ---- commander (§7, §17.1, §17.4) -----------------------------------------------------------

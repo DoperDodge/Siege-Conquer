@@ -71,6 +71,7 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   army: { t: 'a.a.a.a.|aaaaaaaa|.a.a.a.a|........|a.a.a.a.|aaaaaaaa|.a.a.a.a|........', a: P.brightRed },
   lockon: { t: '..aaaa..|.a....a.|.a....a.|aaaaaaaa|abbbbbba|abbaabba|abbbbbba|aaaaaaaa', a: P.yellow, b: P.amber },
   patrol: { t: '..a.....|.aaaaaa.|..a...a.|......a.|.a......|.a...a..|.aaaaaa.|.....a..', a: P.sky },
+  unload: { t: '...aa...|...aa...|.aaaaaa.|..aaaa..|...aa...|b......b|b......b|bbbbbbbb', a: P.yellow, b: P.mist },
 };
 
 function parseIcon(spec: { t: string; a: number; b?: number }): IndexedImage {

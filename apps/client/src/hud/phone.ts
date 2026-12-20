@@ -12,10 +12,12 @@ import { relicDef } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { BuildableView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { selectionActions, type SelAction } from '../game/actions';
+import { StructCard } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText } from './cameos';
 import { defName, type HudCtx } from './context';
-import { TABS, clampScroll, maxScroll, rowRects, type PhoneLayout } from './layout';
+import { TABS, clampScroll, maxScroll, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type PowerModel } from './model';
 import { INK, STYLE, drawPanel } from './panel';
 import { Radar } from './radar';
@@ -93,6 +95,12 @@ export class PhoneHud {
   private selFor: unknown = null;
   private selVersion = -1;
   private selUnits = 0;
+  /** The selected transports' Unload (D-CLIENT-30), recomputed with selUnits; the card gets a 6th button for it. */
+  private selActs: SelAction[] = [];
+  private unloadAct: SelAction | null = null;
+  private cardSlots = -1;
+  private cardRect: Rect | null = null;
+  private readonly structCard: StructCard;
 
   constructor(ctx: HudCtx) {
     this.ctx = ctx;
@@ -172,7 +180,19 @@ export class PhoneHud {
       ctx.button(v, { name: 'card-queue', icon: icon('queue'), iconScale: 2, tap: () => ctx.emit({ t: 'QueueToggle' }) }),
       ctx.button(v, { name: 'card-stop', icon: sharedIcon('stop'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'stop' }) }),
       ctx.button(v, { name: 'card-hold', icon: sharedIcon('hold'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'hold' }) }),
+      ctx.button(v, {
+        name: 'card-unload',
+        icon: icon('unload'),
+        iconScale: 2,
+        tap: () => {
+          const a = this.unloadAct;
+          if (a && !a.reason) ctx.emit(a.intent);
+        },
+      }),
     ];
+    // Your structure's actions (Core upgrade, research, Coolant / Water Boost, a garrison's Unload): phones have no
+    // selection panel, so they get this card in the command card's spot.
+    this.structCard = new StructCard(ctx, v);
     v.addChild(this.cardCount);
 
     // ---- popups: modal scrim (tap outside closes), full map, relic slots ----
@@ -269,9 +289,8 @@ export class PhoneHud {
     this.powerBg.set(l.power);
     this.powerLabel.position.set(l.power.x + 3, l.power.y + 2);
     // Compact command card: 5 icon buttons.
-    const cr = l.command;
-    rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, this.cardButtons.length, 2).forEach((r, i) => this.cardButtons[i].setRect(r));
-    this.cardCount.position.set(cr.x + 2, cr.y - 9);
+    this.cardSlots = -1;
+    this.structCard.layout(l.command, l.cardArea, l.mirrored);
     // Popups.
     this.shade.texture = ditherTexture(W, H, P.ink);
     this.fullMap.layout(l.fullMap);
@@ -382,12 +401,30 @@ export class PhoneHud {
       this.selFor = v;
       this.selVersion = st.selectionVersion;
       this.selUnits = ownUnitsSelected(this.ctx);
+      this.selActs = this.selUnits ? selectionActions(this.ctx.client, st.selection, this.selActs) : [];
+      const a = this.selActs[0];
+      this.unloadAct = a && a.kind === 'unload' && a.transport ? a : null;
     }
     const n = this.selUnits;
     const card = n > 0 || st.mode === 'command' || st.mode === 'attack_move';
-    this.cardBg.set(card ? l.command : null);
-    for (const b of this.cardButtons) b.setVisible(card);
+    // Five buttons, six with a transport selected (Unload last; the card widens for it).
+    const ua = card ? this.unloadAct : null;
+    const slots = ua ? 6 : 5;
+    if (slots !== this.cardSlots || !this.cardRect) {
+      this.cardSlots = slots;
+      const cr = (this.cardRect = phoneCommandRect(l, slots));
+      rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, slots, 2).forEach((r, i) => this.cardButtons[i].setRect(r));
+      this.cardCount.position.set(cr.x + 2, cr.y - 9);
+    }
+    this.cardBg.set(card ? this.cardRect : null);
+    for (let i = 0; i < this.cardButtons.length; i++) this.cardButtons[i].setVisible(card && i < slots);
+    if (ua) {
+      const b = this.cardButtons[5];
+      b.disabled = !!ua.reason;
+      b.setBadge(ua.count ? String(ua.count) : '', INK.accent);
+    }
     this.cardCount.visible = card;
+    this.structCard.update();
     if (card) {
       this.cardButtons[1].active = st.mode === 'attack_move';
       this.cardButtons[2].active = st.queueToggle;

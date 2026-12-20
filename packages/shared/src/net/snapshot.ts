@@ -34,8 +34,8 @@ function schema(fields: [string, number][], defaults: Record<string, unknown>): 
 
 // Field order puts the fields that change most often in the low bits (one-byte masks).
 const UNIT = schema(
-  [['x', N], ['y', N], ['facing', N], ['turret', N], ['flags', X], ['hp', N], ['target', N], ['status', X], ['beam', N], ['mineTile', N], ['orderX', N], ['orderY', N], ['order', S], ['queued', N], ['cargo', V], ['rank', N], ['maxHp', N], ['owner', N], ['def', S]],
-  { id: 0, owner: 0, def: '', x: 0, y: 0, facing: 0, turret: 0, hp: 0, maxHp: 0, rank: 0, flags: 0, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null },
+  [['x', N], ['y', N], ['facing', N], ['turret', N], ['flags', X], ['hp', N], ['target', N], ['status', X], ['beam', N], ['mineTile', N], ['orderX', N], ['orderY', N], ['order', S], ['queued', N], ['cargo', V], ['rank', N], ['maxHp', N], ['owner', N], ['def', S], ['inside', N]],
+  { id: 0, owner: 0, def: '', x: 0, y: 0, facing: 0, turret: 0, hp: 0, maxHp: 0, rank: 0, flags: 0, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 },
 );
 const STRUCTURE = schema(
   [['hp', N], ['progress', N], ['flags', X], ['target', N], ['shield', N], ['capture', N], ['satisfaction', N], ['state', S], ['links', V], ['gridId', N], ['rallyX', N], ['rallyY', N], ['rallyTarget', N], ['maxHp', N], ['owner', N], ['def', S], ['tx', N], ['ty', N], ['w', N], ['h', N], ['rot', N], ['site', S]],

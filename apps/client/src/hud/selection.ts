@@ -19,14 +19,16 @@ import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
+import { selectionActions, type SelAction } from '../game/actions';
 import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
+import { actionTooltip, leadLine } from './actions';
 import { defName, type HudCtx } from './context';
-import { cellAt, cellRect, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
+import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
 import { cooldownFrac, fmtInt, orderSelection, wipeStep, type SelectionEntry } from './model';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type TooltipSpec } from './regions';
-import { PixelText, fitWidth } from './text';
+import { PixelText, fitWidth, textWidth } from './text';
 import { STATUS_CHIPS, WIPE_STEPS, hudIcon, miniCameo, sharedIcon, wipeTexture } from './textures';
 import { PanelBox, type Button } from './widgets';
 
@@ -37,6 +39,7 @@ const STANCES: { id: Stance; icon: string; title: string }[] = [
   { id: 'hold_fire', icon: 'hold_fire', title: 'HOLD FIRE' },
 ];
 const SLOTS: AbilitySlot[] = ['Z', 'X', 'C'];
+const NO_ACTIONS: SelAction[] = [];
 const STATES = ['plan', 'building', 'active', 'selling', 'packed'];
 
 export function hpColor(frac: number): number {
@@ -289,6 +292,17 @@ export class SelectionPanel {
   private readonly abilities: Button[];
   private readonly orders: Button[];
   private readonly toggles: Button[];
+  /** Structure actions (D-CLIENT-30): Core upgrade / cancel, research, Coolant, Water Boost, garrison Unload. */
+  private readonly actionButtons: Button[];
+  private readonly unload: Button;
+  private readonly detail = new PixelText({ color: INK.text });
+  private readonly detailBarBg = new Solid(P.ink);
+  private readonly detailBar = new Solid(P.sky);
+  private acts: SelAction[] = [];
+  /** The structure row's buttons on show (re-laid out when this list changes). */
+  private readonly rowShown: Button[] = [];
+  private rowKey = '';
+  private detailKey = '';
   private readonly touchRow: Button[];
   private readonly allButtons: Button[];
   private readonly group: MiniGrid;
@@ -322,7 +336,7 @@ export class SelectionPanel {
     ctx.layers.base.addChild(this.view);
     this.bg = new PanelBox(ctx.regions, 'selection', STYLE.panel);
     this.view.addChild(this.bg.view, p);
-    p.addChild(this.portraitBack, this.portrait, this.portraitName, this.hpBg, this.hp, this.name, this.info, this.status.view, this.groupCount);
+    p.addChild(this.portraitBack, this.portrait, this.portraitName, this.hpBg, this.hp, this.name, this.info, this.status.view, this.groupCount, this.detail, this.detailBarBg, this.detailBar);
     const st = ctx.st;
     this.stances = STANCES.map((s) =>
       ctx.button(p, {
@@ -378,12 +392,39 @@ export class SelectionPanel {
         tooltip: () => ({ title: this.producerQueues[0]?.paused ? 'RESUME PRODUCTION' : 'PAUSE PRODUCTION' }),
       }),
     ];
+    this.actionButtons = [0, 1, 2, 3].map((i) =>
+      ctx.button(p, {
+        name: `sel-action-${i}`,
+        label: '',
+        tap: () => {
+          const a = this.structActs()[i];
+          if (a && !a.reason) ctx.emit(a.intent);
+        },
+        tooltip: () => {
+          const a = this.structActs()[i];
+          return a ? actionTooltip(a) : null;
+        },
+      }),
+    );
+    this.unload = ctx.button(p, {
+      name: 'order-unload',
+      label: 'UNLOAD',
+      hotkey: 'U',
+      tap: () => {
+        const a = this.unloadAct();
+        if (a && !a.reason) ctx.emit(a.intent);
+      },
+      tooltip: () => {
+        const a = this.unloadAct();
+        return a ? actionTooltip(a, 'U') : null;
+      },
+    });
     this.touchRow = [
       ctx.button(p, { name: 'touch-amove', label: 'A-MOVE', tap: () => ctx.emit({ t: 'SetMode', mode: st.mode === 'attack_move' ? 'normal' : 'attack_move' }) }),
       ctx.button(p, { name: 'touch-force', label: 'FORCE FIRE', tap: () => ctx.emit({ t: 'SetMode', mode: st.mode === 'force_fire' ? 'normal' : 'force_fire' }) }),
       ctx.button(p, { name: 'touch-queue', label: 'QUEUE', tap: () => ctx.emit({ t: 'QueueToggle' }) }),
     ];
-    this.allButtons = [...this.stances, ...this.abilities, ...this.orders, ...this.toggles, ...this.touchRow];
+    this.allButtons = [...this.stances, ...this.abilities, ...this.orders, this.unload, ...this.toggles, ...this.actionButtons, ...this.touchRow];
     this.group = new MiniGrid(ctx, p, 'sel-group', {
       tap: (i, e) => {
         const en = this.entries[i];
@@ -435,7 +476,10 @@ export class SelectionPanel {
     this.stances.forEach((b, i) => b.setRect(o(s.stances[i])));
     this.abilities.forEach((b, i) => b.setRect(o(s.abilities[i])));
     this.orders.forEach((b, i) => b.setRect(o(s.orders[i])));
-    this.toggles.forEach((b, i) => b.setRect(o(s.toggles[i])));
+    this.unload.setRect(o(s.unload));
+    this.detail.position.set(this.ox + s.detail.x, this.oy + s.detail.y);
+    this.rowKey = '';
+    this.detailKey = '';
     this.touchRow.forEach((b, i) => (s.touchRow[i] ? b.setRect(o(s.touchRow[i])) : b.setVisible(false)));
     this.group.layout({ ...s.group, x: s.group.x + this.ox, y: s.group.y + this.oy });
     this.queue.layout({ ...s.queue, x: s.queue.x + this.ox, y: s.queue.y + this.oy });
@@ -499,6 +543,18 @@ export class SelectionPanel {
         if (k >= 0 && !this.abilityDefs[k]) this.abilityDefs[k] = a;
       }
     }
+    this.acts = selectionActions(c, st.selection, this.acts);
+  }
+
+  /** The selected transports' Unload (own units selected), if any. */
+  private unloadAct(): SelAction | undefined {
+    const a = this.acts[0];
+    return a && a.kind === 'unload' && a.transport ? a : undefined;
+  }
+
+  /** The structure actions on show (not a transport's Unload). */
+  private structActs(): SelAction[] {
+    return this.unloadAct() ? NO_ACTIONS : this.acts;
   }
 
   update(): void {
@@ -514,6 +570,8 @@ export class SelectionPanel {
       for (let i = 0; i < this.allButtons.length; i++) this.allButtons[i].setVisible(false);
       this.group.hide();
       this.queue.hide();
+      this.detail.visible = this.detailBarBg.visible = this.detailBar.visible = false;
+      this.detailKey = '';
       return;
     }
     this.bg.set(l.selection);
@@ -548,9 +606,10 @@ export class SelectionPanel {
     }
     // ---- command card ----
     const unitCard = own && this.ownUnits > 0;
-    const structCard = own && mode === 'single' && !isUnit;
+    const one = mode === 'single' && !isUnit && single ? (single as StructureView) : null;
     this.updateUnitCard(unitCard);
-    this.updateStructCard(structCard ? (single as StructureView) : null);
+    // Structure row: your structure's toggles + its actions; a group's water toggles; a garrison you're in (D-CLIENT-30).
+    this.updateStructCard(one && one.owner === c.me ? one : null, unitCard ? NO_ACTIONS : this.structActs(), !!one);
   }
 
   private updateSingle(x: UnitView | StructureView, isUnit: boolean, own: boolean, s: SelectionLayout): void {
@@ -618,6 +677,12 @@ export class SelectionPanel {
     }
     const touch = this.sel!.touchRow.length > 0;
     for (let i = 0; i < this.touchRow.length; i++) this.touchRow[i].setVisible(on && touch);
+    const ua = on ? this.unloadAct() : undefined;
+    this.unload.setVisible(!!ua);
+    if (ua) {
+      this.unload.disabled = !!ua.reason;
+      this.unload.setBadge(ua.count ? String(ua.count) : '', INK.accent);
+    }
     if (!on) return;
     this.orders[2].active = st.mode === 'guard';
     this.orders[3].active = st.mode === 'patrol';
@@ -626,26 +691,71 @@ export class SelectionPanel {
     this.touchRow[2].active = st.queueToggle;
   }
 
-  private updateStructCard(s: StructureView | null): void {
-    for (let i = 0; i < this.toggles.length; i++) this.toggles[i].setVisible(!!s);
+  /**
+   * The structure row: `s` (your structure) gets Repair, Sell (not the Core), Primary + Pause (producers), then `acts`
+   * (its actions, or a group's water toggles, or a garrison's Unload). `detail` shows the lead action's line.
+   */
+  private updateStructCard(s: StructureView | null, acts: readonly SelAction[], detail: boolean): void {
     this.producerQueues.length = 0;
+    const row = this.rowShown;
+    row.length = 0;
+    let key = '';
+    if (s) {
+      const you = this.ctx.client.view!.you;
+      const cats = hasStructureDef(s.def) ? structureDef(s.def).produces : undefined;
+      if (cats) for (const q of you.queues) if (cats.includes(q.cat)) this.producerQueues.push(q);
+      const producer = !!cats && cats.length > 0 && s.state === 'active';
+      const core = s.def === 'core';
+      this.toggles[0].active = !!(s.flags & SF.REPAIRING);
+      this.toggles[0].disabled = s.state === 'plan';
+      row.push(this.toggles[0]);
+      key += 'R';
+      if (!core) {
+        // The Core can't be sold; its slot goes to the upgrade.
+        this.toggles[1].disabled = s.state === 'selling';
+        row.push(this.toggles[1]);
+        key += 'S';
+      }
+      if (producer && !core) {
+        this.toggles[2].active = !!(s.flags & SF.PRIMARY);
+        row.push(this.toggles[2]);
+        key += 'P';
+      }
+      const q0 = this.producerQueues[0];
+      if (producer && q0) {
+        this.toggles[3].active = !!q0.paused;
+        this.toggles[3].setLabel(q0.paused ? 'RESUME' : 'PAUSE');
+        row.push(this.toggles[3]);
+        key += 'Q';
+      }
+    }
+    const nAct = Math.min(acts.length, this.actionButtons.length);
+    for (let i = 0; i < nAct; i++) {
+      const a = acts[i];
+      const b = this.actionButtons[i];
+      b.setLabel(a.label);
+      b.active = a.on;
+      b.disabled = !!a.reason;
+      b.setBadge(a.kind === 'unload' && a.count ? String(a.count) : '', INK.accent);
+      row.push(b);
+      key += 'a';
+    }
+    if (key !== this.rowKey) {
+      this.rowKey = key;
+      const r = this.sel!.toggleRow;
+      if (row.length) {
+        const rects = rowRects(this.ox + r.x, this.oy + r.y, r.w, r.h, row.length, 2);
+        row.forEach((b, i) => b.setRect(rects[i]));
+      }
+    }
+    for (const b of this.toggles) b.setVisible(row.includes(b));
+    for (const b of this.actionButtons) b.setVisible(row.includes(b));
+    this.updateDetail(detail ? leadLine(acts) : null);
     if (!s) {
       this.queue.hide();
       return;
     }
-    const you = this.ctx.client.view!.you;
-    const cats = hasStructureDef(s.def) ? structureDef(s.def).produces : undefined;
-    if (cats) for (const q of you.queues) if (cats.includes(q.cat)) this.producerQueues.push(q);
-    const producer = !!cats && cats.length > 0 && s.state === 'active';
-    this.toggles[0].active = !!(s.flags & SF.REPAIRING);
-    this.toggles[0].disabled = s.state === 'plan';
-    this.toggles[1].disabled = s.state === 'selling' || s.def === 'core';
-    this.toggles[2].setVisible(producer);
-    this.toggles[2].active = !!(s.flags & SF.PRIMARY);
-    const q0 = this.producerQueues[0];
-    this.toggles[3].setVisible(producer && !!q0);
-    this.toggles[3].active = !!q0?.paused;
-    this.toggles[3].setLabel(q0?.paused ? 'RESUME' : 'PAUSE');
+    const producer = this.producerQueues.length > 0 && s.state === 'active';
     let n = 0;
     for (const q of this.producerQueues) n += q.items.length;
     if (!producer || n === 0) {
@@ -654,6 +764,29 @@ export class SelectionPanel {
     }
     this.hoverI = this.queue.hoverIndex();
     this.queue.show(n, this.fillQueue);
+  }
+
+  /** The structure detail line (and the Core upgrade's progress bar after it); rebuilt only when it changes. */
+  private updateDetail(lead: { text: string; color: number; progress: number } | null): void {
+    const dk = lead ? `${lead.text}|${lead.color}|${Math.floor(lead.progress * 100)}` : '';
+    if (dk === this.detailKey) return;
+    this.detailKey = dk;
+    this.detail.visible = !!lead;
+    this.detailBarBg.visible = this.detailBar.visible = false;
+    if (!lead) return;
+    const s = this.sel!;
+    const text = lead.text
+      .split('\n')
+      .map((l) => fitWidth(l, 236 - s.detail.x - 3))
+      .join('\n');
+    this.detail.setText(text, lead.color);
+    if (lead.progress < 0) return;
+    const x0 = this.ox + s.detail.x + textWidth(text) + 4;
+    const w = this.ox + 236 - 3 - x0;
+    if (w < 12) return;
+    const y = this.oy + s.detail.y + 2;
+    this.detailBarBg.place(x0, y, w, 3);
+    this.detailBar.place(x0, y, Math.round(w * lead.progress), 3);
   }
 }
 

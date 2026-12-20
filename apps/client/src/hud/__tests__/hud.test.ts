@@ -13,7 +13,7 @@ import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
 import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { HudImpl, createHud } from '../index';
-import type { DesktopLayout, OrbitLayout, PhoneLayout, Rect } from '../layout';
+import { overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 
 const W = 64;
 const H = 64;
@@ -91,7 +91,7 @@ function info(): MatchInfo {
 
 function unit(id: number, owner: number, def: string, tx: number, ty: number, flags = 0): UnitView {
   const rel = owner === 0 ? UF.OWN | UF.SELECTABLE : UF.HOSTILE;
-  return { id, owner, def, x: (tx * 16 + 8) * PX, y: (ty * 16 + 8) * PX, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: flags | rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null } as UnitView;
+  return { id, owner, def, x: (tx * 16 + 8) * PX, y: (ty * 16 + 8) * PX, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: flags | rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 } as UnitView;
 }
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number): StructureView {
@@ -527,5 +527,151 @@ describe('aim strip and player picker (D-CLIENT-29)', () => {
     click(x.rect);
     expect(state.picker).toBeNull();
     expect(state.menuOpen).toBe(false);
+  });
+});
+
+describe('selection actions in the HUD (D-CLIENT-30)', () => {
+  const button = (hud: HudImpl, name: string) => {
+    const b = hud.ctx.buttons.find((x) => x.region.name === name);
+    if (!b) throw new Error(`no button ${name}`);
+    return b;
+  };
+  type Fx = ReturnType<typeof setup>;
+  /** A fresh snapshot (so the panels rebuild) with `edit` applied. */
+  let tick = 10;
+  const push = (f: Fx, edit: (v: ViewSnapshot) => void) => {
+    const v = view(++tick);
+    edit(v);
+    f.t.views.emit(v);
+    f.frame();
+  };
+  const SKY = 70;
+  /** A Skylifter with two riflemen aboard, and an empty one. */
+  const transports = (v: ViewSnapshot) => {
+    v.units.push(unit(SKY, 0, 'skylifter', 16, 16), unit(71, 0, 'skylifter', 18, 16));
+    for (const id of [72, 73]) v.units.push({ ...unit(id, 0, 'rifleman', 16, 16), flags: UF.OWN | UF.INSIDE, inside: SKY });
+  };
+  const lab = (v: ViewSnapshot) => v.structures.push(struct(61, 0, 'tech_lab', 30, 4, 3, 3));
+
+  it('desktop: a loaded transport gets UNLOAD (U) after the orders; an empty one shows it disabled', () => {
+    const f = setup('desktop');
+    push(f, transports);
+    f.client.intents.emit({ t: 'Select', id: SKY });
+    f.frame();
+    const un = button(f.hud, 'order-unload');
+    expect(un.visible).toBe(true);
+    expect(un.disabled).toBe(false);
+    expect(un.rect.x).toBeGreaterThan(button(f.hud, 'order-patrol').rect.x);
+    f.click(un.rect);
+    expect(f.t.sent.filter((c) => c.t === 'unload')).toEqual([{ t: 'unload', unit: SKY, x: (16 * 16 + 8) * PX, y: (16 * 16 + 8) * PX }]);
+    f.client.intents.emit({ t: 'Select', id: 71 });
+    f.frame();
+    expect(un.visible && un.disabled).toBe(true);
+    f.client.intents.emit({ t: 'Select', id: 2 });
+    f.frame();
+    expect(un.visible).toBe(false);
+  });
+
+  it('desktop: the Core offers UPGRADE in place of SELL: requirement, then upgrade, progress and cancel', () => {
+    const f = setup('desktop');
+    f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    const up = button(f.hud, 'sel-action-0');
+    expect(up.visible).toBe(true);
+    expect(button(f.hud, 'sel-sell').visible).toBe(false);
+    expect(button(f.hud, 'sel-repair').visible).toBe(true);
+    expect(up.disabled).toBe(true); // no Tech Lab yet
+    f.click(up.rect);
+    expect(f.t.sent.filter((c) => c.t === 'upgrade')).toEqual([]);
+    push(f, lab);
+    expect(up.disabled).toBe(false);
+    f.click(up.rect);
+    expect(f.t.sent.filter((c) => c.t === 'upgrade')).toEqual([{ t: 'upgrade', upgrade: 'core' }]);
+    push(f, (v) => {
+      lab(v);
+      v.you.coreUpgrade = { toTier: 2, progress: 300 };
+    });
+    expect(up.disabled).toBe(false);
+    f.click(up.rect);
+    expect(f.t.sent.filter((c) => c.t === 'upgrade').at(-1)).toEqual({ t: 'upgrade', upgrade: 'core_cancel' });
+  });
+
+  it('desktop: a turret toggles Coolant, a drill Water Boost', () => {
+    const f = setup('desktop');
+    push(f, (v) => v.structures.push(struct(62, 0, 'spark', 30, 10, 1, 1), struct(63, 0, 'mechanical_drill', 32, 10, 2, 2)));
+    f.client.intents.emit({ t: 'Select', id: 62 });
+    f.frame();
+    const a = button(f.hud, 'sel-action-0');
+    expect(a.visible && !a.active).toBe(true);
+    f.click(a.rect);
+    f.client.intents.emit({ t: 'Select', id: 63 });
+    f.frame();
+    f.click(button(f.hud, 'sel-action-0').rect);
+    expect(f.t.sent.filter((c) => c.t === 'config')).toEqual([
+      { t: 'config', ids: [62], key: 'coolant', value: true },
+      { t: 'config', ids: [63], key: 'waterBoost', value: true },
+    ]);
+  });
+
+  it('phone: your Core gets a structure card with a big UPGRADE row; a loaded transport gets the card Unload button', () => {
+    const f = setup('phone', 2556, 1179, 3);
+    push(f, (v) => {
+      lab(v);
+      transports(v);
+    });
+    f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    const row = button(f.hud, 'struct-action-0');
+    expect(row.visible).toBe(true);
+    expect(row.rect.h).toBeGreaterThanOrEqual(24);
+    const card = f.hud.phone!['structCard'].rect!;
+    const l = f.hud.layout as PhoneLayout;
+    expect(card.y + card.h).toBe(l.command.y + l.command.h);
+    f.click(row.rect, { pointerType: 'touch' });
+    expect(f.t.sent.filter((c) => c.t === 'upgrade')).toEqual([{ t: 'upgrade', upgrade: 'core' }]);
+    // A transport: the compact command card grows a sixth button.
+    f.client.intents.emit({ t: 'Select', id: SKY });
+    f.frame();
+    expect(row.visible).toBe(false);
+    const un = button(f.hud, 'card-unload');
+    expect(un.visible).toBe(true);
+    f.click(un.rect, { pointerType: 'touch' });
+    expect(f.t.sent.filter((c) => c.t === 'unload')).toEqual([{ t: 'unload', unit: SKY, x: (16 * 16 + 8) * PX, y: (16 * 16 + 8) * PX }]);
+    // The card widened for it: Unload is as wide as the other five.
+    const others = ['card-army', 'card-amove', 'card-queue', 'card-stop', 'card-hold'].map((n) => button(f.hud, n).rect.w);
+    expect(un.rect.w).toBeGreaterThanOrEqual(Math.min(...others) - 1);
+    f.client.intents.emit({ t: 'Select', id: 2 });
+    f.frame();
+    expect(un.visible).toBe(false);
+  });
+
+  it('phone: a two-option card (Comms Array) stays under the top row and shows each cost and line in full', () => {
+    for (const [w, h] of [
+      [2556, 1179],
+      [1179, 2556],
+    ]) {
+      const f = setup('phone', w, h, 3);
+      push(f, (v) => {
+        lab(v);
+        v.structures.push(struct(64, 0, 'comms_array', 34, 4, 2, 2));
+        v.you.cash = 50_000_000;
+        v.you.materials.silicon = 500_000;
+      });
+      f.client.intents.emit({ t: 'Select', id: 64 });
+      f.frame();
+      const l = f.hud.layout as PhoneLayout;
+      const sc = f.hud.phone!['structCard'];
+      const card = sc.rect!;
+      expect(card).not.toBeNull();
+      const within = (o: Rect, r: Rect) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
+      expect(within(l.cardArea, card)).toBe(true);
+      for (const r of [l.menu, l.relic, l.minimap]) expect(overlaps(card, r)).toBe(false);
+      const rows = [0, 1].map((i) => button(f.hud, `struct-action-${i}`));
+      expect(rows.map((b) => b.visible && !b.disabled)).toEqual([true, true]);
+      for (const b of rows) expect(within(card, b.rect)).toBe(true);
+      // Nothing cut short (a cut would end in '.'): each row reads its cost, then its brief (wrapped where narrow).
+      const text = sc['lines'].slice(0, 2).map((t: { text: string }) => t.text.replace(/\n/g, ' '));
+      expect(text).toEqual(['$1,000 Si30 REVEAL ANY EXPLORED SPOT FOR 8 S', '$800 SEES STEALTH WITHIN 8 TILES']);
+    }
   });
 });

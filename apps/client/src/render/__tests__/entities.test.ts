@@ -17,7 +17,7 @@ import { createViewGeom } from '../view';
 const lib = new ArtLibrary(generateArt({ only: new Set(['rifleman', 'battle_tank', 'barracks']), cameos: false, terrain: false, fx: false, icons: false }));
 
 function unit(id: number, def: string, x: number, y: number, flags = 0): UnitView {
-  return { id, owner: 0, def, x: x * 256, y: y * 256, facing: 4, turret: 0, hp: 50, maxHp: 100, rank: 0, flags, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null };
+  return { id, owner: 0, def, x: x * 256, y: y * 256, facing: 4, turret: 0, hp: 50, maxHp: 100, rank: 0, flags, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 };
 }
 
 function makeCtx(units: UnitView[], structures: StructureView[]): RenderCtx {

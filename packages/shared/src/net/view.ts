@@ -34,7 +34,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 5;
+export const VIEW_VERSION = 6;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -112,6 +112,10 @@ export const SF = {
   CLOAKED: 1 << 20,
   /** Relic Site guarded by Sentinels (§13.3). */
   ARMED: 1 << 21,
+  /** Own turret with Coolant on (§8.9: +30% fire rate for 0.5 water/s). */
+  COOLANT: 1 << 22,
+  /** Own drill with Water Boost on (§8.3: +50% output for 1 water/s). */
+  WATER_BOOST: 1 << 23,
 } as const;
 
 /** Bit index of each status effect in UnitView.status (§11.7). */
@@ -203,6 +207,8 @@ export interface UnitView {
   queued: number;
   /** Own commander / harvester cargo. */
   cargo: CargoView | null;
+  /** Own unit inside a transport or a garrisoned building: that host's id (0 = not inside). */
+  inside: number;
 }
 
 export interface StructureView {
@@ -828,9 +834,12 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   let orderY = 0;
   let queued = 0;
   let cargo: CargoView | null = null;
+  let inside = 0;
   if (own) {
-    if (u.inside) flags |= UF.INSIDE;
-    else flags |= UF.SELECTABLE;
+    if (u.inside) {
+      flags |= UF.INSIDE;
+      inside = u.inside;
+    } else flags |= UF.SELECTABLE;
     if (isStealthedNow(world, u, d)) flags |= UF.STEALTHED;
     if (u.order) {
       order = u.order.k;
@@ -860,6 +869,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
     orderY,
     queued,
     cargo,
+    inside,
   };
 }
 
@@ -908,6 +918,8 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
     rallyY = s.rallyY;
     rallyTarget = s.rallyTarget;
     for (const c of QUEUE_CATEGORIES) if (p.primary[c] === s.id) flags |= SF.PRIMARY;
+    if (s.coolant) flags |= SF.COOLANT;
+    if (s.waterBoost) flags |= SF.WATER_BOOST;
   }
   return {
     id: s.id,

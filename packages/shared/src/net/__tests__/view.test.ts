@@ -6,6 +6,7 @@ import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
 import { spawnCache } from '../../sim/pickups';
 import { addStructure, setStructureState, spawnUnit } from '../../sim/world';
+import { SnapshotDecoder, SnapshotEncoder } from '../snapshot';
 import { FOG_SHROUD, FOG_VISIBLE, SF, UF, buildMatchInfo, buildView, createViewerState, filterEvents } from '../view';
 
 function makeSim(seed = 11) {
@@ -187,6 +188,44 @@ describe('buildView', () => {
     expect(me.structures.find((s) => s.id === bar.id)!.flags & SF.CLOAKED).toBeTruthy();
     expect(me.you.relaunch).toEqual({ stage: 'flight', untilTick: p0.relaunch.untilTick, tx: 110, ty: 60 });
     expect(me.you.exile).toBeNull();
+  });
+
+  it('own passengers name their host; Coolant / Water Boost are own-only flags; both survive the codec (D-CLIENT-30)', () => {
+    const sim = makeSim();
+    const w = sim.world;
+    for (let i = 0; i < 4; i++) sim.step();
+    w.phase = 'live'; // past the grace veils, so the enemy scout can see the base
+    w.graceEndTick = w.tick;
+    const core0 = w.structures.get(w.players[0].coreId)!;
+    const sky = spawnUnit(w, 'skylifter', 0, core0.x + 6 * SUB_PER_TILE, core0.y);
+    const r = spawnUnit(w, 'rifleman', 0, sky.x, sky.y);
+    r.inside = sky.id;
+    sky.passengers.push(r.id);
+    const turret = addStructure(w, 'spark', 0, core0.tx + 8, core0.ty + 6, 0, 'active');
+    turret.coolant = true;
+    const drill = addStructure(w, 'mechanical_drill', 0, core0.tx + 10, core0.ty + 6, 0, 'active');
+    drill.waterBoost = true;
+    const scout = spawnUnit(w, 'rifleman', 1, turret.x + 2 * SUB_PER_TILE, turret.y);
+    scout.stance = 'hold_fire';
+    scout.hp = scout.maxHp = 1_000_000; // the Spark fires at it
+    for (let i = 0; i < 2; i++) sim.step();
+    const me = buildView(w, 0, createViewerState(w, 0));
+    const rv = me.units.find((u) => u.id === r.id)!;
+    expect(rv.inside).toBe(sky.id);
+    expect(rv.flags & UF.INSIDE).toBeTruthy();
+    expect(me.units.find((u) => u.id === sky.id)!.inside).toBe(0);
+    expect(me.structures.find((s) => s.id === turret.id)!.flags & SF.COOLANT).toBeTruthy();
+    expect(me.structures.find((s) => s.id === drill.id)!.flags & SF.WATER_BOOST).toBeTruthy();
+    // The enemy scout sees the turret and the Skylifter, but not the toggle or the passenger.
+    const them = buildView(w, 1, createViewerState(w, 1));
+    const tv = them.structures.find((s) => s.id === turret.id)!;
+    expect(tv).toBeDefined();
+    expect(tv.flags & SF.COOLANT).toBe(0);
+    expect(them.units.some((u) => u.id === r.id)).toBe(false);
+    // Through the codec.
+    const got = new SnapshotDecoder().decode(new SnapshotEncoder().encode(me, 1).bytes).view;
+    expect(got.units.find((u) => u.id === r.id)!.inside).toBe(sky.id);
+    expect(got.structures.find((s) => s.id === drill.id)!.flags & SF.WATER_BOOST).toBeTruthy();
   });
 
   describe('drop phase (§4.1, §4.3, §14.2 Drop Intel)', () => {

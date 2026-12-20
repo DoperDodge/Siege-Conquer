@@ -182,11 +182,14 @@ export interface SelectionLayout {
   groupCount: { x: number; y: number };
   /** Producer structure: its category queue as mini-icons. */
   queue: GridSpec;
-  /** Command row: [Z][X][C] abilities, then [V][H][G][P] (stop, hold, guard, patrol). */
+  /** Command row: [Z][X][C] abilities, then [V][H][G][P] (stop, hold, guard, patrol), then UNLOAD (U) for loaded transports. */
   abilities: Rect[];
   orders: Rect[];
-  /** Structure toggles in the same row: Repair, Sell, Primary, Pause. */
-  toggles: Rect[];
+  unload: Rect;
+  /** Structure buttons in the same row (Repair, Sell, Primary, Pause, then its actions: D-CLIENT-30), laid out per structure. */
+  toggleRow: Rect;
+  /** Structure detail line (Core upgrade cost / progress, research, Coolant / Water Boost state), as a text origin. */
+  detail: { x: number; y: number };
   /** Tablet only (§17.3): A-Move, Force Fire, Queue toggle. Empty on desktop. */
   touchRow: Rect[];
 }
@@ -204,7 +207,8 @@ export function selectionLayout(touch: boolean): SelectionLayout {
   const ox = 3 + 3 * (bw + 1) + 4;
   const orders = [0, 1, 2, 3].map((i) => rect(ox + i * (bw + 1), rowY, bw, rowH));
   const stances = [0, 1, 2, 3].map((i) => rect(w - 3 - (4 - i) * 15 + 1, 3, 14, 14));
-  const toggles = rowRects(3, rowY, w - 6, rowH, 4, 2);
+  const ux = ox + 4 * (bw + 1) + 3;
+  const unload = rect(ux, rowY, Math.min(60, w - 3 - ux), rowH);
   const touchRow = touch ? rowRects(3, rowY + rowH + 2, w - 6, rowH, 3, 2) : [];
   const groupCols = fitCells(w - 6, MINI_W, 1);
   return {
@@ -219,7 +223,9 @@ export function selectionLayout(touch: boolean): SelectionLayout {
     queue: { x: 62, y: 31, cols: fitCells(w - 3 - 62, MINI_W, 1), rows: 1, cellW: MINI_W, cellH: MINI_H, gap: 1 },
     abilities,
     orders,
-    toggles,
+    unload,
+    toggleRow: rect(3, rowY, w - 6, rowH),
+    detail: { x: 62, y: 24 },
     touchRow,
   };
 }
@@ -379,6 +385,11 @@ export interface PhoneLayout {
   power: Rect;
   /** Compact command card (§17.4: appears when units are selected / in command mode). */
   command: Rect;
+  /**
+   * Where the structure card (D-CLIENT-30) may grow: up from the command card's bottom edge, starting at its left edge
+   * (right edge mirrored), never over the MENU / clock / controls, the minimap or the build panel.
+   */
+  cardArea: Rect;
   /** Aim card (D-CLIENT-29): covers the build panel while a power is being aimed. */
   aim: Rect;
   feed: FeedAnchor;
@@ -482,6 +493,8 @@ const PHONE_PITCH = PHONE_BTN + 3;
 const PHONE_CAT_W = 30;
 const PHONE_INFO_H = 14;
 const PHONE_CARD_H = 30;
+/** Widest the phone structure card may get (HUD px): about 48 characters beside its buttons, or two columns. */
+const PHONE_STRUCT_CARD_MAX_W = 360;
 
 /** Build panel geometry: `cols`×`rows` cameos + info row, the category column on the far right, anchored bottom-right. */
 function phoneBuildPanel(W: number, H: number, cols: number, rows: number, catCols: 1 | 2 = 1) {
@@ -687,6 +700,17 @@ interface PhoneParts {
   listY: number;
 }
 
+/**
+ * The compact command card for `slots` buttons (D-CLIENT-30): a sixth (a transport's Unload) widens it, within the
+ * structure card's area, so its buttons stay as wide as five get (at most PHONE_BTN − 4).
+ */
+export function phoneCommandRect(l: PhoneLayout, slots: number): Rect {
+  const c = l.command;
+  const bw = Math.min(PHONE_BTN - 4, Math.floor((c.w - 6 - 4 * 2) / 5));
+  const w = Math.min(l.cardArea.w, Math.max(c.w, slots * bw + (slots - 1) * 2 + 6));
+  return { x: l.mirrored ? c.x + c.w - w : c.x, y: c.y, w, h: c.h };
+}
+
 /** Mirror (left-handed) and assemble a PhoneLayout from its parts. */
 function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect, p: PhoneParts): PhoneLayout {
   const { W, H } = canvas;
@@ -697,6 +721,24 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
   const ctl: ControlRects = { pause: m(p.controls.pause), speeds: p.controls.speeds.map(m), menu: m(p.menu) };
   const alertsW = Math.min(132, W - 8);
   const chatY = p.listY + 3 * 16 + 4 + 3 * 9;
+  // ---- structure card area (un-mirrored, then mirrored with the rest) ----
+  const cmd = p.command;
+  const cardBottom = cmd.y + cmd.h;
+  let cardTop = Math.max(p.menu.y + p.menu.h, p.topText.y + p.topLines * 9) + 2;
+  let cardRight = Math.min(W - 2, cmd.x + PHONE_STRUCT_CARD_MAX_W);
+  // RELIC and the clock controls push it down where they sit over it (portrait: under the clock).
+  for (const r of [p.relic, p.controls.pause]) if (r.x < cardRight) cardTop = Math.max(cardTop, r.y + r.h + 2);
+  // The minimap and the build panel, where they share its rows: stop it on the right, or start it under them,
+  // whichever leaves the bigger area (landscape: narrower; portrait: a little lower).
+  for (const r of [p.minimap, bp.panel]) {
+    if (r.x <= cmd.x || r.x >= cardRight || r.y >= cardBottom || r.y + r.h <= cardTop) continue;
+    const under = r.y + r.h + 2;
+    const cut = (r.x - 4 - cmd.x) * (cardBottom - cardTop);
+    const lower = under <= cmd.y ? (cardRight - cmd.x) * (cardBottom - under) : -1;
+    if (lower > cut) cardTop = under;
+    else cardRight = r.x - 4;
+  }
+  const cardArea = rect(cmd.x, cardTop, Math.max(cmd.w, cardRight - cmd.x), Math.max(cmd.h, cardBottom - cardTop));
   const chatW = Math.min(220, Math.max(120, Math.floor(W / 2)));
   return {
     kind: 'phone',
@@ -722,6 +764,7 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     cash: m(p.cash),
     power: m(p.power),
     command: m(p.command),
+    cardArea: m(cardArea),
     aim: m(bp.panel),
     feed: p.feed,
     chat: mirrored ? { x: W - 3, y: chatY, align: 'right', maxLines: 4, w: chatW } : { x: 3, y: chatY, align: 'left', maxLines: 4, w: chatW },

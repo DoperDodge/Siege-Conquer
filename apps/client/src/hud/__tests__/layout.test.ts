@@ -6,6 +6,7 @@ import type { Layout } from '../../game/settings';
 import {
   CAMEO_H,
   CAMEO_W,
+  PHONE_BTN,
   SIDEBAR_W,
   cellAt,
   cellRect,
@@ -21,6 +22,8 @@ import {
   orbitFit,
   orbitLayout,
   overlaps,
+  phoneCommandRect,
+  rowRects,
   selectionLayout,
   selectionPanelSize,
   staticRects,
@@ -143,9 +146,10 @@ describe('selection panel layout', () => {
       const s = selectionLayout(touch);
       const size = selectionPanelSize(touch);
       const panel = { x: 0, y: 0, w: size.w, h: size.h };
-      const rects = [s.portrait, s.hpBar, ...s.stances, ...s.abilities, ...s.orders, ...s.toggles, ...s.touchRow, gridRect(s.group), gridRect(s.queue)];
+      const rects = [s.portrait, s.hpBar, ...s.stances, ...s.abilities, ...s.orders, s.unload, s.toggleRow, ...s.touchRow, gridRect(s.group), gridRect(s.queue)];
       for (const r of rects) expect(inside(panel, r)).toBe(true);
-      expectNoOverlaps([s.portrait, ...s.stances, ...s.abilities, ...s.orders, ...s.touchRow], 'command card');
+      expectNoOverlaps([s.portrait, ...s.stances, ...s.abilities, ...s.orders, s.unload, ...s.touchRow], 'command card');
+      expect(s.unload.w).toBeGreaterThanOrEqual(40);
       expect(s.abilities).toHaveLength(3);
       expect(s.orders).toHaveLength(4);
       expect(s.stances).toHaveLength(4);
@@ -282,6 +286,23 @@ describe('phone layout at real phone sizes', () => {
         const css = (28 * hudScale) / dpr;
         if (hudScale >= 2) expect(css).toBeGreaterThanOrEqual(40);
         for (const r of Object.values(l.clusters)) expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(28);
+        // The structure card's area (D-CLIENT-30): down to the command card's bottom from its anchored edge, under the
+        // top row's text, clear of MENU / RELIC / the clock controls, the minimap and the build panel.
+        const a = l.cardArea;
+        const c = l.command;
+        expect(inside(C, a)).toBe(true);
+        expectInteger([a]);
+        expect(a.y + a.h).toBe(c.y + c.h);
+        expect(lh ? a.x + a.w : a.x).toBe(lh ? c.x + c.w : c.x);
+        expect(a.w).toBeGreaterThanOrEqual(c.w);
+        expect(a.y).toBeGreaterThanOrEqual(l.topText.y + l.topLines * 9);
+        for (const r of [l.menu, l.relic, l.minimap, l.buildPanel, l.controls.pause, ...l.controls.speeds]) expect(overlaps(a, r)).toBe(false);
+        // A transport's sixth command button (Unload) widens the card within that area rather than squeezing all six.
+        const six = phoneCommandRect(l, 6);
+        expect(inside(a, six)).toBe(true);
+        expect(phoneCommandRect(l, 5)).toEqual(c);
+        const widest = (r: Rect, n: number) => Math.min(...rowRects(r.x + 3, r.y + 3, r.w - 6, r.h - 6, n, 2).map((b) => b.w));
+        expect(widest(six, 6)).toBeGreaterThanOrEqual(Math.min(widest(c, 5), PHONE_BTN - 4));
       });
     }
   }

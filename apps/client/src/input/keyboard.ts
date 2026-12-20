@@ -8,6 +8,7 @@
 // chords are left to the OS and browser; auto-repeat never re-fires an action; WASD is ignored while
 // Ctrl or Alt is held (so Ctrl+A selects the army instead of flying); Shift boosts only while flying.
 import type { SidebarTab } from '@fallpoint/shared';
+import { selectionHasCargo } from '../game/actions';
 import { orbitPhase } from '../game/drop';
 import type { AbilitySlot } from '../game/intents';
 import type { ControlPreset } from '../game/settings';
@@ -273,6 +274,8 @@ export class KeyboardAdapter {
         return emit({ t: 'UnitOrder', order: 'stop' });
       case 'hold':
         return emit({ t: 'UnitOrder', order: 'hold' });
+      case 'unload':
+        return emit({ t: 'Unload' });
       case 'quick_build':
         this.quickBuild = true;
         return;
@@ -337,6 +340,7 @@ export class KeyboardAdapter {
     const when = actionDef(action).when;
     if (when === 'units') return hasUnitSelection(this.ctx.client);
     if (when === 'placing') return !!this.ctx.st.placement;
+    if (when === 'cargo') return selectionHasCargo(this.ctx.client, this.ctx.st.selection);
     return true;
   }
 
