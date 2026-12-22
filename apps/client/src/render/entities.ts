@@ -5,7 +5,8 @@
 //    selling plays them backwards, ≤ 50% HP shows the damaged frames; turrets add the 16-direction barrel layer
 //    facing their target (last facing kept when idle). Plans are dithered (and blink while stalled, §7.4).
 //    A Core unfolds where it comes down (§4.4 landing, §13.8 Relaunch touchdown, §13.5 reboot); one in flight is off
-//    the ground and not drawn here (landing.ts draws its pod).
+//    the ground and not drawn here (landing.ts draws its pod). One going up (§13.4) stands as a wreck until its
+//    fireball has it (blast.ts).
 //  - Ghosts (§12.4): last-known enemy structures under fog, drawn Bayer-thinned (stale ones thinner) so they never
 //    read as live; the fog pass then darkens them like the ground they stand on.
 //  - Units: body sheet with direction from the 16-way facing (8-way sheets fold it), walk/idle/shoot or move/hover/
@@ -16,9 +17,14 @@
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
 import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
+import { findFrame, silhouette } from '@fallpoint/shared/art/index';
+import { P } from '@fallpoint/shared/data/palette';
 import { SF, UF } from '@fallpoint/shared/net/index';
+import type { Texture } from 'pixi.js';
+import { indexedTexture } from '../assets/art';
 import { cacheInbound } from '../game/br';
 import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from './anim';
+import { CORE_CHARGE_MS, CORE_FLASH_MS, wreckCoverage } from './blast';
 import type { RenderCtx } from './context';
 import { SortedDraw, SpriteLayer } from './sprites';
 
@@ -68,6 +74,8 @@ export class EntityLayers {
   private readonly barrelDir = new Map<number, number>();
   /** Cores unfolding after a Relaunch's touchdown or a reboot: id → the tick it started. */
   private readonly unfolds = new Map<number, number>();
+  /** The Core's wreck, all white (drawn on demand). */
+  private whiteWreck: Texture | null = null;
   private readonly pos = { x: 0, y: 0 };
   private readonly tpos = { x: 0, y: 0 };
   private readonly choice = createAnimChoice();
@@ -124,6 +132,7 @@ export class EntityLayers {
     this.drawn = 0;
     if (client.view) {
       this.drawStructures(ctx);
+      this.drawWrecks(ctx);
       this.drawGhosts(ctx);
       this.drawUnits(ctx);
       this.drawPickups(ctx);
@@ -224,6 +233,29 @@ export class EntityLayers {
       m.hp = s.hp;
       m.maxHp = s.maxHp;
       this.drawn++;
+    }
+  }
+
+  /** Cores going up: the wreck, white for a moment as it blows, then crumbling under the fireball (blast.ts). */
+  private drawWrecks(ctx: RenderCtx): void {
+    const { cull, art, dither, fx, lib } = ctx;
+    if (!ctx.blasts.list.length) return;
+    const key = art.struct('core')?.keys[0];
+    if (!key) return;
+    for (const b of ctx.blasts.list) {
+      const age = fx.now - b.t0;
+      const level = wreckCoverage(age);
+      const x = b.x - b.half;
+      const y = b.y - b.half;
+      if (level <= 0 || x + 2 * b.half < cull.x0 || x > cull.x1 || y + 2 * b.half < cull.y0 || y - 16 > cull.y1) continue;
+      const f = dither.frame(key, 'damaged', 0, 0, ctx.ramp(b.owner), level);
+      if (!f) continue;
+      const sortY = y + 2 * b.half - 1;
+      this.groundList.frame(f, x, y, sortY);
+      if (age < CORE_CHARGE_MS || age >= CORE_CHARGE_MS + CORE_FLASH_MS || ctx.st.settings.reduceFlashing) continue;
+      const src = this.whiteWreck ? null : findFrame(lib.sheet(key)!, 'damaged', 0, 0);
+      if (src) this.whiteWreck = indexedTexture(silhouette(src.img, P.white));
+      if (this.whiteWreck) this.groundList.add(this.whiteWreck, Math.round(x) - f.ax, Math.round(y) - f.ay, 1, 1, sortY);
     }
   }
 
@@ -330,6 +362,8 @@ export class EntityLayers {
     this.ground.destroy();
     this.shadows.destroy();
     this.air.destroy();
+    this.whiteWreck?.destroy(true);
+    this.whiteWreck = null;
     this.reset();
   }
 }

@@ -10,6 +10,7 @@
 //     relic slots (selection.ts);
 //   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
 //   drop phase and landing (any device) → orbit.ts (the Orbital View panel, then the landing letterbox) + feeds;
+//   the end of the match (any device) → finale.ts (letterbox, title, gold coins) + feeds;
 //   desktop, tablet and phone → the status strip and the Exile's arrow (status.ts);
 //   all → tooltip, info card, joystick, scoreboard (popups.ts); the aim strip / card and the Signal Scrambler's
 //     player picker (aim.ts).
@@ -26,7 +27,8 @@ import type { Layout } from '../game/settings';
 import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
 import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
-import { computeLayout, hudCanvas, orbitLayout, feedAnchors, toHud, type DesktopLayout, type FeedLoad, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
+import { FinaleHud } from './finale';
+import { computeLayout, finaleLayout, hudCanvas, orbitLayout, feedAnchors, toHud, type DesktopLayout, type FeedLoad, type FinaleLayout, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
 import { OrbitHud } from './orbit';
 import { PhoneHud } from './phone';
 import { HudPointer } from './pointer';
@@ -37,6 +39,9 @@ import { Sidebar } from './sidebar';
 import { ExileArrow, StatusStrip } from './status';
 import { TopBar } from './topbar';
 import type { UiPointerState } from './widgets';
+
+/** What the HUD is for now: the match, the drop phase and the landing (§4.1, §4.4), or the end (§3.3). */
+type HudPhase = 'match' | 'orbit' | 'finale';
 
 /** Components of the desktop / tablet layout. */
 interface DesktopParts {
@@ -71,10 +76,11 @@ export class HudImpl implements Hud {
   readonly ui: UiPointerState = { hover: null, pressed: null };
   private readonly pointer: HudPointer | null;
   private readonly pt = { x: 0, y: 0 };
-  layout: HudLayout | OrbitLayout | null = null;
+  layout: HudLayout | OrbitLayout | FinaleLayout | null = null;
   private desktop: DesktopParts | null = null;
   phone: PhoneHud | null = null;
   orbit: OrbitHud | null = null;
+  finale: FinaleHud | null = null;
   private common: CommonParts | null = null;
   // Layout key (numbers / strings compared each frame, no allocation).
   private kW = -1;
@@ -82,7 +88,7 @@ export class HudImpl implements Hud {
   private kScale = -1;
   private kLayout: Layout | '' = '';
   private kLeft = false;
-  private kOrbit = false;
+  private kPhase: HudPhase = 'match';
   /** Height of the status strip the feeds are laid out for. */
   private load: FeedLoad = { strip: 0, alerts: 0, feed: 0 };
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
@@ -125,6 +131,10 @@ export class HudImpl implements Hud {
   }
 
   // ------------------------------------------------------------------------------------------ layout
+  private phase(): HudPhase {
+    return this.client.state.finale ? 'finale' : orbitPhase(this.client.view) ? 'orbit' : 'match';
+  }
+
   private layoutChanged(): boolean {
     const st = this.client.state;
     return (
@@ -133,7 +143,7 @@ export class HudImpl implements Hud {
       st.hudScale !== this.kScale ||
       st.layout !== this.kLayout ||
       st.settings.leftHanded !== this.kLeft ||
-      (orbitPhase(this.client.view) !== null) !== this.kOrbit
+      this.phase() !== this.kPhase
     );
   }
 
@@ -145,28 +155,33 @@ export class HudImpl implements Hud {
     this.kScale = st.hudScale;
     this.kLayout = st.layout;
     this.kLeft = st.settings.leftHanded;
-    this.kOrbit = orbitPhase(this.client.view) !== null;
-    // The drop phase and the landing replace the whole HUD (§4.1, §4.4).
-    const l: HudLayout | OrbitLayout = this.kOrbit
-      ? orbitLayout(hudCanvas(st.screen.w, st.screen.h, st.hudScale), st.layout !== 'desktop')
-      : computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded });
+    const phase = (this.kPhase = this.phase());
+    // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so does the end (§3.3).
+    const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale);
+    const l: HudLayout | OrbitLayout | FinaleLayout = !whole
+      ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded })
+      : phase === 'orbit'
+        ? orbitLayout(whole, st.layout !== 'desktop')
+        : finaleLayout(whole, st.layout !== 'desktop');
     const kind = l.kind;
-    const built = this.orbit ? 'orbit' : this.phone ? 'phone' : this.desktop?.kind ?? null;
+    const built = this.finale ? 'finale' : this.orbit ? 'orbit' : this.phone ? 'phone' : this.desktop?.kind ?? null;
     if (built !== kind) this.build(kind);
     this.layout = l;
     this.ctx.geom = l.canvas;
     this.root.position.set(l.canvas.ox, l.canvas.oy);
     this.root.scale.set(l.canvas.scale);
     if (l.kind === 'orbit') this.orbit!.layout(l);
+    else if (l.kind === 'finale') this.finale!.layout(l);
     else if (l.kind === 'phone') this.layoutPhone(l);
     else this.layoutDesktop(l);
     const c = this.common!;
-    c.status.layout(l.kind === 'orbit' ? null : l.status);
-    c.arrow.layout(l.kind === 'orbit' ? null : l.clearArea);
+    const playing = l.kind === 'orbit' || l.kind === 'finale' ? null : l;
+    c.status.layout(playing && playing.status);
+    c.arrow.layout(playing && playing.clearArea);
     this.layoutFeeds();
     c.banner.layout(l.banner);
     c.scoreboard.layout(l.popupArea);
-    if (l.kind === 'orbit') c.aim.layout(null, 'mouse');
+    if (l.kind === 'orbit' || l.kind === 'finale') c.aim.layout(null, 'mouse');
     else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
     else c.aim.layout(l.aim, l.kind === 'tablet' ? 'touch' : 'mouse');
     c.picker.layout(l.popupArea, st.layout !== 'desktop');
@@ -177,17 +192,19 @@ export class HudImpl implements Hud {
   private layoutFeeds(): void {
     const l = this.layout!;
     const c = this.common!;
-    const a = l.kind === 'orbit' ? l : feedAnchors(l, this.load);
+    const a = l.kind === 'orbit' || l.kind === 'finale' ? l : feedAnchors(l, this.load);
     c.feed.layout(a.feed);
     c.chat.layout(a.chat);
     c.alerts.layout(a.alerts);
   }
 
-  private build(kind: 'desktop' | 'tablet' | 'phone' | 'orbit'): void {
+  private build(kind: 'desktop' | 'tablet' | 'phone' | 'orbit' | 'finale'): void {
     this.teardown();
     const ctx = this.ctx;
     if (kind === 'orbit') {
       this.orbit = new OrbitHud(ctx);
+    } else if (kind === 'finale') {
+      this.finale = new FinaleHud(ctx);
     } else if (kind === 'phone') {
       this.phone = new PhoneHud(ctx);
     } else {
@@ -219,9 +236,11 @@ export class HudImpl implements Hud {
     this.desktop?.sidebar.destroy();
     this.phone?.destroy();
     this.orbit?.destroy();
+    this.finale?.destroy();
     this.desktop = null;
     this.phone = null;
     this.orbit = null;
+    this.finale = null;
     this.common = null;
     this.regions.clear();
     this.ctx.buttons.length = 0;
@@ -272,6 +291,7 @@ export class HudImpl implements Hud {
     }
     this.phone?.update(now);
     this.orbit?.update(now);
+    this.finale?.update(now);
     const c = this.common!;
     c.status.update(now);
     c.banner.update(now);
@@ -283,6 +303,8 @@ export class HudImpl implements Hud {
       this.load = { strip: c.status.height, alerts, feed };
       this.layoutFeeds();
     }
+    // The post-match screen covers the view: no lines shining through its backdrop.
+    c.feed.view.visible = c.chat.view.visible = this.client.state.finale?.stage !== 'results';
     c.feed.update(now);
     c.chat.update(now);
     c.alerts.update(now);

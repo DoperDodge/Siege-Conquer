@@ -15,6 +15,7 @@ import { useOnline } from '../net/onlineClient';
 import type { LocalMatchConfig } from '../net/protocol';
 import { RemoteTransport } from '../net/remoteTransport';
 import type { MatchTransport, NetStatus } from '../net/transport';
+import { EndScreens } from './EndScreens';
 import { handoffLink } from './lobbyText';
 import { OutdatedPanel, useTicker } from './onlineWidgets';
 import { Button, C, Panel, PixelText } from './pixel';
@@ -218,17 +219,18 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit }: Matc
       )}
       {st?.menuOpen && showSettings && !blocked && <SettingsScreen settings={settings} onChange={onSettingsChange} onBack={() => setShowSettings(false)} overlay />}
       {st?.menuOpen && showHandoff && !blocked && remote && <HandoffPanel svc={remote.svc} onBack={() => setShowHandoff(false)} />}
-      {ended && view && client && (
+      {ended && view && client && <EndScreens client={client} results={
         <div className="fp-overlay fp-center">
           <Panel className="fp-menu">
             <PixelText text={won ? 'Victory' : 'Defeated'} font="header" mul={2} color={won ? C.accent : C.red} />
             <PixelText text={`${me?.name ?? 'You'}  #${view.you.placement || 1} of ${view.players.length}`} color={C.text} />
             <PixelText text={`Kills ${view.you.stats.kills}  Lost ${view.you.stats.unitsLost}  Structures destroyed ${view.you.stats.structuresKilled}`} color={C.dim} />
             <PixelText text={`Cash earned $${fmt(view.you.stats.cashEarned)}  Time ${Math.floor(view.matchSec / 60)}:${String(view.matchSec % 60).padStart(2, '0')}`} color={C.dim} />
+            <Button label="Look around" onClick={() => client.intents.emit({ t: 'PostMatch', show: 'look' })} wide />
             <Button label="Return to menu" onClick={remote ? finish : onQuit} primary wide autoFocus />
           </Panel>
         </div>
-      )}
+      } />}
     </div>
   );
 }

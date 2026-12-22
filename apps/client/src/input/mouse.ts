@@ -7,6 +7,7 @@
 //    with only factories selected it sets their rally point (C&C convention).
 //  - Aim mode (relic / Sweep / Relaunch, game/aim.ts): LMB fires at the cursor (AimFire; an invalid spot
 //    keeps the aim), RMB cancels, like a placement.
+//  - After the end (§3.3) there is nothing left to select or order: every button drags the map.
 //  - MMB drag pans; the wheel zooms by integer steps anchored at the cursor (D-CLIENT-7); over the
 //    sidebar (desktop / tablet layouts) it scrolls the cameo grid by whole rows (SidebarScroll, §18.3).
 // Everything works in Tactical View too (§18.6): coordinates go through Renderer.screenToWorld.
@@ -62,7 +63,7 @@ export class MouseAdapter implements PointerAdapter {
     this.wx0 = w.x;
     this.wy0 = w.y;
     this.t0 = p.t;
-    this.kind = p.button === 0 ? (st.placement ? 'place' : st.mode === 'aim' ? 'aim' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
+    this.kind = st.finale ? 'pan' : p.button === 0 ? (st.placement ? 'place' : st.mode === 'aim' ? 'aim' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
   }
 
   move(p: PointerIn): void {

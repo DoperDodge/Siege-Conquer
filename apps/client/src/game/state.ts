@@ -9,6 +9,7 @@ import type { SidebarTab } from '@fallpoint/shared';
 import type { PlanSpec } from '@fallpoint/shared';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
 import type { AimState } from './aim';
+import type { FinaleState } from './finale';
 import type { ControlPreset, Layout, Settings } from './settings';
 
 /**
@@ -172,6 +173,8 @@ export interface ClientState {
    * before the server echoes them; cleared when the drop phase ends.
    */
   drop: { x: number; y: number; locked: boolean } | null;
+  /** The end of the match (§3.3, game/finale.ts): the last explosion, then the results; null while it runs. */
+  finale: FinaleState | null;
   /** Screen shake in progress (§4.4 pod impact; whole world px, render/index.ts), or null. Settings.reduceShake skips it. */
   shake: { t0: number; amp: number; ms: number } | null;
   menuOpen: boolean;
@@ -225,6 +228,7 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     shipLocked: false,
     manualFire: null,
     drop: null,
+    finale: null,
     shake: null,
     menuOpen: false,
     chatOpen: null,
@@ -255,9 +259,10 @@ export function cameraAnchor(st: Pick<ClientState, 'focus' | 'screen'>): { x: nu
 
 /**
  * How the commander is steered: desktop keys (WASD), touch follow-camera (the ship flies toward the
- * camera centre, §17.3/§17.4) or a floating joystick. Classic preset: no piloting (§17.2).
+ * camera centre, §17.3/§17.4) or a floating joystick. Classic preset: no piloting (§17.2), nor after the end.
  */
 export function flightMode(state: ClientState): 'keys' | 'follow_camera' | 'joystick' | 'none' {
+  if (state.finale) return 'none'; // the match is over: there is only the camera
   if (state.layout === 'desktop') return state.preset === 'classic' ? 'none' : 'keys';
   return state.settings.touchFlight === 'joystick' ? 'joystick' : 'follow_camera';
 }

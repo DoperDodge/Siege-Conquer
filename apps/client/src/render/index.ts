@@ -31,6 +31,7 @@ import { AimLayer } from './aim';
 import { BrMarks } from './brmarks';
 import { ChunkLayer } from './chunks';
 import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from './context';
+import { CoreBlasts, FxClock } from './blast';
 import { EffectsLayer } from './effects';
 import { EntityLayers } from './entities';
 import { FogLayer } from './fog';
@@ -101,6 +102,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     geom,
     cull: { x0: 0, y0: 0, x1: 0, y1: 0 },
     now: 0,
+    fx: new FxClock(),
+    blasts: new CoreBlasts(),
     ramp: (owner) => rampForOwner(client, owner),
   };
 
@@ -251,6 +254,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         brmarks.reset();
         aim.reset();
         effects.reset();
+        ctx.fx.reset();
+        ctx.blasts.reset();
         terrainVersion = -1;
       }
       if (client.terrainVersion !== terrainVersion) {
@@ -261,6 +266,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       if (st.shake && now - st.shake.t0 >= st.shake.ms) st.shake = null;
       currentGeom(geom);
       visibleWorldRect(geom, CULL_MARGIN, ctx.cull);
+      ctx.fx.tick(now, st.finale);
+      ctx.blasts.track(ctx);
       entities.track(ctx);
       landing.track(ctx);
       let drawn: number;

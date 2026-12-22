@@ -5,7 +5,7 @@ import { RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
-import { spawnCache } from '../../sim/pickups';
+import { spawnCache, spawnLoot } from '../../sim/pickups';
 import { addStructure, setStructureState, spawnUnit } from '../../sim/world';
 import { SnapshotDecoder, SnapshotEncoder } from '../snapshot';
 import { FOG_SHROUD, FOG_VISIBLE, SF, UF, buildMatchInfo, buildView, createViewerState, filterEvents } from '../view';
@@ -331,6 +331,66 @@ describe('buildView', () => {
       const rs = info.sites.find((s) => s.type === 'relic_site')!;
       expect(rs).toMatchObject({ structure: 'relic_site', w: 3, h: 3 });
     });
+  });
+
+  it('once the match is over everyone sees the whole map and the last explosion, but no plans or private state (D-BR-27)', () => {
+    const sim = makeSim();
+    const w = sim.world;
+    for (let i = 0; i < 4; i++) sim.step();
+    const [p0, p1] = w.players;
+    const core0 = w.structures.get(p0.coreId)!;
+    const core1 = w.structures.get(p1.coreId)!;
+    // The winner's base, out of the loser's sight: a unit, a stealthed mine, a cloaked building and a plan.
+    const rifle = spawnUnit(w, 'rifleman', 0, core0.x + 5 * SUB_PER_TILE, core0.y);
+    rifle.stance = 'hold_fire';
+    const mine = addStructure(w, 'landmine', 0, core0.tx + 9, core0.ty, 0, 'active');
+    const bar = addStructure(w, 'barracks', 0, core0.tx + 6, core0.ty + 5, 0, 'active');
+    bar.fx.cloakUntil = w.tick + 10_000;
+    const plan = addStructure(w, 'barracks', 0, core0.tx, core0.ty + 30, 0, 'plan'); // out of the commander's reach
+    const loot = spawnLoot(w, core0.x, core0.y + 12 * SUB_PER_TILE, 1000, {}, 0)!;
+    p0.cash = SECRET_CASH;
+    sim.step();
+    const loser = createViewerState(w, 1);
+    const winner = createViewerState(w, 0);
+    const before = buildView(w, 1, loser);
+    buildView(w, 0, winner);
+    expect([...before.units, ...before.structures].some((e) => e.owner === 0)).toBe(false);
+    expect(before.pickups).toEqual([]);
+
+    sim.command(1, { t: 'surrender' });
+    const { x, y } = core1;
+    for (let i = 0; i < 5 && w.phase !== 'ended'; i++) sim.step();
+    expect(w.phase).toBe('ended');
+    const v = buildView(w, 1, loser);
+    expect(v.fog!.every((f) => f === FOG_VISIBLE)).toBe(true);
+    expect(v.units.map((u) => u.id)).toEqual(expect.arrayContaining([rifle.id, p0.commanderId]));
+    expect(v.structures.map((s) => s.id)).toEqual(expect.arrayContaining([core0.id, mine.id, bar.id]));
+    expect(v.structures.some((s) => s.id === plan.id)).toBe(false);
+    expect(v.pickups.map((k) => k.id)).toContain(loot.id);
+    // The world stands still from here on: nobody walks on the spot and no shot hangs in the air.
+    rifle.vx = 100;
+    const shot = { id: 9999, owner: 0, weapon: 'rifle', x: core0.x, y: core0.y, sx: core0.x, sy: core0.y, tx: core0.x + 4096, ty: core0.y, arc: false, ttl: 5, totalTicks: 10 };
+    w.projectiles.push(shot as unknown as (typeof w.projectiles)[number]);
+    const frozen = buildView(w, 0, winner);
+    expect(frozen.units.find((u) => u.id === rifle.id)!.flags & UF.MOVING).toBe(0);
+    expect(frozen.projectiles).toEqual([]);
+    w.phase = 'live';
+    const live = buildView(w, 0, winner);
+    expect(live.units.find((u) => u.id === rifle.id)!.flags & UF.MOVING).toBeTruthy();
+    expect(live.projectiles.map((q) => q.id)).toEqual([9999]);
+    w.phase = 'ended';
+    // The live view still says nothing about the winner's purse (the summary has the graphs, §3.3).
+    expect(json({ ...v, you: { ...v.you, summary: null } })).not.toContain(String(SECRET_CASH));
+    // The winner is nowhere near the last Core, and still sees it blow up.
+    const boom = frozen.events.find((e) => e.t === 'fx' && e.id === 'core_explosion');
+    expect(boom).toMatchObject({ x, y, owner: 1 });
+    // Nothing changes from then on: one full fog, then none.
+    sim.step();
+    expect(buildView(w, 1, loser).fog).toBeNull();
+    // A Core still in the air has nothing on the ground to show.
+    setStructureState(w, core0, 'packed');
+    core0.fx.flying = true;
+    expect(buildView(w, 1, loser).structures.some((s) => s.id === core0.id)).toBe(false);
   });
 
   it('carries the post-match summary once the match is over, built once', () => {

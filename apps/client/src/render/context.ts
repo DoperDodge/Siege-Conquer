@@ -9,6 +9,7 @@ import type { Texture } from 'pixi.js';
 import { indexedTexture, rampOf, type ArtLibrary } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { ClientState } from '../game/state';
+import type { CoreBlasts, FxClock } from './blast';
 import { ringImage } from './shapes';
 import type { DitherCache, FrameCache, Swatches } from './sprites';
 import type { ViewGeom } from './view';
@@ -34,6 +35,9 @@ export interface RenderCtx {
   /** Visible world rect (world px) grown by a sprite margin, for culling. */
   cull: Rect;
   now: number;
+  /** The effects' clock, and the Cores going up (blast.ts). */
+  fx: FxClock;
+  blasts: CoreBlasts;
   /** Team ramp of an owner id (neutral for −1 / unknown). */
   ramp(owner: number): RampDef;
 }

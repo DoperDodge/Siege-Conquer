@@ -8,7 +8,8 @@
 //    draw a short tracer / laser / zap line and a hit spark at the target. Rail beams, chain lightning and
 //    point-defense intercepts are short-lived 1-px lines. Air weapons start at their sprite altitude.
 //  - Explosions: pre-drawn sheets at 12 fps (small / large / air) for splash hits, vehicle and aircraft deaths,
-//    structure collapses (staggered, by footprint size) and Core explosions (plus a shockwave ring).
+//    structure collapses (staggered, by footprint size). A Core going up (blast.ts) has its own: charges run over its
+//    wreck, then a fireball the size of a base, a ring, debris and smoke.
 //  - Particles: 1×1 / 2×2 palette pixels with simple ballistic motion (debris, sparks, smoke, heals, sparkles),
 //    capped per device (§21.7 "particle caps").
 //  - Decals (§19.4): scorch marks / craters under explosions fade out by ordered dithering over 30 s (no alpha);
@@ -25,15 +26,19 @@
 //    smaller). Lift-off: fire and dust under the Core (landing.ts draws its pod).
 //  - Relaunch prep (§13.8 "thruster glow visible to anyone who can see it"): as long as a Core's thrusters burn, a
 //    flickering halo of light on the ground around it, flames under its front edge, sparks and smoke.
+//  - The match's last explosion (§3.3, ClientState.finale): wide rings, a second round of blasts and a shower of gold
+//    on top of the Core's own, in slow motion. Effects run on a clock of their own for that (blast.ts FxClock); the
+//    screen shake doesn't.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
 import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
-import { projectileKey } from '@fallpoint/shared/art/index';
+import { CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
 import { SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { loopFrame, phaseOf, sheetDir } from './anim';
+import { CORE_CHARGE_MS, blastFrame, type CoreBlast } from './blast';
 import type { RenderCtx } from './context';
 import type { Beam } from './entities';
 import { annulusRuns, annulusRunsClipped, lineRuns, stringImage } from './shapes';
@@ -142,6 +147,8 @@ export const CRATER_R = (5 * PX_PER_TILE) / 2;
 /** Screen shakes (§4.4: 3 px → 0 over 0.6 s at impact; a Core explosion a bit less). */
 export const IMPACT_SHAKE = { amp: 3, ms: 600 } as const;
 export const CORE_BLAST_SHAKE = { amp: 2, ms: 450 } as const;
+/** The last explosion of the match (§3.3): the hardest shake, and the longest. */
+export const FINALE_SHAKE = { amp: 3, ms: 900 } as const;
 
 // ------------------------------------------------------------------------------------------ Relaunch thrusters
 /** The halo reaches this far (px) past the Core's footprint. */
@@ -368,12 +375,17 @@ export class EffectsLayer {
   /** Relaunch thrusters: the halo's and the flames' flicker frames, and the time owed to their sparks and smoke. */
   private readonly glowTex: Texture[] = [];
   private readonly flameTex: Texture[] = [];
+  /** The Core's explosion by frame, drawn on demand. */
+  private readonly blastTex: (Texture | null)[] = new Array<Texture | null>(CORE_BLAST_FRAMES).fill(null);
   private sparkMs = 0;
   private smokeMs = 0;
   private readonly projKeys = new Map<string, string>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
-  private last = -1;
+  /** This frame's time on the effects' clock (ms, RenderCtx.fx). */
+  private clock = 0;
+  /** Start time of the finale whose explosion was drawn (−1 = none). */
+  private finaleT0 = -1;
   // Line drawing state (one bound callback, no per-line closures).
   private sw: Swatches | null = null;
   private runLayer: SpriteLayer = this.layer;
@@ -404,6 +416,7 @@ export class EffectsLayer {
     this.craterHead = 0;
     this.craterTick = -1;
     this.particles.clear();
+    this.finaleT0 = -1;
   }
 
   /** Craters on the map (tests / stats). */
@@ -542,9 +555,68 @@ export class EffectsLayer {
     return lift;
   }
 
+  /** Cores going up (blast.ts): the charges over the wreck, the blast once, then its fireball frame by frame. */
+  private drawBlasts(ctx: RenderCtx): void {
+    const { cull: c } = ctx;
+    const now = this.clock;
+    for (const b of ctx.blasts.list) {
+      const age = now - b.t0;
+      const near = this.inView(ctx, b.x, b.y, b.x, b.y);
+      if (b.stage === 0) {
+        b.stage = 1;
+        for (let k = 0; near && age < CORE_CHARGE_MS && k < 4; k++) {
+          const x = b.x + (tileHash(k, 1) % 41) - 20;
+          const y = b.y + (tileHash(k, 2) % 41) - 20;
+          this.fx(ctx, 'fx/explosion_small', x, y, b.t0 + k * 60);
+          this.burst(x, y, 4, SPARK, 60, 300, 80, 20);
+        }
+      }
+      if (b.stage === 1 && age >= CORE_CHARGE_MS) {
+        b.stage = 2;
+        // Long over (the Tactical View was open): no late debris.
+        if (near && age < CORE_CHARGE_MS + 250) this.detonate(ctx, b);
+      }
+      const f = blastFrame(age);
+      const x = Math.round(b.x) - CORE_BLAST_CX;
+      const y = Math.round(b.y) - CORE_BLAST_CY;
+      if (f < 0 || x + CORE_BLAST_W < c.x0 || x > c.x1 || y + CORE_BLAST_H < c.y0 || y > c.y1) continue;
+      this.layer.tex((this.blastTex[f] ??= indexedTexture(coreBlastFrame(f))), x, y);
+    }
+  }
+
+  /** A Core blows: ring, fire, debris, a few late pops around the fireball. */
+  private detonate(ctx: RenderCtx, b: CoreBlast): void {
+    const { x, y } = b;
+    const now = this.clock;
+    this.addWave(x, y, now, 18, 104, 420, 2, P.white, P.orange);
+    this.burst(x, y, 44, FIRE, 150, 900, 80);
+    this.burst(x, y, 26, DEBRIS, 130, 1100, 170, 30);
+    for (let k = 0; k < 4; k++) this.fx(ctx, 'fx/explosion_small', x + ((tileHash(k, 3) % 81) - 40), y + ((tileHash(k, 4) % 61) - 30), now + 260 + k * 90);
+    this.addScorch(x, y, 4, now);
+    this.shake(ctx, CORE_BLAST_SHAKE.amp, CORE_BLAST_SHAKE.ms);
+    if (b.last) this.onFinale(ctx, x, y);
+  }
+
+  /** The last explosion of the match (§3.3), on top of the Core's or the ship's own. */
+  private onFinale(ctx: RenderCtx, x: number, y: number): void {
+    const now = this.clock;
+    this.addWave(x, y, now, 10, 250, 900, 3, P.white, P.yellow);
+    this.addWave(x, y, now + 140, 6, 160, 800, 2, P.paleYellow, P.amber);
+    for (let k = 0; k < 10; k++) {
+      const a = (k * Math.PI * 2) / 10;
+      const d = 30 + (tileHash(k, 7) % 34);
+      this.fx(ctx, k % 3 ? 'fx/explosion_small' : 'fx/explosion_large', x + Math.cos(a) * d, y + Math.sin(a) * d, now + 160 + k * 60);
+    }
+    this.burst(x, y, 70, GOLD, 150, 1500, 120, 60);
+    this.burst(x, y, 40, FIRE, 170, 1000, 60);
+    this.burst(x, y, 24, DEBRIS, 130, 1300, 170, 40);
+    this.addScorch(x, y, 4, now);
+    this.shake(ctx, FINALE_SHAKE.amp, FINALE_SHAKE.ms);
+  }
+
   /** Turn this frame's `fx` events into effects. */
   private ingest(ctx: RenderCtx): void {
-    const now = ctx.now;
+    const now = this.clock;
     for (const ev of ctx.client.frameEvents) {
       if (ev.t !== 'fx') continue;
       const x = ev.x / SUB_PER_PX;
@@ -590,13 +662,7 @@ export class EffectsLayer {
           this.onCollapse(ctx, x, y, Math.max(1, r), now);
           break;
         case 'core_explosion':
-          this.fx(ctx, 'fx/shockwave', x, y, now);
-          for (let k = 0; k < 6; k++) this.fx(ctx, 'fx/explosion_large', x + ((tileHash(k, 1) % 49) - 24), y + ((tileHash(k, 2) % 49) - 24), now + k * 110);
-          this.burst(x, y, 40, FIRE, 110, 900, 80);
-          this.burst(x, y, 20, DEBRIS, 90, 1100, 160);
-          this.addScorch(x, y, 4, now);
-          this.shake(ctx, CORE_BLAST_SHAKE.amp, CORE_BLAST_SHAKE.ms);
-          break;
+          break; // drawBlasts()
         case 'shield_hit':
           this.burst(x, y, 4, SHIELD, 40, 260);
           break;
@@ -747,7 +813,7 @@ export class EffectsLayer {
   }
 
   private onFire(ctx: RenderCtx, w: WeaponDef, x0: number, y0: number, x1: number, y1: number): void {
-    const now = ctx.now;
+    const now = this.clock;
     const lift = this.weaponLift(ctx, w.id);
     const dx = x1 - x0;
     const dy = y1 - y0;
@@ -770,7 +836,7 @@ export class EffectsLayer {
 
   /** A unit died at (sx, sy) sub-units: infantry fall (corpse), vehicles / aircraft explode. */
   private onDeath(ctx: RenderCtx, sx: number, sy: number, owner: number, r: number, x: number, y: number): void {
-    const now = ctx.now;
+    const now = this.clock;
     // Who died: the nearest unit of that owner in the previous snapshot that is gone now.
     let def = '';
     let facing = 0;
@@ -824,7 +890,8 @@ export class EffectsLayer {
 
   /** Relaunch prep: halo and flames of every Core in view whose thrusters burn, plus their sparks and smoke. */
   private drawThrusters(ctx: RenderCtx, structures: readonly StructureView[], dt: number): void {
-    const { now, cull: c } = ctx;
+    const { cull: c } = ctx;
+    const now = this.clock;
     this.sparkMs += dt;
     this.smokeMs += dt;
     const sparks = Math.floor(this.sparkMs / 60);
@@ -879,11 +946,18 @@ export class EffectsLayer {
 
   /** Ingest this frame's events, advance particles and draw everything (beams: the entity pass's beam list). */
   draw(ctx: RenderCtx, beams: readonly Beam[], beamCount: number): void {
-    const now = ctx.now;
-    const dt = this.last < 0 ? 16 : Math.max(0, Math.min(100, now - this.last));
-    this.last = now;
+    const dt = ctx.fx.dt;
+    const now = (this.clock = ctx.fx.now);
     this.sw = ctx.swatch;
     if (ctx.client.view) this.ingest(ctx);
+    const fin = ctx.st.finale;
+    if (fin?.blast && fin.t0 !== this.finaleT0) {
+      this.finaleT0 = fin.t0;
+      // Over the Core as it blows, or at once over a ship that is already gone.
+      const core = ctx.blasts.at(fin.blast.x, fin.blast.y);
+      if (core) core.last = true;
+      else this.onFinale(ctx, fin.blast.x, fin.blast.y);
+    }
     this.particles.step(dt);
     const c = ctx.cull;
     const decals = this.decals;
@@ -916,6 +990,8 @@ export class EffectsLayer {
       decals.tex(this.scorchTex[s.size][lvl], s.x - r, s.y - r);
     }
 
+    this.drawBlasts(ctx);
+
     // Sheet animations (corpses into the decal layer, the rest over everything); compacted in place.
     let wr = 0;
     for (let i = 0; i < this.animCount; i++) {
@@ -947,7 +1023,7 @@ export class EffectsLayer {
     if (view) {
       const p = this.pos;
       for (const pr of view.projectiles) {
-        if (!ctx.client.interpolatedProjectilePos(pr.id, now, p)) continue;
+        if (!ctx.client.interpolatedProjectilePos(pr.id, ctx.now, p)) continue;
         if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 32) continue;
         const key = this.projectileKey(pr.weapon);
         const n = ctx.frames.frames(key, 'fly') || 1;
@@ -1044,8 +1120,10 @@ export class EffectsLayer {
     this.craterTex = null;
     for (const t of this.glowTex) t.destroy(true);
     for (const t of this.flameTex) t.destroy(true);
+    for (const t of this.blastTex) t?.destroy(true);
     this.glowTex.length = 0;
     this.flameTex.length = 0;
+    this.blastTex.fill(null);
     this.reset();
   }
 }

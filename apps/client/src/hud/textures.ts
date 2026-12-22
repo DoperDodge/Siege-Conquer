@@ -7,6 +7,7 @@ import { cameoKey, createImage, iconKey, outline, setPx, type IndexedImage } fro
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import { Rectangle, Texture } from 'pixi.js';
 import { getArt, indexedTexture } from '../assets/art';
+import { stringImage } from '../render/shapes';
 import { MINI_H, MINI_W } from './layout';
 import { wipeCovered } from './model';
 
@@ -121,6 +122,22 @@ export function hudIconNames(): HudIcon[] {
 /** Shared 8×8 icon sheet (art/ui.ts: materials, stances, commands, ranks...), or null if missing. */
 export function sharedIcon(name: string, size: 8 | 12 = 8): Texture | null {
   return getArt().frame(iconKey(name, size), 'idle', 0, 0)?.texture ?? null;
+}
+
+// ------------------------------------------------------------------------------------------ coins
+/** A gold coin turning on its axis (§3.3), in the colours of the cash icon: face, three quarters, edge, the back. */
+const COINS: readonly string[] = [
+  '..kkkk..|.kaabbk.|kaabdbck|kabbdbck|kbbbdbck|kbbbdcck|.kbccck.|..kkkk..',
+  '..kkkk..|.kaabck.|.kabdck.|.kabdck.|.kbbdck.|.kbbdck.|.kbbcck.|..kkkk..',
+  '...kk...|..kack..|..kack..|..kabk..|..kabk..|..kbck..|..kbck..|...kk...',
+  '..kkkk..|.kabbck.|.kabbck.|.kabbck.|.kbbcck.|.kbbcck.|.kbccck.|..kkkk..',
+];
+const COIN_COLORS: Readonly<Record<string, number>> = { k: P.ink, a: P.paleYellow, b: P.yellow, c: P.amber, d: P.sandDark };
+export const COIN_FRAMES = COINS.length;
+
+/** Spin frame 0..COIN_FRAMES−1 of a gold coin (8×8). */
+export function coinTexture(frame: number): Texture {
+  return cached(`coin:${frame}`, () => stringImage(COINS[frame].split('|'), COIN_COLORS));
 }
 
 // ------------------------------------------------------------------------------------------ joystick

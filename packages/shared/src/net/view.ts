@@ -618,6 +618,8 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   if (!p) throw new Error(`No such player: ${pid}`);
   const team = p.team;
   const tick = world.tick;
+  // The match is over: the whole map is shown to everyone (D-BR-27).
+  const over = revealed(world);
 
   // ---- fog + visible tile patches --------------------------------------------------------
   const W = world.map.width;
@@ -628,7 +630,8 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   let patches: number[] | null = null;
   const { terrain, ore, oreAmount, oreCap } = world.map;
   const { knownTerrain, knownOre, knownBucket } = state;
-  teamFogStates(world, team, scratch);
+  if (over) scratch.fill(FOG_VISIBLE, 0, n);
+  else teamFogStates(world, team, scratch);
   for (let i = 0; i < n; i++) {
     const v = scratch[i];
     if (v === FOG_VISIBLE) {
@@ -662,13 +665,14 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     const rel = relation(world, team, pid, u.owner);
     if (rel === UF.OWN || rel === UF.ALLY) {
       if (u.inside && rel !== UF.OWN) continue; // allies' passengers stay hidden
-    } else if (u.inside || !canSee(world, pid, u)) continue;
+    } else if (u.inside || !(over || canSee(world, pid, u))) continue;
     visUnits.push(u);
     visible.add(u.id);
   }
   for (const s of world.structures.values()) {
     const rel = relation(world, team, pid, s.owner);
-    if (rel !== UF.OWN && rel !== UF.ALLY && !canSee(world, pid, s)) continue;
+    // Over: everything that stands. Not other players' plans, nor a Core in the air (nothing is on the ground).
+    if (rel !== UF.OWN && rel !== UF.ALLY && !(over ? s.state !== 'plan' && !s.fx.flying : canSee(world, pid, s))) continue;
     visStructs.push(s);
     visible.add(s.id);
     state.ghostDims.set(s.id, s.w | (s.h << 8) | (s.rot << 16));
@@ -712,8 +716,9 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   }
 
   // ---- projectiles & pickups ---------------------------------------------------------------
+  // The world stops the moment the match is over: shots in the air would hang there, so they go.
   const projectiles: ProjectileView[] = [];
-  for (const pr of world.projectiles) {
+  for (const pr of over ? NO_PROJECTILES : world.projectiles) {
     if (!subVisible(world, team, pr.x, pr.y)) continue;
     const dir = dir16(atan2Int(pr.ty - pr.sy, pr.tx - pr.sx));
     let arcH = 0;
@@ -728,7 +733,7 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   const pickups: PickupView[] = [];
   for (const pk of world.pickups.values()) {
     const beacon = pk.beaconUntil > tick;
-    const seen = subVisible(world, team, pk.x, pk.y);
+    const seen = over || subVisible(world, team, pk.x, pk.y);
     if (!beacon && !seen) continue;
     pickups.push({
       id: pk.id,
@@ -784,6 +789,14 @@ function relation(world: World, team: number, pid: number, owner: number): numbe
   return world.players[owner].team === team ? UF.ALLY : UF.HOSTILE;
 }
 
+/**
+ * Once the match is over nothing on the map is secret any more: everyone sees the last explosion, and what they
+ * were up against (D-BR-27). Players' private state (cash, queues, orders) stays their own.
+ */
+function revealed(world: World): boolean {
+  return world.phase === 'ended';
+}
+
 function subVisible(world: World, team: number, x: number, y: number): boolean {
   const tx = Math.floor(x / SUB_PER_TILE);
   const ty = Math.floor(y / SUB_PER_TILE);
@@ -823,8 +836,10 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   const d = unitDef(u.def);
   const own = u.owner === pid;
   const tick = world.tick;
+  // After the end nobody moves, mines or builds any more (the world is frozen in mid-step).
+  const still = revealed(world);
   let flags = relation(world, team, pid, u.owner);
-  if (u.vx !== 0 || u.vy !== 0) flags |= UF.MOVING;
+  if (!still && (u.vx !== 0 || u.vy !== 0)) flags |= UF.MOVING;
   if (tick - u.lastFiredTick < 4) flags |= UF.FIRING;
   if (u.burrowed) flags |= UF.BURROWED;
   if (u.deployed) flags |= UF.DEPLOYED;
@@ -832,8 +847,8 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (d.move === 'air') flags |= UF.AIR;
   if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
   if (u.isCommander && u.boostUntil > tick) flags |= UF.BOOSTING;
-  if (u.mineTile >= 0) flags |= UF.MINING;
-  const beam = u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;
+  if (!still && u.mineTile >= 0) flags |= UF.MINING;
+  const beam = !still && u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;
   if (beam) flags |= UF.BUILDING;
   let order: OrderKind | null = null;
   let orderX = 0;
@@ -885,6 +900,7 @@ function hasAny(r: Partial<Record<string, number>>): boolean {
 }
 
 const NO_LINKS: number[] = [];
+const NO_PROJECTILES: World['projectiles'] = [];
 
 function structureView(world: World, pid: number, team: number, p: Player, s: Structure, visible: Set<number>, mainGrid: number): StructureView {
   const own = s.owner === pid;
@@ -966,10 +982,11 @@ const GLOBAL_FX = new Set(['veil_shatter', 'superweapon_launch', 'exposure']);
 /**
  * Filter this tick's events for one viewer (§21.5): VOX/alerts/banners addressed to them; fx only when
  * visible; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
- * the viewer's team; team chat only within the team.
+ * the viewer's team; team chat only within the team. In the tick the match ends, every fx and sound (D-BR-27).
  */
 export function filterEvents(world: World, pid: number, team: number, events: SimEvent[]): ViewEvent[] {
   const out: ViewEvent[] = [];
+  const over = revealed(world);
   for (const e of events) {
     switch (e.t) {
       case 'vox':
@@ -980,14 +997,14 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
         if (e.to === pid || e.to === -1) out.push(e);
         break;
       case 'sound':
-        if (subVisible(world, team, e.x, e.y)) out.push(e);
+        if (over || subVisible(world, team, e.x, e.y)) out.push(e);
         else if (e.big) {
           const g = MUFFLE_GRID_TILES * SUB_PER_TILE;
           out.push({ t: 'muffled', id: e.id, x: Math.round(e.x / g) * g, y: Math.round(e.y / g) * g, big: true });
         }
         break;
       case 'fx':
-        if (e.owner === pid || GLOBAL_FX.has(e.id) || subVisible(world, team, e.x, e.y) || (e.x2 !== undefined && e.y2 !== undefined && subVisible(world, team, e.x2, e.y2))) out.push(e);
+        if (over || e.owner === pid || GLOBAL_FX.has(e.id) || subVisible(world, team, e.x, e.y) || (e.x2 !== undefined && e.y2 !== undefined && subVisible(world, team, e.x2, e.y2))) out.push(e);
         break;
       case 'kill': {
         const involved = (o: number) => o >= 0 && world.players[o] !== undefined && world.players[o].team === team;

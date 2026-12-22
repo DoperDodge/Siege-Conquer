@@ -10,6 +10,7 @@
 import type { SidebarTab } from '@fallpoint/shared';
 import { selectionHasCargo } from '../game/actions';
 import { orbitPhase } from '../game/drop';
+import { finaleCovers } from '../game/finale';
 import type { AbilitySlot } from '../game/intents';
 import { spcPowers } from '../game/powers';
 import type { ControlPreset } from '../game/settings';
@@ -107,6 +108,8 @@ export class KeyboardAdapter {
   keyDown(k: KeyIn): boolean {
     const st = this.ctx.st;
     if (k.typing || st.chatOpen) return false;
+    // The last explosion and the results are DOM screens with buttons of their own (§3.3).
+    if (finaleCovers(st.finale)) return false;
     const b = this.bindings();
     if (st.menuOpen) {
       // The DOM menu has focus; Esc / F10 close it (resuming an offline match).
@@ -231,6 +234,8 @@ export class KeyboardAdapter {
       if (a === 'rotate') return emit({ t: 'DropRandom' });
       if (r.group >= 0 || (a !== 'cancel' && a !== 'menu' && a !== 'chat_team' && a !== 'chat_all' && a !== 'scoreboard')) return;
     }
+    // Looking around after the end (§3.3): the camera, the menus and the chat.
+    if (st.finale && (r.group >= 0 || (a !== 'cancel' && a !== 'menu' && a !== 'chat_team' && a !== 'chat_all' && a !== 'scoreboard' && a !== 'tactical_view'))) return;
     if (r.group >= 0) return this.group(r.group, k, shift);
     const tab = TAB_FOR[a];
     if (tab) return emit({ t: 'SidebarTab', tab });
@@ -355,7 +360,7 @@ export class KeyboardAdapter {
 
   private blocked(): boolean {
     const st = this.ctx.st;
-    if (st.chatOpen || st.menuOpen) return true;
+    if (st.chatOpen || st.menuOpen || finaleCovers(st.finale)) return true;
     const h = this.held;
     return h.has('ControlLeft') || h.has('ControlRight') || h.has('AltLeft') || h.has('AltRight');
   }

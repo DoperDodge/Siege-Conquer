@@ -205,6 +205,13 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-netnote { position: absolute; top: calc(var(--px) * 18); left: 50%; transform: translateX(-50%); z-index: 9; background: var(--panel); padding: calc(var(--px) * 2) calc(var(--px) * 4); }
 .fp-handoff { align-items: center; }
 
+/* The end of the match (§3.3): the whole screen is the skip button while the last explosion plays, then one button
+   while the results are put away to look around the map. */
+.fp-skip { position: absolute; inset: 0; z-index: 10; border: 0; padding: 0; background: transparent; cursor: pointer; }
+.fp-skip:focus { outline: none; }
+.fp-lookbar { position: absolute; left: 0; right: 0; bottom: calc(var(--px) * 6); z-index: 10; display: flex; justify-content: center; pointer-events: none; }
+.fp-lookbar > * { pointer-events: auto; }
+
 /* ---------------------------------------------------------------- phones (§18.1 menus on small screens)
    Menus keep at least 2 CSS px per art pixel; small screens get tighter padding instead of smaller text.
    Narrow (portrait phones): less padding so lines fit 180-odd art px. Short (landscape phones): compact buttons and

@@ -212,6 +212,102 @@ function explosionSheet(key: string, size: number, frames: number, seed: number,
 const FIRE = { core: P.white, hot: P.paleYellow, mid: P.yellow, cool: P.orange, smoke: P.slate };
 const FIRE_DEEP = { core: P.paleYellow, hot: P.yellow, mid: P.orange, cool: P.redOrange, smoke: P.slate };
 
+// A Core going up (§13.4; the last one ends the match, §3.3): one big fireball and thirteen smaller ones around it, each
+// swelling fast, cooling from white to dark red, then thinning out as rising smoke. Not a sheet of the atlas: it has
+// many frames, so that it still moves in slow motion, and most matches show it a few times only, so the client draws
+// each frame when it first needs it.
+/** Canvas of the Core's explosion, and the spot in it that sits on the Core's middle. */
+export const CORE_BLAST_W = 148;
+export const CORE_BLAST_H = 144;
+export const CORE_BLAST_CX = CORE_BLAST_W / 2;
+export const CORE_BLAST_CY = 82;
+export const CORE_BLAST_FRAMES = 32;
+export const CORE_BLAST_FPS = 24;
+/** How far its smoke climbs (px). */
+const CORE_BLAST_RISE = 20;
+
+/** A fireball: its middle's offset from the Core's at full size, its full radius, when it goes off (0..1), how fast it cools. */
+interface Lobe {
+  dx: number;
+  dy: number;
+  r: number;
+  at: number;
+  cool: number;
+}
+
+let coreLobeList: Lobe[] | null = null;
+
+function coreLobes(): readonly Lobe[] {
+  if (coreLobeList) return coreLobeList;
+  const out: Lobe[] = [];
+  const ring = (n: number, dist: number, r: number, at: number, seed: number) => {
+    for (let k = 0; k < n; k++) {
+      const a = Math.round(((k + (hash2(k, seed, 61) / 255 - 0.5) * 0.7) * 1024) / n) & 1023;
+      const d = dist + (hash2(k, seed, 62) % 7) - 3;
+      out.push({
+        dx: (cosInt(a) * d) / TRIG_ONE,
+        dy: (sinInt(a) * d * 0.8) / TRIG_ONE,
+        r: r + (hash2(k, seed, 63) % 5) - 2,
+        at: at + (hash2(k, seed, 64) / 255) * 0.12,
+        cool: 1.7 + (hash2(k, seed, 65) / 255) * 0.7,
+      });
+    }
+  };
+  ring(7, 47, 17, 0.14, 1);
+  ring(6, 28, 25, 0.04, 2);
+  out.push({ dx: 0, dy: 0, r: 39, at: 0, cool: 2 });
+  // Back to front.
+  return (coreLobeList = out.sort((a, b) => a.dy - b.dy));
+}
+
+/** A fireball's color by its heat in 1/50ths (white-hot from 0.86 up, burnt out at 0.04). */
+const CORE_HEAT = Uint8Array.from({ length: 64 }, (_, k) => (k >= 43 ? P.white : k >= 34 ? P.paleYellow : k >= 26 ? P.yellow : k >= 19 ? P.amber : k >= 12 ? P.orange : k >= 6 ? P.redOrange : P.rust));
+const CORE_BURNT_OUT = 0.04;
+
+/** Frame f (0..CORE_BLAST_FRAMES − 1) of the Core's explosion. */
+export function coreBlastFrame(f: number): IndexedImage {
+  const lobes = coreLobes();
+  const W = CORE_BLAST_W;
+  const H = CORE_BLAST_H;
+  const img = createImage(W, H);
+  const heat = new Float32Array(W * H).fill(-1);
+  const t = f / CORE_BLAST_FRAMES;
+  for (let n = 0; n < lobes.length; n++) {
+    const l = lobes[n];
+    const u = (t - l.at) / (1 - l.at);
+    if (u < 0) continue;
+    const g = 1 - Math.pow(1 - Math.min(1, u * 2.4 + 0.12), 3);
+    const r = l.r * (0.25 + 0.75 * g);
+    const cx = CORE_BLAST_CX + l.dx * (0.4 + 0.6 * g);
+    const cy = CORE_BLAST_CY + l.dy * (0.4 + 0.6 * g) - CORE_BLAST_RISE * u * u;
+    const thin = Math.round(16 * Math.min(1, (1 - u) / 0.3)); // smoke thins out by dithering (§19.1 rule 8)
+    for (let y = Math.max(0, Math.floor(cy - r)); y < Math.min(H, cy + r + 1); y++) {
+      for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(W, cx + r + 1); x++) {
+        const dx = (x + 0.5 - cx) / r;
+        const dy = (y + 0.5 - cy) / r;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > 1.21) continue;
+        // Ragged by 2-px blocks that stay with the fireball, so slow motion doesn't make it boil.
+        const d = Math.sqrt(d2) + (hash2(Math.floor((x - cx) / 2), Math.floor((y - cy) / 2), n) / 255 - 0.5) * 0.2;
+        if (d > 1) continue;
+        const i = y * W + x;
+        const lit = -0.6 * dx - 0.8 * dy; // from the upper left
+        const h = 1.18 - l.cool * u - 0.5 * d * d + 0.1 * lit;
+        if (h > CORE_BURNT_OUT) {
+          if (h <= heat[i]) continue;
+          heat[i] = h;
+          img.px[i] = CORE_HEAT[Math.min(63, Math.floor(h * 50))];
+          continue;
+        }
+        // Smoke never hides fire.
+        if (heat[i] > 0 || !dither(x, y, thin)) continue;
+        img.px[i] = d > 0.9 && lit < 0.3 ? P.night : lit > 0.45 ? P.lavGrey : lit > 0 ? P.plumGrey : P.slate;
+      }
+    }
+  }
+  return img;
+}
+
 function ringSheet(key: string, size: number, frames: number, colors: readonly number[]): SpriteSheet {
   // Shockwave: an expanding 1–2 px ring drawn per frame (§19.1 rule 5: integer steps, no scaling).
   return buildSheet({ key, kind: 'effect', w: size, h: size, dirs: 1, mirror: false, anims: { play: frames }, anchor: { x: size >> 1, y: size >> 1 }, fps: 12 }, (_a, _d, f) => {

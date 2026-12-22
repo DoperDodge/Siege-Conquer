@@ -128,6 +128,9 @@ export type Intent =
   | { t: 'DropLock' }
   /** RANDOM SPOT (R / button): a uniformly random valid spot. */
   | { t: 'DropRandom' }
+  // ---- the end (§3.3) -------------------------------------------------------------------------
+  /** Skip the last explosion to the results, put them away to look around the map, or bring them back. */
+  | { t: 'PostMatch'; show: 'results' | 'look' }
   // ---- UI -------------------------------------------------------------------------------------
   | { t: 'ToggleOverlay'; overlay: OverlayId; on?: boolean }
   | { t: 'SidebarTab'; tab: SidebarTab }

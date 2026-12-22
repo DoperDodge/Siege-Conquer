@@ -9,6 +9,7 @@
 //    other thumb can still tap, pan and pinch;
 //  - the next press closes an open info card, and that tap does nothing else, unless the card is a
 //    factory's whose long-press armed the rally point: then the tap sets it (scheme.ts).
+// After the end (§3.3) every drag pans and taps do nothing: there is only the map to look at.
 // Taps, long-presses and the other drags go to the layout's scheme (tablet.ts / phone.ts), picked
 // when the first finger lands so a layout switch never changes the meaning of a gesture mid-way.
 //
@@ -106,6 +107,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   }
 
   tap(x: number, y: number, count: 1 | 2): void {
+    if (this.ctx.st.finale) return;
     if (this.swallowTap) {
       this.swallowTap = false;
       return;
@@ -114,6 +116,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   }
 
   longPress(x: number, y: number): void {
+    if (this.ctx.st.finale) return;
     this.swallowTap = false;
     this.scheme.longPress(x, y);
   }
@@ -124,6 +127,10 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   dragStart(x0: number, y0: number, x: number, y: number, long: boolean): void {
     this.swallowTap = false;
+    if (this.ctx.st.finale) {
+      this.panning = true;
+      return;
+    }
     if (this.scheme.dragStart(x0, y0, x, y, long || this.pencil)) {
       this.schemeDrag = true;
       return;
@@ -175,6 +182,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   twoFingerTap(): void {
     const st = this.ctx.st;
+    if (st.finale) return;
     this.tablet.disarm();
     this.phone.disarm();
     st.infoCard = null;

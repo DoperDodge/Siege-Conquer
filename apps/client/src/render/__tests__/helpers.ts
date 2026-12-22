@@ -6,6 +6,7 @@ import type { StructureView, ViewEvent, ViewSnapshot } from '@fallpoint/shared/n
 import { Sprite, type Container, type Texture } from 'pixi.js';
 import { ArtLibrary } from '../../assets/art';
 import { setup as inputSetup, type Fixture, type FixtureOptions } from '../../input/__tests__/helpers';
+import { CoreBlasts, FxClock } from '../blast';
 import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from '../context';
 import { DitherCache, FrameCache, Swatches } from '../sprites';
 import { createViewGeom } from '../view';
@@ -39,6 +40,8 @@ export function renderSetup(lib: ArtLibrary, o: FixtureOptions = {}): RenderFixt
     geom: createViewGeom(),
     cull: { x0: -64, y0: -64, x1: 64 * 16 + 64, y1: 64 * 16 + 64 },
     now: f.clock.t,
+    fx: new FxClock(),
+    blasts: new CoreBlasts(),
     ramp: (owner) => rampForOwner(client, owner),
   };
   const frame = (ms = 0) => {
@@ -46,6 +49,8 @@ export function renderSetup(lib: ArtLibrary, o: FixtureOptions = {}): RenderFixt
     rc.now = f.clock.t;
     client.beginFrame(rc.now);
     rc.marks.begin();
+    rc.fx.tick(rc.now, f.st.finale);
+    rc.blasts.track(rc);
   };
   frame();
   return {

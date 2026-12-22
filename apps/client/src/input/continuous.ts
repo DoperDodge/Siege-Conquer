@@ -3,7 +3,9 @@
 //    emitted only when they change (the controller keeps the last vector);
 //  - camera panning from held arrow keys (optional WASD in Classic) and the screen edge (mouse only,
 //    Settings.edgePanSpeed; 0 turns edge panning off), scaled by dt and by the zoom so the map moves
-//    at the same screen speed at every zoom level.
+//    at the same screen speed at every zoom level. After the end (§3.3) there is no ship to fly, so the
+//    flight keys pan too, twice as fast with Boost.
+import { finaleCovers } from '../game/finale';
 import { cssPx, type InputContext } from './context';
 import type { HoverTracker } from './hover';
 import type { Joystick } from './joystick';
@@ -45,6 +47,7 @@ export class ContinuousOutput {
   }
 
   private flight(): void {
+    if (this.ctx.st.finale) return this.send(0, 0, false);
     let x: number;
     let y: number;
     let boost: boolean;
@@ -75,10 +78,17 @@ export class ContinuousOutput {
 
   private pan(dtMs: number, focused: boolean): void {
     const st = this.ctx.st;
-    if (dtMs <= 0 || st.menuOpen) return;
+    if (dtMs <= 0 || st.menuOpen || finaleCovers(st.finale)) return;
     const k = this.keyboard.pan(this.keys);
     let px = k.x;
     let py = k.y;
+    let fast = 1;
+    if (st.finale) {
+      const f = this.keyboard.fly(this.fly);
+      px = Math.sign(px + f.x);
+      py = Math.sign(py + f.y);
+      if (f.boost) fast = 2;
+    }
     if (st.settings.edgePanSpeed > 0 && focused && this.hover.mouseInside) {
       const e = cssPx(this.ctx, EDGE_PAN_CSS);
       const { w, h } = st.screen;
@@ -89,7 +99,7 @@ export class ContinuousOutput {
     }
     if (!px && !py) return;
     const n = px && py ? Math.SQRT1_2 : 1;
-    const worldPx = (cssPx(this.ctx, panSpeedCssPerS(st.settings.edgePanSpeed)) / this.ctx.scale()) * (dtMs / 1000) * n;
+    const worldPx = (cssPx(this.ctx, panSpeedCssPerS(st.settings.edgePanSpeed)) / this.ctx.scale()) * (dtMs / 1000) * n * fast;
     this.ctx.emit({ t: 'Pan', dx: px * worldPx, dy: py * worldPx });
   }
 }

@@ -12,6 +12,7 @@ import { spcPowers } from './powers';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
 import { centreTileAt, nearestPick, orbitPhase, randomPick, shownPick, type OrbitPhase } from './drop';
+import { FINALE, FINALE_GLIDE_PX, FINALE_LOWER, finaleShot, finaleWinner, resultsAt, type FinaleStage, type FinaleState } from './finale';
 import { entitiesInRect } from './hittest';
 import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
@@ -28,6 +29,9 @@ const toSub = (px: number) => Math.round(px * SUB_PER_PX);
 
 /** Intents that still mean something in the Orbital View and during the landing (§4.1, §4.4). */
 const ORBIT_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['DropPick', 'DropLock', 'DropRandom', 'Menu', 'Chat', 'OpenChat', 'Cancel', 'Pause', 'Speed', 'Surrender', 'ToggleOverlay']);
+/** After the end (§3.3): the results and the chat; looking around the map adds the camera. */
+const FINALE_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['PostMatch', 'Chat', 'OpenChat', 'Cancel']);
+const LOOK_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([...FINALE_INTENTS, 'Menu', 'Pan', 'PanTo', 'Zoom', 'ToggleOverlay']);
 /** Rerouted drop (§4.3 rule 4): the camera pans from your pin to the new spot over this long. */
 export const REROUTE_PAN_MS = 900;
 /** After the landing the view glides from the screen's centre to the HUD's focus (D-CLIENT-34) over this long. */
@@ -48,8 +52,10 @@ export class GameController {
   private pos = { x: 0, y: 0 };
   /** Orbital View phase last frame (camera hand-overs between the drop, the landing and the match). */
   private orbit: OrbitPhase | null = null;
-  /** Rerouted landing: the camera pans from the pin to the new spot (world px, start time in ms). */
-  private landPan: { x0: number; y0: number; x1: number; y1: number; t0: number } | null = null;
+  /** A camera move under way (world px, start and length in ms): a rerouted landing, the last explosion. */
+  private glide: { x0: number; y0: number; x1: number; y1: number; t0: number; ms: number } | null = null;
+  /** The match was running when we last looked (a rejoin after the end goes straight to the results). */
+  private played = false;
   /** When the HUD came in after the landing (ms): the view glides to its focus from there. */
   private glideT0 = -Infinity;
   /** The focus of the layout in `focusOf` (recomputed when the screen, HUD scale or layout changes). */
@@ -84,6 +90,11 @@ export class GameController {
     if (!c.ready) return;
     const orbit = orbitPhase(c.view);
     if (orbit !== this.orbit) this.enterOrbit(orbit, now);
+    if (c.view!.phase === 'ended') {
+      this.updateFinale(now);
+      return;
+    }
+    this.played = true;
     this.updateFocus(orbit, now);
     if (orbit) {
       this.updateOrbit(orbit, now);
@@ -204,13 +215,13 @@ export class GameController {
       const y1 = (land.ty + 2) * PX_PER_TILE;
       const pin = st.drop ?? this.client.view?.you.drop?.pick ?? null;
       if (land.rerouted && pin && prev === 'drop') {
-        this.landPan = { x0: pin.x * PX_PER_TILE, y0: pin.y * PX_PER_TILE, x1, y1, t0: now };
-        this.setCamera(this.landPan.x0, this.landPan.y0);
+        this.glide = { x0: pin.x * PX_PER_TILE, y0: pin.y * PX_PER_TILE, x1, y1, t0: now, ms: REROUTE_PAN_MS };
+        this.setCamera(this.glide.x0, this.glide.y0);
       } else this.setCamera(x1, y1);
       return;
     }
     // The match proper: back to the pixel zoom, the Orbital View's state goes away.
-    this.landPan = null;
+    this.glide = null;
     st.drop = null;
     if (prev) {
       cam.tacticalPx = 0;
@@ -232,13 +243,90 @@ export class GameController {
       this.setCamera(f.camX, f.camY);
       return;
     }
-    const p = this.landPan;
+    this.stepGlide(now);
+  }
+
+  private stepGlide(now: number): void {
+    const p = this.glide;
     if (!p) return;
-    const t = Math.min(1, Math.max(0, (now - p.t0) / REROUTE_PAN_MS));
+    const t = Math.min(1, Math.max(0, (now - p.t0) / p.ms));
     // Ease in-out so the pan reads as a deliberate move, not a jump.
     const e = t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t);
     this.setCamera(p.x0 + (p.x1 - p.x0) * e, p.y0 + (p.y1 - p.y0) * e);
-    if (t >= 1) this.landPan = null;
+    if (t >= 1) this.glide = null;
+  }
+
+  // ------------------------------------------------------------------------------------------ the end (§3.3)
+  /** The last explosion, then the results on their own; after that the camera is free if you put them away. */
+  private updateFinale(now: number): void {
+    const st = this.st;
+    let f = st.finale;
+    if (!f) {
+      f = st.finale = this.beginFinale(now);
+      this.client.notifyUi();
+    }
+    st.focus = null; // the HUD's panels are gone: the whole screen is the view
+    this.stepGlide(now);
+    if (f.stage === 'cut' && now - f.t0 >= resultsAt(f)) this.showFinale('results');
+    this.clampCamera();
+    prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
+    prune(st.banners, (b) => b.until > now);
+    prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
+  }
+
+  private beginFinale(now: number): FinaleState {
+    const c = this.client;
+    const st = this.st;
+    const info = c.info!;
+    const view = c.view!;
+    const cam = st.camera;
+    // Put away whatever the match left open.
+    st.placement = null;
+    st.mode = 'normal';
+    st.aim = null;
+    st.picker = null;
+    st.infoCard = null;
+    st.manualFire = null;
+    st.menuOpen = false;
+    st.overlays.scoreboard = false;
+    st.overlays.grid = false;
+    st.markers.length = 0;
+    st.banners.length = 0;
+    st.alerts.length = 0;
+    setSelection(st, []);
+    // The world point in the middle of the screen now (the HUD's focus was off-centre): the view moves from there.
+    const at = cameraAnchor(st);
+    const mid = screenCentre(st.screen);
+    const s = effectiveScale(cam.zoom, st.hudScale, cam.tacticalPx);
+    const x0 = cam.x + (mid.x - at.x) / s;
+    const y0 = cam.y + (mid.y - at.y) / s;
+    const tactical = cam.zoom === ZOOM_TACTICAL;
+    if (tactical) {
+      cam.tacticalPx = 0;
+      cam.zoom = cam.lastZoom > 0 ? cam.lastZoom : ZOOM_MIN;
+      st.overlays.tactical = false;
+    }
+    cam.follow = false;
+    // A rejoin after the end shows no explosion: straight to the results.
+    const live = this.played;
+    const shot = finaleShot(live ? c.frameEvents : [], view, info);
+    const x1 = shot ? shot.x : x0;
+    const y1 = shot ? shot.y - (st.screen.h * FINALE_LOWER) / effectiveScale(cam.zoom, st.hudScale, cam.tacticalPx) : y0;
+    if (live && !tactical && Math.hypot(x1 - x0, y1 - y0) <= FINALE_GLIDE_PX) {
+      this.glide = { x0, y0, x1, y1, t0: now, ms: FINALE.glideMs };
+      this.setCamera(x0, y0);
+    } else {
+      this.glide = null;
+      this.setCamera(x1, y1);
+    }
+    return { t0: now, stage: live ? 'cut' : 'results', won: view.winnerTeam === info.team, winner: finaleWinner(view, info), blast: shot?.blast ? { x: shot.x, y: shot.y } : null };
+  }
+
+  private showFinale(stage: FinaleStage): void {
+    const f = this.st.finale;
+    if (!f || f.stage === stage) return;
+    f.stage = stage;
+    this.client.notifyUi();
   }
 
   /** The pick shown and sent: the last one we sent this phase, else the server's (reconnects). */
@@ -446,7 +534,10 @@ export class GameController {
     const st = this.st;
     // The Orbital View and the landing have no units, camera or building: only the drop and the menus (§4.1).
     if (orbitPhase(c.view) && !ORBIT_INTENTS.has(i.t)) return;
+    if (st.finale && !(st.finale.stage === 'look' ? LOOK_INTENTS : FINALE_INTENTS).has(i.t)) return;
     switch (i.t) {
+      case 'PostMatch':
+        return this.showFinale(i.show);
       case 'DropPick': {
         const t = centreTileAt(i.x, i.y);
         return this.pickDrop(t.x, t.y);
@@ -748,6 +839,8 @@ export class GameController {
         c.notifyUi();
         return;
       case 'Menu': {
+        // After the end the results are the menu.
+        if (st.finale) return this.showFinale('results');
         const open = i.open ?? !st.menuOpen;
         if (open === st.menuOpen) return;
         st.menuOpen = open;

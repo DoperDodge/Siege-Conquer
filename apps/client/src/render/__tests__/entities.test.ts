@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { ArtLibrary } from '../../assets/art';
 import type { GameClient } from '../../game/client';
 import type { ClientState } from '../../game/state';
+import { CoreBlasts, FxClock } from '../blast';
 import { ArtKeys, MarkList, RingCache, type RenderCtx } from '../context';
 import { EntityLayers } from '../entities';
 import { DitherCache, FrameCache, SortedDraw, SpriteLayer, Swatches, ditherMask } from '../sprites';
@@ -51,6 +52,8 @@ function makeCtx(units: UnitView[], structures: StructureView[]): RenderCtx {
     geom: createViewGeom(),
     cull: { x0: 0, y0: 0, x1: 400, y1: 300 },
     now: 1000,
+    fx: new FxClock(),
+    blasts: new CoreBlasts(),
     ramp: () => PLAYER_RAMPS[1],
   };
 }

@@ -1007,6 +1007,44 @@ export function orbitFit(
   return { k, camX: ((halfW - originX) * 16) / k, camY: ((halfH - originY) * 16) / k };
 }
 
+/** The end of the match (§3.3, hud/finale.ts): letterbox bars, a title, and the feeds that still matter. */
+export interface FinaleLayout {
+  kind: 'finale';
+  canvas: HudCanvas;
+  touch: boolean;
+  barH: number;
+  /** Middle line of the title (it is centred, and keeps clear of the top bar). */
+  titleY: number;
+  feed: FeedAnchor;
+  chat: FeedAnchor;
+  alerts: AlertAnchor;
+  banner: { cx: number; y: number };
+  popupArea: Rect;
+}
+
+/** The kill feed sits over the lower bar on the right; the chat left of it, or above it on narrow canvases. */
+export function finaleLayout(canvas: HudCanvas, touch: boolean): FinaleLayout {
+  const { W, H } = canvas;
+  const barH = Math.max(14, Math.round(H / 9));
+  const lines = 3;
+  const bottom = H - barH - 5;
+  const feedY = bottom - lines * FEED_LINE_H;
+  const wide = W >= 420;
+  const chatW = wide ? W - FEED_MIN_W - 24 : W - 12;
+  return {
+    kind: 'finale',
+    canvas,
+    touch,
+    barH,
+    titleY: Math.round(H * 0.25),
+    feed: { x: W - 6, y: feedY, align: 'right', maxLines: lines, w: wide ? undefined : W - 12 },
+    chat: { x: 6, y: (wide ? bottom : feedY) - FEED_LINE_H, align: 'left', maxLines: wide ? 5 : 3, w: chatW },
+    alerts: { x: 6, y: barH + 4, w: 100, itemH: 12, maxItems: 0, align: 'left' },
+    banner: { cx: W >> 1, y: barH + 6 },
+    popupArea: rect(6, barH + 4, Math.max(1, W - 12), Math.max(1, H - 2 * barH - 8)),
+  };
+}
+
 /** Orbital View map area in screen px for a screen, HUD scale and layout kind. */
 export function orbitArea(screenW: number, screenH: number, hudScale: number, touch: boolean): Rect {
   const c = hudCanvas(screenW, screenH, hudScale);
