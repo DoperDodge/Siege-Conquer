@@ -13,6 +13,8 @@
 //                cancels plans stranded outside the Build Area and learns from rejected plans.
 //   production — keeps factories busy with a composition target countered against what it has seen.
 //   intel      — where the enemies' Cores are (ai/intel.ts): seen Cores and veils, Locator pings, Battle Smoke.
+//   errands    — squads for caches and Relics, Relic Sites, Engineers for Derricks, the commander for Core Vaults
+//                (ai/errands.ts).
 //   army       — muster → attack waves by army value (sooner when others fight nearby) → retreat; goes for the
 //                best located enemy, searches its ping circle, shoots at the Core once the defenders are few;
 //                reinforcements join as groups.
@@ -37,6 +39,7 @@ import { tileExplored, tileVisible } from '../sim/visibility';
 import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
 import { coreTile, findSpot, nodeSpotToward, type SpotQuery, type TileSet } from './base';
+import { captureTarget, newErrands, pickJob, runErrands, updateKnown, type Crew, type Errands, type KnownPickup } from './errands';
 import { isExact, nearestSmoke, newIntel, pickFoe, searchPoint, updateIntel } from './intel';
 
 const T = TICK_RATE;
@@ -179,6 +182,9 @@ export class Bot {
   private sweepVisited = new Set<number>();
   private waveIds = new Set<number>();
   private readonly intel = newIntel();
+  private readonly errands: Errands;
+  /** Units out on errands. */
+  private away = new Set<number>();
   private scoutTarget: { x: number; y: number } | null = null;
   private goalKey = -1;
   private scoutId = 0;
@@ -204,6 +210,7 @@ export class Bot {
     const start = new Set<number>();
     for (const i of goldTiles(world)) if (world.map.oreAmount[i] > 0) start.add(i);
     this.goldAtStart = start;
+    this.errands = newErrands(world);
   }
 
   get debug(): BotDebug {
@@ -225,6 +232,7 @@ export class Bot {
     if (t % AI.steerTicks === 0) this.commander(world, p);
     // The reaction delay runs on the tick clock, not the think clock (§24 difficulty knob): a defend switch
     // that comes due between thinks runs the army manager right away.
+    if (thinking) this.errandManager(world, p);
     if (thinking || this.shouldDefend(world)) this.armyManager(world, p);
     if (t % (think * 2) === 0) {
       this.reviewPlans(world);
@@ -270,10 +278,12 @@ export class Bot {
       this.enemyStructs.push({ id, def: g.def, owner: g.owner, x: g.tx * S + (w * S) / 2, y: g.ty * S + (h * S) / 2 });
     }
     updateIntel(world, p, this.intel, this.level.narrowPings);
+    updateKnown(world, p, this.errands);
     this.ownPos = [];
     const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
     for (const s of world.structures.values()) {
-      if (s.owner !== this.pid || s.state === 'plan') continue;
+      // A captured Derrick across the map isn't home.
+      if (s.owner !== this.pid || s.state === 'plan' || s.site) continue;
       this.ownPos.push(s.x, s.y);
       box.x0 = Math.min(box.x0, s.x);
       box.y0 = Math.min(box.y0, s.y);
@@ -459,6 +469,12 @@ export class Bot {
     const u = world.units.get(p.commanderId);
     if (!u || u.hp <= 0) return;
     if (this.tripStart < 0) this.tripStart = world.tick;
+    const job = this.job();
+    if (job) {
+      this.stopMining(world);
+      this.steer(world, u, job, AI.cmdrClaimTiles, dist2(u.x, u.y, job.x, job.y) > (AI.cmdrBoostTiles * S) ** 2);
+      return;
+    }
     if (this.cmdrMode === 'scout' && this.tripOver(world, u)) this.endTrip(world);
     if (this.cmdrMode === 'home') {
       const why = this.wantTrip(world, u);
@@ -534,11 +550,7 @@ export class Bot {
    */
   private mineStep(world: World, p: Player): boolean {
     if (!this.mineOre) {
-      if (this.minedTile >= 0) {
-        this.minedTile = -1;
-        this.cmd({ t: 'cmdr', fx: 0, fy: 0, boost: false, mineTile: -1, assist: true }, true);
-        this.lastSteer = { fx: 0, fy: 0, at: world.tick };
-      }
+      this.stopMining(world);
       return false;
     }
     // The sim drops a tile that ran dry or got built over: try the next one.
@@ -554,6 +566,13 @@ export class Bot {
       this.lastSteer = { fx: 0, fy: 0, at: world.tick };
     }
     return true;
+  }
+
+  private stopMining(world: World): void {
+    if (this.minedTile < 0) return;
+    this.minedTile = -1;
+    this.cmd({ t: 'cmdr', fx: 0, fy: 0, boost: false, mineTile: -1, assist: true }, true);
+    this.lastSteer = { fx: 0, fy: 0, at: world.tick };
   }
 
   /** Nearest explored tile of an ore type to the Core that hasn't failed before (ore types are public). */
@@ -598,10 +617,10 @@ export class Bot {
     return { x: h.x + Math.trunc((dx * k) / len), y: h.y + Math.trunc((dy * k) / len) };
   }
 
-  private steer(world: World, u: Unit, to: { x: number; y: number }): void {
+  private steer(world: World, u: Unit, to: { x: number; y: number }, arriveTiles: number = AI.cmdrArriveTiles, boost = this.cmdrMode === 'scout'): void {
     const dx = to.x - u.x;
     const dy = to.y - u.y;
-    const arrive = AI.cmdrArriveTiles * S;
+    const arrive = arriveTiles * S;
     let fx = 0;
     let fy = 0;
     if (dx * dx + dy * dy > arrive * arrive) {
@@ -615,7 +634,7 @@ export class Bot {
     if (same && world.tick - this.lastSteer.at < AI.steerResendSec * T) return;
     if (same && fx === 0 && fy === 0) return;
     this.lastSteer = { fx, fy, at: world.tick };
-    this.cmd({ t: 'cmdr', fx, fy, boost: fx !== 0 && this.cmdrMode === 'scout', assist: true }, true);
+    this.cmd({ t: 'cmdr', fx, fy, boost: boost && (fx !== 0 || fy !== 0), assist: true }, true);
   }
 
   // ---------------------------------------------------------------------------------------- waypoints
@@ -784,6 +803,11 @@ export class Bot {
     const refinery = this.countStructs(world, 'refinery') > 0;
     if (refinery && this.countUnits(world, p, 'constructor_drone') < AI.drones && !produceBlocked(world, p, drone) && this.affordable(world, p, 'unit', drone, this.reserve(world, p))) {
       this.cmd({ t: 'produce', def: drone, count: 1 });
+    }
+    // An Engineer for the Derrick near home: it pays for itself in about a minute.
+    const eng = factionUnitId(p.faction, 'engineer');
+    if (this.countUnits(world, p, 'engineer') === 0 && !produceBlocked(world, p, eng) && this.affordable(world, p, 'unit', eng) && captureTarget(this.crew(world, p), this.errands)) {
+      this.cmd({ t: 'produce', def: eng, count: 1 });
     }
     // Harvesters: per Refinery, once gold is known.
     const hv = factionUnitId(p.faction, 'harvester');
@@ -1211,17 +1235,76 @@ export class Bot {
     return best;
   }
 
+  // ---------------------------------------------------------------------------------------- errands
+  private crew(world: World, p: Player): Crew {
+    const fit = this.armyUnits(world).filter((u) => u.hp * 100 >= u.maxHp * AI.errandHpPct);
+    const home = fit.filter((u) => !this.waveIds.has(u.id));
+    const worth = (units: readonly Unit[]) => this.armyValue(world, p, units);
+    const at = this.threat;
+    const raiders = at ? this.enemyUnits.filter((u) => isArmyDef(unitDef(u.def)) && dist2(u.x, u.y, at.x, at.y) <= (AI.defendTiles * S) ** 2) : [];
+    const engineers: Unit[] = [];
+    for (const u of world.units.values()) if (u.owner === this.pid && u.hp > 0 && !u.inside && unitRole(u.def) === 'engineer') engineers.push(u);
+    return {
+      world,
+      p,
+      level: this.level,
+      home,
+      wave: fit.filter((u) => this.waveIds.has(u.id)),
+      engineers,
+      foes: this.enemyUnits,
+      turrets: this.enemyStructs.filter((k) => structureDef(k.def).turret),
+      base: this.home(world)!,
+      rally: this.muster(world),
+      raid: worth(raiders),
+      idle: this.mode === 'muster' && !at && (world.phase === 'grace' || worth(home) * 100 < this.waveNeed() * AI.siteWaitPct),
+      send: (c) => this.cmd(c),
+      worth,
+    };
+  }
+
+  private errandManager(world: World, p: Player): void {
+    const st = this.errands;
+    const c = this.crew(world, p);
+    const before = st.list;
+    runErrands(c, st);
+    // Units detached from the wave aren't its losses; they rejoin it afterwards.
+    for (const e of st.list) {
+      if (!e.wave || before.includes(e)) continue;
+      for (const id of e.units) this.waveIds.delete(id);
+      this.launchValue = Math.max(0, this.launchValue - e.value);
+    }
+    for (const e of before) {
+      if (!e.wave || st.list.includes(e) || !(this.mode === 'attack' || (this.mode === 'defend' && this.resumeAttack))) continue;
+      const back = e.units.map((id) => world.units.get(id)).filter((u): u is Unit => !!u && u.hp > 0);
+      for (const u of back) this.waveIds.add(u.id);
+      this.launchValue += this.armyValue(world, p, back);
+    }
+    this.away = new Set(st.list.flatMap((e) => e.units));
+    const u = world.units.get(p.commanderId);
+    st.job = (u && u.hp > 0 && pickJob(c, st, u, !this.threat)?.id) || 0;
+  }
+
+  /** The pickup the commander is after. */
+  private job(): KnownPickup | undefined {
+    return this.errands.job ? this.errands.pickups.get(this.errands.job) : undefined;
+  }
+
   // ---------------------------------------------------------------------------------------- army
   private armyUnits(world: World): Unit[] {
     const out: Unit[] = [];
     for (const u of world.units.values()) {
-      if (u.owner !== this.pid || u.hp <= 0 || u.inside || u.isCommander || u.id === this.scoutId) continue;
+      if (u.owner !== this.pid || u.hp <= 0 || u.inside || u.isCommander || u.id === this.scoutId || this.away.has(u.id)) continue;
       if (isArmyDef(unitDef(u.def))) out.push(u);
     }
     return out;
   }
 
-  private armyValue(world: World, p: Player, units: Unit[]): number {
+  /** Army value ($) that launches the next wave. */
+  private waveNeed(): number {
+    return Math.min(this.level.maxWave, this.level.firstWave + this.wave * this.level.waveStep);
+  }
+
+  private armyValue(world: World, p: Player, units: readonly Unit[]): number {
     let v = 0;
     for (const u of units) v += costOf(world, p, u.def);
     return Math.floor(v / 1000);
@@ -1275,7 +1358,7 @@ export class Bot {
     if (this.mode === 'muster') {
       const fit = units.filter((u) => !this.hurt(u));
       const value = this.armyValue(world, p, fit);
-      const need = Math.min(this.level.maxWave, this.level.firstWave + this.wave * this.level.waveStep);
+      const need = this.waveNeed();
       const maxed = p.supplyUsed * 100 >= p.supplyCap * AI.maxedSupplyPct;
       const fight = world.phase === 'live' ? this.othersFight(world, m) : null;
       if (world.phase === 'live' && fit.length && (value * 100 >= need * (fight ? AI.smokeWavePct : 100) || maxed)) {
@@ -1426,6 +1509,9 @@ export class Bot {
       }
     }
     const raid = (AI.raidTiles * S) ** 2;
+    // Hold the ground around a Core Vault until the commander has it.
+    const prize = this.job();
+    if (prize?.kind === 'vault' && dist2(c.x, c.y, prize.x, prize.y) <= raid) return { x: prize.x, y: prize.y };
     if (best && bd <= raid) return this.goFor(world, best);
     // Enemy units close to the wave.
     let eu: Unit | null = null;

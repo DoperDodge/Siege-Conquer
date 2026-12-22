@@ -231,12 +231,31 @@ describe('Relic Sites (§13.3)', () => {
     expect(dropped).toHaveLength(1);
     const relic = [...w.pickups.values()].find((k) => k.kind === 'relic')!;
     expect(relic).toBeTruthy();
-    expect(Math.hypot(relic.x - s.x, relic.y - s.y)).toBeLessThan(SUB);
+    // At the foot of the site, on ground every vehicle can stand on.
+    expect(relic.y - s.y).toBe((s.h * SUB) / 2 + SUB / 2);
+    expect(relic.x).toBe(s.x);
+    expect(w.occ[Math.floor(relic.y / SUB) * w.map.width + Math.floor(relic.x / SUB)]).toBe(0);
     expect(s.fx.sentinels).toBeUndefined();
     run(sim, RELIC_SITE.rearmSec * T - 10);
     expect(s.fx.sentinels).toBeUndefined();
     run(sim, 20);
     expect(s.fx.sentinels).toHaveLength(3);
+  });
+
+  it('any ground unit can take the Relic of a cleared site', () => {
+    for (const def of ['rifleman', 'battle_tank', 'gun_buggy']) {
+      const { sim, w } = setup({ keepNeutrals: true });
+      run(sim, 1);
+      const s = site(w);
+      for (const id of s.fx.sentinels as number[]) w.units.get(id)!.hp = 0;
+      run(sim, 2);
+      const relic = [...w.pickups.values()].find((k) => k.kind === 'relic')!;
+      const u = spawnUnit(w, def, 0, s.x, s.y + 8 * SUB);
+      sim.command(0, { t: 'claim', units: [u.id], target: relic.id });
+      run(sim, 14 * T);
+      expect(w.pickups.has(relic.id), def).toBe(false);
+      expect(w.players[0].relics, def).toEqual([relic.relic]);
+    }
   });
 
   it('Classic has no Relics: the sites stay empty', () => {

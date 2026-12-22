@@ -3,39 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
 import { structureDef, structureRole } from '../../data/registry';
 import { Ore } from '../../data/terrain';
-import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { validatePlacement } from '../../sim/buildarea';
-import type { Command } from '../../sim/commands';
-import type { Sim } from '../../sim/sim';
 import type { Unit, World } from '../../sim/types';
 import { addStructure, spawnUnit } from '../../sim/world';
 import { benchCommander, commander, core, placeUnit, rich, run, see, testSim, weaponsFree } from '../../sim/__tests__/helpers';
-import type { Bot } from '../bot';
 import { attachBots } from '../runner';
+import { army, botSim, peek } from './helpers';
 
 const S = SUB_PER_TILE;
 const T = TICK_RATE;
-
-/** A test sandbox with player `pid` as a bot of the given level. `setup` runs before the bot is created. */
-function botSim(level: BotLevel = 'normal', pid = 0, opts: { factions?: FactionId[]; setup?: (w: World) => void } = {}): { sim: Sim; bot: Bot; sent: Command[]; detach: () => void } {
-  const sim = testSim({ factions: opts.factions });
-  opts.setup?.(sim.world);
-  const p = sim.world.players[pid];
-  p.isBot = true;
-  p.botLevel = level;
-  const sent: Command[] = [];
-  const orig = sim.command.bind(sim);
-  sim.command = (who: number, c: Command) => {
-    if (who === pid) sent.push(c);
-    orig(who, c);
-  };
-  const h = attachBots(sim);
-  return { sim, bot: h.bots[0], sent, detach: h.detach };
-}
-
-/** Bot internals the tests inspect (state lives outside the world). */
-const peek = (b: Bot): any => b as any;
 
 /** Lay an ore patch (top-left tx, ty; w × h tiles) and tell the map it changed. Returns the tile indices. */
 function orePatch(w: World, ore: number, tx: number, ty: number, pw: number, ph: number, amount: number): number[] {
@@ -49,16 +26,6 @@ function orePatch(w: World, ore: number, tx: number, ty: number, pw: number, ph:
     }
   }
   w.map.version++;
-  return out;
-}
-
-function army(sim: Sim, pid: number, def: string, n: number, tx: number, ty: number): Unit[] {
-  const out: Unit[] = [];
-  for (let i = 0; i < n; i++) {
-    const u = spawnUnit(sim.world, def, pid, 0, 0);
-    placeUnit(u, tx + (i % 4), ty + Math.floor(i / 4));
-    out.push(u);
-  }
   return out;
 }
 

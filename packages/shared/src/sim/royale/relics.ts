@@ -229,8 +229,8 @@ defineCommand('relic_use', (world, pid, cmd) => {
 });
 
 // ------------------------------------------------------------------------------------------ Relic Sites
-/** Sentinel posts around a site's center, in tiles. */
-const POSTS: [number, number][] = [
+/** Sentinel posts around a site's center, in units of `RELIC_SITE.postTiles`. */
+export const SENTINEL_POSTS: readonly (readonly [number, number])[] = [
   [0, -1],
   [-1, 1],
   [1, 1],
@@ -245,7 +245,7 @@ function arm(world: World, s: Structure): void {
   const ids: number[] = [];
   const n = sentinelCount();
   for (let i = 0; i < n; i++) {
-    const [ox, oy] = POSTS[i % POSTS.length];
+    const [ox, oy] = SENTINEL_POSTS[i % SENTINEL_POSTS.length];
     const x = s.x + ox * RELIC_SITE.postTiles * SUB;
     const y = s.y + oy * RELIC_SITE.postTiles * SUB;
     const u = spawnUnit(world, RELIC_SITE.sentinelDef, NEUTRAL, x, y);
@@ -261,11 +261,20 @@ function arm(world: World, s: Structure): void {
   emit(world, { t: 'fx', id: 'relic_site_armed', x: s.x, y: s.y });
 }
 
-/** Every Sentinel is down: a Relic waits on the site, which re-arms 8 min from now. */
+/**
+ * Where the Relic lies: at the foot of the site. In the middle of its 3×3 footprint no ground unit could get within a
+ * claim's reach of it.
+ */
+function relicSpot(world: World, s: Structure): { x: number; y: number } {
+  return nearestPassable(world, s.x, s.y + ((s.h * SUB) >> 1) + (SUB >> 1), 'wheeled', NEUTRAL) ?? { x: s.x, y: s.y };
+}
+
+/** Every Sentinel is down: a Relic waits in front of the site, which re-arms 8 min from now. */
 function clear(world: World, s: Structure): void {
   delete s.fx.sentinels;
   s.site = { ...(s.site ?? { type: 'relic_site' }), armedTick: world.tick + secToTicks(RELIC_SITE.rearmSec) };
-  spawnRelicPickup(world, s.x, s.y, world.rng.relics.pick(RELIC_IDS), NEUTRAL);
+  const at = relicSpot(world, s);
+  spawnRelicPickup(world, at.x, at.y, world.rng.relics.pick(RELIC_IDS), NEUTRAL);
   emit(world, { t: 'fx', id: 'relic_site_cleared', x: s.x, y: s.y });
 }
 

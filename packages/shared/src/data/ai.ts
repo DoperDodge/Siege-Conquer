@@ -25,15 +25,19 @@ export interface BotLevelDef {
   micro: boolean;
   /** Combines a player's Locator pings into one smaller circle instead of just taking the last one (§6.2). */
   narrowPings: boolean;
+  /** Squads out for caches and Relics at the same time. */
+  squads: number;
+  /** The army waiting at home clears Relic Sites (§13.3). */
+  raids: boolean;
 }
 
 export const BOT_LEVELS: Record<BotLevel, BotLevelDef> = {
-  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, micro: false, narrowPings: false },
-  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, micro: false, narrowPings: true },
-  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, micro: true, narrowPings: true },
+  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, micro: false, narrowPings: false, squads: 1, raids: false },
+  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, micro: false, narrowPings: true, squads: 1, raids: true },
+  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, micro: true, narrowPings: true, squads: 2, raids: true },
   // Brutal (§24 "optional, clearly labeled"): Hard's brain with more hands. Its +15% income lands with the
   // lobby label (D-AI-8).
-  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, micro: true, narrowPings: true },
+  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, micro: true, narrowPings: true, squads: 2, raids: true },
 };
 
 export const AI = {
@@ -204,6 +208,61 @@ export const AI = {
   focusPct: 50,
   /** Locator steps enter the opening this long (seconds) before the match clock allows them, so the cash is there. */
   timedStepLeadSec: 20,
+
+  // ------------------------------------------------------------------------------ errands (§13.1 to §13.4)
+  /** Only units above this % of their HP go. */
+  errandHpPct: 50,
+  /** A squad for a cache or Relic is worth `squadPct` % of the fighters at home ($, between `squadMin` and `squadMax`). */
+  squadPct: 50,
+  squadMin: 300,
+  squadMax: 2500,
+  /** It goes only if it can be there this long (seconds) after the landing, and gives up `errandMaxSec` after it. */
+  squadLateSec: 20,
+  errandMaxSec: 60,
+  /** The attacking wave sends a few units for a cache or Relic this close to it (tiles). */
+  waveDetourTiles: 16,
+  /** Enemies this close (tiles) to the prize contest it; the squad backs off once they are worth more than this % of it. */
+  errandGuardTiles: 9,
+  errandFleePct: 130,
+  /** What a known enemy turret in reach counts for ($). */
+  turretWorth: 400,
+  /** Squads wait this far (tiles) from where a cache comes down. */
+  standOffTiles: 3,
+  /** An errand given up is left alone for this long (seconds); shorter when only home needed the squad, or when the
+   *  commander met enemies at a prize. */
+  errandRetrySec: 45,
+  recallSec: 12,
+  /** Relic Sites within `siteTiles` of the Core are cleared by an army worth `siteValue` ($), during the grace period only
+   *  if there is time to walk there and back and fight for `siteFightSec`. It gives up below `siteRetreatPct` % of its value
+   *  or after `siteMaxSec`; a site without Sentinels is left alone for `siteEmptySec`. */
+  siteTiles: 45,
+  siteValue: 2000,
+  siteFightSec: 30,
+  siteRetreatPct: 40,
+  siteMaxSec: 150,
+  siteEmptySec: 240,
+  siteGuardTiles: 9,
+  siteApproachTiles: 7,
+  /** A wave this close (%) to being big enough waits for the rest instead of clearing a site. */
+  siteWaitPct: 75,
+  /** Neutral sites worth an Engineer (weight × distance; the lowest first): the first one up to `captureTiles` from the
+   *  Core, further ones up to `captureMoreTiles` (somebody else is nearer to the rest). */
+  captureTiles: 130,
+  captureMoreTiles: 60,
+  captureWeight: { derrick: 1, bank_vault: 1, comms_tower: 1.6 } as Record<string, number>,
+  captureNearTiles: 6,
+  /** Somebody else holds the site, or the Engineer died on the way: look again after this long (seconds). */
+  captureLostSec: 300,
+  /** The commander fetches Core Vaults anywhere while their beacon is up and within `staleVaultTiles` of itself later on
+   *  (somebody else may have it by then), caches and Relics only within `cmdrJobTiles` of the Core. It stops within
+   *  `cmdrClaimTiles` of them (claims reach 1 tile) and turns back below `cmdrJobHpPct` % of its HP. */
+  staleVaultTiles: 90,
+  cmdrJobTiles: 45,
+  cmdrClaimTiles: 0.8,
+  cmdrJobHpPct: 50,
+  vaultPullTiles: 200,
+  /** It boosts only from this far (tiles): a boost carries it 16. */
+  cmdrBoostTiles: 17,
 } as const;
 
 /** One step of an opening build order. Structure and unit steps mean "own at least n (plans/queued count)". */

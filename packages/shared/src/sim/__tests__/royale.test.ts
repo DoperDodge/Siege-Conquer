@@ -303,6 +303,26 @@ describe('Orbital Caches (§13.2)', () => {
     expect(wave2).toHaveLength(1);
   });
 
+  it('built over after its announcement, a cache slides off to open ground', () => {
+    const { sim, w } = setup();
+    run(sim, 6 * 60 * T - w.tick + w.touchdownTick);
+    const pk = [...w.pickups.values()].find((p) => p.kind === 'cache')!;
+    const [tx, ty] = [Math.floor(pk.x / SUB), Math.floor(pk.y / SUB)];
+    const s = placeBuilt(w, 'exchange', 0, tx - 1, ty - 1);
+    expect(w.occ[ty * w.map.width + tx]).toBe(s.id);
+    const hp = s.hp;
+    run(sim, CACHES.announceSec * T);
+    expect(hp - s.hp).toBe(CACHES.impactDamage);
+    const [nx, ny] = [Math.floor(pk.x / SUB), Math.floor(pk.y / SUB)];
+    expect(w.occ[ny * w.map.width + nx]).toBe(0);
+    expect(Math.max(Math.abs(nx - tx), Math.abs(ny - ty))).toBeLessThanOrEqual(3);
+    // So a rifleman can still take it.
+    const u = spawnUnit(w, 'rifleman', 1, pk.x + 4 * SUB, pk.y);
+    sim.command(1, { t: 'claim', units: [u.id], target: pk.id });
+    run(sim, 14 * T);
+    expect(w.pickups.has(pk.id)).toBe(false);
+  });
+
   it('the HUD countdown (nextCacheLandingTick) names the tick each wave really lands', () => {
     for (const orbitalCaches of ['normal', 'high'] as const) {
       const { sim, w } = setup({ settings: { orbitalCaches } });

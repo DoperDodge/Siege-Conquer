@@ -12,7 +12,7 @@ import { damageArea } from '../damage';
 import { moveClassOf, nearestPassable } from '../nav';
 import { setPickupResolver, spawnCache } from '../pickups';
 import { brExtrasEnabled, type LobbySettings } from '../settings';
-import type { Pickup, World } from '../types';
+import { NEUTRAL, type Pickup, type World } from '../types';
 import { unitValueMilli, rankedMaxHp } from '../veterancy';
 import { coreOf, emit, matchSec, spawnUnit, vox, voxAll } from '../world';
 import { intelPings } from './locator';
@@ -176,9 +176,19 @@ export function announceWave(world: World): number {
   return spots.length;
 }
 
-/** Touchdown: 300 damage to anything underneath (ground units and structures), a big impact everyone can hear. */
+/**
+ * Touchdown: 300 damage to anything underneath (ground units and structures), a big impact everyone can hear. Built over
+ * since it was announced? It slides off to the nearest open ground, so that ground units can get at it (D-BR-29).
+ */
 function land(world: World, pk: Pickup): void {
   damageArea(world, pk.x, pk.y, Math.round(CACHES.impactRadius * SUB), CACHES.impactDamage, { type: 'kinetic', attackerOwner: -1, trueDamage: true, environment: true });
+  if (world.occ[Math.floor(pk.y / SUB) * world.map.width + Math.floor(pk.x / SUB)] !== 0) {
+    const spot = nearestPassable(world, pk.x, pk.y, 'wheeled', NEUTRAL);
+    if (spot) {
+      pk.x = spot.x;
+      pk.y = spot.y;
+    }
+  }
   emit(world, { t: 'fx', id: 'cache_impact', x: pk.x, y: pk.y });
   emit(world, { t: 'sound', id: 'cache_impact', x: pk.x, y: pk.y, big: true });
 }
