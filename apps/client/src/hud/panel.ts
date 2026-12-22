@@ -20,6 +20,8 @@ export interface PanelStyle {
 export const STYLE = {
   panel: { outline: P.ink, light: P.slate, dark: P.ink, fill: P.night, cut: true },
   inset: { outline: P.ink, light: P.ink, dark: P.slate, fill: P.ink, cut: false },
+  /** An inset standing on its own over the map: a closed ring, or its edges are lost in the shroud. */
+  frame: { outline: P.ink, light: P.slate, dark: P.slate, fill: P.ink, cut: true },
   button: { outline: P.ink, light: P.lavGrey, dark: P.ink, fill: P.slate, cut: true },
   hover: { outline: P.ink, light: P.steel, dark: P.ink, fill: P.lavGrey, cut: true },
   pressed: { outline: P.ink, light: P.ink, dark: P.slate, fill: P.night, cut: true },

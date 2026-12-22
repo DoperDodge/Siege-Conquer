@@ -61,6 +61,8 @@ export type Command =
   | { t: 'cash_transfer'; to: number; amount: number }
   | { t: 'control_group'; index: number; units: number[] }
   | { t: 'camera'; x: number; y: number }
+  /** Once you're out (§13.10): watch this player; −1 = whoever comes first. */
+  | { t: 'spectate'; player: number }
   | { t: 'chat'; text: string; team: boolean }
   | { t: 'surrender' }
   // Server only (never accepted from clients, net/sanitize.ts): socket dropped / came back (§22.4).

@@ -7,13 +7,15 @@
 //    with only factories selected it sets their rally point (C&C convention).
 //  - Aim mode (relic / Sweep / Relaunch, game/aim.ts): LMB fires at the cursor (AimFire; an invalid spot
 //    keeps the aim), RMB cancels, like a placement.
-//  - After the end (§3.3) there is nothing left to select or order: every button drags the map.
+//  - Out of the match (§13.10) or after the end (§3.3) there is nothing to select or order: every button drags the
+//    map, and a click on the whole map (Tactical View) goes there. Alt+click still pings, for a team mate you watch.
 //  - MMB drag pans; the wheel zooms by integer steps anchored at the cursor (D-CLIENT-7); over the
 //    sidebar (desktop / tablet layouts) it scrolls the cameo grid by whole rows (SidebarScroll, §18.3).
 // Everything works in Tactical View too (§18.6): coordinates go through Renderer.screenToWorld.
 import { DEFAULT_SETTINGS } from '../game/settings';
+import { lookOnly } from '../game/state';
 import { BoxDrag, LineDrag } from './drags';
-import { PICK_SLOP_CSS, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
+import { PICK_SLOP_CSS, goThere, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
 import { TapCounter, WheelAccumulator, exceeds, gestureConfig, wheelPixels } from './gestures';
 
 type PressKind = 'select' | 'place' | 'aim' | 'command' | 'pan' | 'none';
@@ -63,11 +65,16 @@ export class MouseAdapter implements PointerAdapter {
     this.wx0 = w.x;
     this.wy0 = w.y;
     this.t0 = p.t;
-    this.kind = st.finale ? 'pan' : p.button === 0 ? (st.placement ? 'place' : st.mode === 'aim' ? 'aim' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
+    this.kind = lookOnly(st) ? 'pan' : p.button === 0 ? (st.placement ? 'place' : st.mode === 'aim' ? 'aim' : 'select') : p.button === 1 ? 'pan' : p.button === 2 ? 'command' : 'none';
   }
 
   move(p: PointerIn): void {
     if (!this.active || p.id !== this.id) return;
+    // A click that wobbles doesn't drag the map: that would stop following whoever you watch.
+    if (this.kind === 'pan' && this.button === 0 && !this.dragging) {
+      if (!exceeds(p.x - this.x0, p.y - this.y0, this.cfg.dragPx)) return;
+      this.dragging = true;
+    }
     const dx = p.x - this.lx;
     const dy = p.y - this.ly;
     this.lx = p.x;
@@ -127,6 +134,11 @@ export class MouseAdapter implements PointerAdapter {
         if (st.placement || st.mode === 'aim') this.ctx.emit({ t: 'Cancel' });
         else this.command(p, wx, wy, shift);
         return;
+      case 'pan':
+        if (this.button !== 0 || this.dragging) return;
+        if (!p.alt) goThere(this.ctx, wx, wy);
+        else if (st.spectate) this.ctx.emit({ t: 'Ping', x: wx, y: wy });
+        return;
       default:
         return;
     }
@@ -151,13 +163,13 @@ export class MouseAdapter implements PointerAdapter {
 
   /**
    * Wheel (physical px): over the world one integer zoom step per notch, anchored at the cursor; over
-   * the sidebar one cameo row per notch (the HUD clamps the scroll); over the rest of the HUD nothing.
+   * the sidebar (while there is one) a cameo row per notch, clamped by the HUD; over the rest of the HUD nothing.
    */
   wheel(x: number, y: number, deltaY: number, deltaMode: number, pinch: boolean, t: number): void {
     const st = this.ctx.st;
     const px = wheelPixels(deltaY, deltaMode, st.screen.cssH);
     if (this.ctx.hudHit(x, y)) {
-      if (pinch || st.layout === 'phone' || x < st.screen.w - st.screen.safe.r - SIDEBAR_W_HUD_PX * st.hudScale) return;
+      if (pinch || st.layout === 'phone' || lookOnly(st) || x < st.screen.w - st.screen.safe.r - SIDEBAR_W_HUD_PX * st.hudScale) return;
       const rows = this.scrollAcc.push(px, false, t);
       if (rows) this.ctx.emit({ t: 'SidebarScroll', delta: -rows });
       return;

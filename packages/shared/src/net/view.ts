@@ -26,17 +26,18 @@ import type { LobbySettings } from '../sim/settings';
 import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
 import type { MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
-import { QUEUE_CATEGORIES } from '../sim/types';
+import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
 import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
 import { relaunchStageTicks } from '../sim/royale/relaunch';
+import type { WatchOption } from '../sim/royale/spectate';
 import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 8;
+export const VIEW_VERSION = 9;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -375,7 +376,20 @@ export interface AbilityCooldowns {
   payload: number;
 }
 
+/** You're out and the match goes on (§13.10): the rest of the view is that of the player you watch (`you.pid`). */
+export interface SpectateView {
+  /** Your placement. */
+  placement: number;
+  /** Ticks this view is behind the match (0 = live). */
+  behind: number;
+  /** The tick your own view gives way to someone else's; 0 = it has already, or there is nobody to watch. */
+  until: number;
+  /** Whom you may watch, the default first. */
+  options: WatchOption[];
+}
+
 export interface PrivateState {
+  /** Whose view this is: yours, or that of the player you watch. */
   pid: number;
   alive: boolean;
   placement: number;
@@ -441,6 +455,8 @@ export interface PrivateState {
   drop: DropView | null;
   /** What the post-match screen shows (§3.3), once the match is over; null before. */
   summary: MatchSummary | null;
+  /** Set while you spectate (net/spectate.ts), null while you play and once the match is over. */
+  spectate: SpectateView | null;
 }
 
 export interface DropView {
@@ -462,6 +478,7 @@ export interface DropView {
 }
 
 export type { MatchSummary, SummaryPlayer } from '../sim/royale/stats';
+export type { WatchOption } from '../sim/royale/spectate';
 
 export interface ViewSnapshot {
   tick: number;
@@ -493,8 +510,10 @@ export interface ViewSnapshot {
 // ------------------------------------------------------------------------------------------ viewer state
 /** Per-viewer memory between snapshots (what this client already knows). One per connected client. */
 export interface ViewerState {
-  readonly pid: number;
-  readonly team: number;
+  /** Whose eyes its views are from, and how many ticks behind the match (aimViewer changes them). */
+  pid: number;
+  team: number;
+  behind: number;
   fog: Uint8Array;
   scratch: Uint8Array;
   fogVersion: number;
@@ -528,6 +547,7 @@ export function createViewerState(world: World, pid: number): ViewerState {
   return {
     pid,
     team: p.team,
+    behind: 0,
     fog: new Uint8Array(n),
     scratch: new Uint8Array(n),
     fogVersion: 0,
@@ -611,9 +631,10 @@ function oreBuckets(world: World): Uint8Array {
 /**
  * Build the fog-filtered view of `world` for player `pid`.
  * Pass the same `state` every time for one client so fog/buildable/tile deltas are only sent when they
- * change; without a state, a full view (fog + buildable included) is produced.
+ * change; without a state, a full view (fog + buildable included) is produced. `reader`: who reads its events, if not
+ * `pid` (see filterEvents).
  */
-export function buildView(world: World, pid: number, state: ViewerState = createViewerState(world, pid)): ViewSnapshot {
+export function buildView(world: World, pid: number, state: ViewerState = createViewerState(world, pid), reader: number = pid): ViewSnapshot {
   const p = world.players[pid];
   if (!p) throw new Error(`No such player: ${pid}`);
   const team = p.team;
@@ -766,7 +787,7 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     fogVersion: state.fogVersion,
     fog: fogOut,
     tilePatches: patches,
-    events: filterEvents(world, pid, team, world.events),
+    events: filterEvents(world, pid, team, world.events, reader),
     you: privateState(world, p, state, power),
   };
   state.resync = false;
@@ -779,6 +800,20 @@ export function buildView(world: World, pid: number, state: ViewerState = create
  */
 export function resyncViewer(state: ViewerState): void {
   state.resync = true;
+}
+
+/**
+ * Point a client's views at a player, in the match as it was `behind` ticks ago (spectating, §13.10). What the client
+ * knows about the ground stays; everything else about the former view is forgotten and the next one is complete.
+ */
+export function aimViewer(state: ViewerState, world: World, pid: number, behind: number): void {
+  if (state.pid === pid && state.behind === behind) return;
+  state.pid = pid;
+  state.team = world.players[pid].team;
+  state.behind = behind;
+  state.rateCount = 0;
+  state.ghostDims.clear();
+  resyncViewer(state);
 }
 
 // ------------------------------------------------------------------------------------------ helpers
@@ -983,18 +1018,22 @@ const GLOBAL_FX = new Set(['veil_shatter', 'superweapon_launch', 'exposure']);
  * Filter this tick's events for one viewer (§21.5): VOX/alerts/banners addressed to them; fx only when
  * visible; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
  * the viewer's team; team chat only within the team. In the tick the match ends, every fx and sound (D-BR-27).
+ *
+ * A spectator (`reader`) sees and hears what the player `pid` does, except that chat is their own to read, and
+ * that "you have been eliminated" isn't said to them again when that player falls (§13.10).
  */
-export function filterEvents(world: World, pid: number, team: number, events: SimEvent[]): ViewEvent[] {
+export function filterEvents(world: World, pid: number, team: number, events: SimEvent[], reader: number = pid): ViewEvent[] {
   const out: ViewEvent[] = [];
   const over = revealed(world);
+  const to = reader === pid || world.players[pid].alive ? pid : NEUTRAL;
   for (const e of events) {
     switch (e.t) {
       case 'vox':
       case 'alert':
-        if (e.to === pid || (e.t === 'vox' && e.to === -1)) out.push(e);
+        if ((e.to === to && to >= 0) || (e.t === 'vox' && e.to === -1)) out.push(e);
         break;
       case 'banner':
-        if (e.to === pid || e.to === -1) out.push(e);
+        if (e.to === to || e.to === -1) out.push(e);
         break;
       case 'sound':
         if (over || subVisible(world, team, e.x, e.y)) out.push(e);
@@ -1017,10 +1056,12 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
         break;
       case 'chat': {
         const from = world.players[e.from];
-        if (!from) break;
-        if (e.team && from.team !== team) break;
-        // FFA anti-ghosting (§13.10): the eliminated can't chat to the living.
-        if (!from.alive && world.settings.teams === 'ffa' && world.players[pid]?.alive) break;
+        const by = world.players[reader];
+        if (!from || !by) break;
+        if (e.team && from.team !== by.team) break;
+        // Anti-ghosting (§13.10): those who may watch other teams can't chat to the living. In FFA that's everyone who is
+        // out; a team mate who is out still talks to everybody as long as someone on the team plays.
+        if (by.alive && !world.players.some((q) => q.alive && q.team === from.team)) break;
         out.push(e);
         break;
       }
@@ -1234,6 +1275,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     stats: { kills: p.stats.kills, unitsLost: p.stats.unitsLost, structuresKilled: p.stats.structuresKilled, structuresLost: p.stats.structuresLost, cashEarned: p.stats.cashEarned },
     drop: dropView(world, p),
     summary: world.phase === 'ended' ? summaryOf(world) : null,
+    spectate: null,
   };
 }
 

@@ -88,6 +88,12 @@ export const NET = {
   leaseTtlMs: 30_000,
   leaseRenewMs: 10_000,
   commandLogFlushMs: 250,
+  /**
+   * Players who are out watch others with the lobby's delay (§13.10) in a second copy of the match, started from a kept
+   * snapshot when somebody looks. It catches up by this many extra ticks per tick and goes once nobody looked for this long.
+   */
+  pastCatchUpTicks: 4,
+  pastKeepSec: 30,
   /** Ended matches are kept in the store this long (results screen, late rejoins). */
   endedMatchTtlSec: 600,
   /** A seated human who hasn't connected this long after the match starts or is restored is marked offline. */

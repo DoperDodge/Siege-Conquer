@@ -42,9 +42,9 @@ export function initialLayers(mapId: string, seed: number): MapLayers {
   return { terrain: map.terrain, elevation: map.elevation, ore: map.ore, oreAmount };
 }
 
-/** Server side: the MATCH_INIT payload for one viewer. `initial` is initialLayers() of this match. */
-export function buildMatchInit(world: World, viewer: ViewerState, initial: MapLayers, recent: { chat: ViewEvent[]; alerts: ViewEvent[] }): MatchInitPayload {
-  const info = publicMatchInfo(world, viewer.pid);
+/** Server side: the MATCH_INIT payload for player `you`, whose client is `viewer`. `initial` is initialLayers() of this match. */
+export function buildMatchInit(world: World, you: number, viewer: ViewerState, initial: MapLayers, recent: { chat: ViewEvent[]; alerts: ViewEvent[] }): MatchInitPayload {
+  const info = publicMatchInfo(world, you);
   const patches: number[] = [];
   const n = viewer.knownTerrain.length;
   for (let i = 0; i < n; i++) {
@@ -52,7 +52,7 @@ export function buildMatchInit(world: World, viewer: ViewerState, initial: MapLa
       patches.push(i, viewer.knownTerrain[i], viewer.knownOre[i], viewer.knownBucket[i]);
     }
   }
-  const p = world.players[viewer.pid];
+  const p = world.players[you];
   return { info, patches, camera: { x: p.cameraX, y: p.cameraY }, chat: recent.chat, alerts: recent.alerts };
 }
 

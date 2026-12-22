@@ -18,9 +18,9 @@ import { rampOf } from '../assets/art';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import type { GameClient } from '../game/client';
 import { effectiveScale } from '../game/layout';
-import { cameraAnchor } from '../game/state';
+import { cameraAnchor, lookOnly } from '../game/state';
 import { landingSpotOf } from '../game/status';
-import { STYLE, OutlineBox, drawPanel } from './panel';
+import { STYLE, OutlineBox, drawPanel, type PanelStyle } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { radarGeom, radarToWorld, worldToRadar, type RadarGeom } from './model';
 import { mapViewWidth, type Rect } from './layout';
@@ -101,18 +101,18 @@ export class Radar {
           const w = world(e);
           if (w) handlers.longPress?.(w.x, w.y, e);
         },
-        tooltip: (): TooltipSpec => ({ title: this.online ? 'RADAR' : 'RADAR OFFLINE', lines: [{ text: this.online ? 'Click: move camera. Alt+click: ping.' : 'Needs a powered Comms Array.' }] }),
+        tooltip: (): TooltipSpec => ({ title: this.online ? 'RADAR' : 'RADAR OFFLINE', lines: [{ text: !this.online ? 'Needs a powered Comms Array.' : lookOnly(client.state) ? 'Click: move camera.' : 'Click: move camera. Alt+click: ping.' }] }),
       }),
     );
     this.region.z = Z_BUTTON;
   }
 
   /** Place the radar in a box (HUD px). Rebuilds the texture when the geometry changes. */
-  layout(box: Rect): void {
+  layout(box: Rect, style: PanelStyle = STYLE.inset): void {
     this.box = { ...box };
     this.view.position.set(box.x, box.y);
     this.bg.clear();
-    drawPanel(this.bg, 0, 0, box.w, box.h, STYLE.inset);
+    drawPanel(this.bg, 0, 0, box.w, box.h, style);
     this.region.setRect(box, this.view.visible);
     this.mapW = 0; // force geometry rebuild on the next update
   }
@@ -349,15 +349,15 @@ export class Radar {
   }
 
   /**
-   * Camera rectangle: the map on screen (nothing under the sidebar). Drawn over the static too: it's the viewer's own
-   * camera, not intel (D: radar offline).
+   * Camera rectangle: the map on screen (nothing under the sidebar, while there is one). Drawn over the static too: it's
+   * the viewer's own camera, not intel (D: radar offline).
    */
   private updateCamera(): void {
     const st = this.client.state;
     const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
     const at = cameraAnchor(st);
     const { x, y } = st.camera;
-    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
+    const right = lookOnly(st) ? st.screen.w : mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
     const a = worldToRadar(this.geom, x - at.x / s, y - at.y / s);
     const b = worldToRadar(this.geom, x + (right - at.x) / s, y + (st.screen.h - at.y) / s);
     const g = this.geom;

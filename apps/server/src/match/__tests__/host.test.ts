@@ -14,9 +14,9 @@ import { CLOSE, MSG } from '@fallpoint/shared/net/protocol';
 import { SnapshotDecoder } from '@fallpoint/shared/net/snapshot';
 import { Sim } from '@fallpoint/shared/sim/sim';
 import { keys, MemoryStore } from '../../persist/store';
-import type { LogEntry } from '../core';
 import { hashToken, HostError, IDLE_MS, MatchHost, type MatchMeta } from '../host';
-import { decodeLogBatch, type RunnerClock, type RunnerConfig, type ToMatch } from '../runner';
+import { decodeLogBatch, type LogEntry } from '../persistence';
+import type { RunnerClock, RunnerConfig, ToMatch } from '../runner';
 import { humanMatchInit } from './harness';
 
 const ID = 'm-drill';

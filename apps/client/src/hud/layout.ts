@@ -478,6 +478,8 @@ export interface LayoutOptions {
   leftHanded: boolean;
   /** Screen.safe. */
   safe?: Insets;
+  /** You are out and watch the match (viewFocus: the spectator's HUD). */
+  spectate?: boolean;
 }
 
 export function computeLayout(o: LayoutOptions): HudLayout {
@@ -561,12 +563,15 @@ export interface FeedLoad {
  * Where the alerts, chat and kill feed go right now (D-CLIENT-33, D-CLIENT-34). The alerts start under the status strip.
  * Phones keep their column's bottom: the alerts give up slots (landscape keeps one, portrait two), then the chat under
  * them gives up its oldest lines, then it moves down. The kill feed is beside the strip and the alerts, as wide as they
- * leave it; in portrait it needs the whole width, so it goes under those on screen.
+ * leave it; in portrait it needs the whole width, so it goes under those on screen. A spectator's chat stays put: it is
+ * over the bar at the bottom.
  */
-export function feedAnchors(l: DesktopLayout | PhoneLayout, load: FeedLoad): { alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
+export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, load: FeedLoad): { alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
   const { status: s, alerts: a, canvas } = l;
-  const phone = l.kind === 'phone';
+  const phone = l.kind === 'phone' || (l.kind === 'spectate' && l.phone);
+  const mirrored = (l.kind === 'phone' || l.kind === 'spectate') && l.mirrored;
   const portrait = phone && canvas.H > canvas.W;
+  const under = (over: number) => (l.kind === 'phone' ? chatUnder(l.chat, over) : l.chat);
   const pitch = a.itemH + 1;
   const end = a.y + a.maxItems * pitch;
   const top = load.strip > 0 ? Math.max(a.y, s.y + load.strip + 3) : a.y;
@@ -576,16 +581,16 @@ export function feedAnchors(l: DesktopLayout | PhoneLayout, load: FeedLoad): { a
   if (portrait) {
     const feed = { ...l.feed, y: Math.max(l.feed.y, load.strip > 0 || shown > 0 ? top + shown * pitch : 0), w: canvas.W - 6 };
     const bottom = Math.max(top + n * pitch, load.feed > 0 ? feed.y + load.feed * FEED_LINE_H + 2 : 0);
-    return { alerts, chat: chatUnder(l.chat, bottom - end), feed };
+    return { alerts, chat: under(bottom - end), feed };
   }
   // The strip and the alerts share the left (or mirrored: right) edge; keep 4 px off whichever shows. A small phone has
   // no room for a line beside the strip: the feed goes under it.
-  const room = phone && l.mirrored ? canvas.W - l.feed.x : l.feed.x;
+  const room = mirrored ? canvas.W - l.feed.x : l.feed.x;
   const strip = load.strip > 0 ? s.w : 0;
   const beside = room - strip - 6 >= FEED_MIN_W;
   const taken = Math.max(beside ? strip : 0, shown > 0 ? a.w : 0) + 6;
   const feed = { ...l.feed, y: beside ? l.feed.y : Math.max(l.feed.y, top), w: room - taken };
-  return { alerts, chat: phone ? chatUnder(l.chat, top + n * pitch - end) : l.chat, feed };
+  return { alerts, chat: under(top + n * pitch - end), feed };
 }
 
 /** The chat once what is above it runs `over` px past its usual end: fewer lines first, then lower. */
@@ -813,6 +818,8 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
   const clusters = phoneClusters(cash.y - 3, true);
   const command = rect(2, clusters.q.y - 3 - PHONE_CARD_H, Math.min(W - 4, 160), PHONE_CARD_H);
   const listY = ctlY + PHONE_TOP_H + 3;
+  // Under the clock controls (a long line of the kill feed reaches them) and the minimap.
+  const feedY = Math.max(listY, minimap.y + mm + 4);
   return phoneResult(canvas, mirrored, m, {
     minimap,
     menu,
@@ -829,10 +836,9 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     topText: mirrored ? { x: W - 5, y: textY, align: 'right' } : { x: 5, y: textY, align: 'left' },
     topW: Math.max(60, minimap.x - 2 - 3 - 5),
     topLines,
-    feed: mirrored ? { x: 3, y: minimap.y + mm + 4, align: 'left', maxLines: 3 } : { x: W - 3, y: minimap.y + mm + 4, align: 'right', maxLines: 3 },
+    feed: mirrored ? { x: 3, y: feedY, align: 'left', maxLines: 3 } : { x: W - 3, y: feedY, align: 'right', maxLines: 3 },
     listY,
-    // Under the clock controls and the minimap, above the clusters.
-    clearArea: rect(8, Math.max(listY, minimap.y + mm + 4), W - 16, clusters.q.y - 6 - Math.max(listY, minimap.y + mm + 4)),
+    clearArea: rect(8, feedY, W - 16, clusters.q.y - 6 - feedY),
   });
 }
 
@@ -870,7 +876,7 @@ export function phoneCommandRect(l: PhoneLayout, slots: number): Rect {
 }
 
 /** The panel behind the phone's clock text when that is `w`×`h` px big: 3 px round it. */
-export function phoneClockRect(l: PhoneLayout, w: number, h: number): Rect {
+export function phoneClockRect(l: Pick<PhoneLayout, 'topText'>, w: number, h: number): Rect {
   const { x, y, align } = l.topText;
   return { x: align === 'right' ? x - w - 3 : x - 3, y: y - 3, w: w + 6, h: h + 6 };
 }
@@ -1130,6 +1136,213 @@ export function finaleLayout(canvas: HudCanvas, touch: boolean): FinaleLayout {
   };
 }
 
+// ------------------------------------------------------------------------------------------ spectating
+/** Right column of a spectator on PC and iPad: the map, the numbers of whoever they watch, the players to watch. */
+const WATCH_COL_W = 124;
+/** Money, supply and power: three lines of text in a panel, with the same margin above and below. */
+const WATCH_STATS_H = 33;
+/** The name panel's widest: "2:00 BEHIND" and "YOU #12 OF 12" beside each other. */
+const WATCH_NAME_W = 176;
+
+/** The HUD while you are out and watch the match (§13.10, D-CLIENT-38; hud/spectate.ts). */
+export interface SpectateLayout {
+  kind: 'spectate';
+  canvas: HudCanvas;
+  /** A phone has no room for the list of players: the name panel opens it over the map. */
+  phone: boolean;
+  touch: boolean;
+  mirrored: boolean;
+  /** Clock text: its place, how wide it may get and on how many lines (hud/topbar.ts TopText). */
+  clock: { x: number; y: number; align: 'left' | 'right'; w: number; lines: 1 | 2 | 3 };
+  controls: ControlRects;
+  /** CHAT, online only: a phone has no Enter key. */
+  talk: Rect;
+  minimap: Rect;
+  /** Money, supply, Core tier and power of whoever you watch. */
+  stats: Rect;
+  /** Where the list of players may go, and how high a row is. */
+  list: Rect;
+  rowH: number;
+  /** The bar at the bottom: previous, whose view this is, next, then the camera: on their ship, the whole map. */
+  prev: Rect;
+  name: Rect;
+  next: Rect;
+  follow: Rect;
+  map: Rect;
+  feed: FeedAnchor;
+  chat: FeedAnchor;
+  alerts: AlertAnchor;
+  banner: { cx: number; y: number };
+  status: StatusAnchor;
+  /** The view clear of the HUD (an Exile's arrow stays in it), and its middle, where the camera's point shows. */
+  clearArea: Rect;
+  focus: { x: number; y: number };
+  popupArea: Rect;
+}
+
+export function spectateLayout(canvas: HudCanvas, layout: Layout, leftHanded: boolean): SpectateLayout {
+  if (layout !== 'phone') return watchWide(canvas, layout === 'tablet');
+  return canvas.H > canvas.W ? watchUpright(canvas, leftHanded) : watchLying(canvas, leftHanded);
+}
+
+/** The bar in one row, centred on `cx` over `bottom`: buttons `h` high, the name as wide as `room` leaves it. */
+function watchBar(cx: number, bottom: number, h: number, room: number, followW: number, mapW: number): Pick<SpectateLayout, 'prev' | 'name' | 'next' | 'follow' | 'map'> {
+  const rest = 2 * h + followW + mapW + 2 + 2 + 4 + 2;
+  const nameW = Math.min(WATCH_NAME_W, room - rest);
+  let x = cx - Math.floor((rest + nameW) / 2);
+  const cell = (w: number, gap: number): Rect => {
+    const r = rect(x, bottom - h, w, h);
+    x += w + gap;
+    return r;
+  };
+  return { prev: cell(h, 2), name: cell(nameW, 2), next: cell(h, 4), follow: cell(followW, 2), map: cell(mapW, 0) };
+}
+
+/** PC and iPad: the column takes the sidebar's place, so the view, the clock and MENU stay where they were. */
+function watchWide(canvas: HudCanvas, touch: boolean): SpectateLayout {
+  const { W, H } = canvas;
+  const viewW = W - SIDEBAR_W;
+  const minimap = rect(W - 2 - WATCH_COL_W, 2, WATCH_COL_W, RADAR_MAX_H);
+  const stats = rect(minimap.x, minimap.y + minimap.h + 2, WATCH_COL_W, WATCH_STATS_H);
+  const listY = stats.y + stats.h + 2;
+  const ch = touch ? 16 : 13;
+  const menuW = touch ? 38 : 32;
+  const controls = controlStrip(viewW - 2, 2, ch, touch ? 18 : 14, touch ? 20 : 16, menuW);
+  const bar = watchBar(Math.floor(viewW / 2), H - 2, touch ? PHONE_BTN : 24, viewW - 4, touch ? 48 : 56, touch ? 34 : 38);
+  return {
+    kind: 'spectate',
+    canvas,
+    phone: false,
+    touch,
+    mirrored: false,
+    clock: { x: 6, y: 5, align: 'left', w: Math.max(120, controls.pause.x - 4 - 2 - 8), lines: 1 },
+    controls,
+    talk: rect(controls.menu.x - 4 - menuW, 2, menuW, ch),
+    minimap,
+    stats,
+    list: rect(minimap.x, listY, WATCH_COL_W, H - 2 - listY),
+    rowH: touch ? 20 : 12,
+    ...bar,
+    feed: { x: viewW - 3, y: 2 + ch + 4, align: 'right', maxLines: 6 },
+    chat: { x: 3, y: bar.name.y - 4 - 7, align: 'left', maxLines: 6, w: Math.min(300, viewW - 8) },
+    alerts: { x: 2, y: 19, w: 132, itemH: touch ? 16 : 12, maxItems: 4, align: 'left' },
+    banner: { cx: Math.floor(viewW / 2), y: Math.floor(H * 0.24) },
+    status: { x: 2, y: 19, w: Math.min(STATUS_W, viewW - 4) },
+    clearArea: rect(8, 19, viewW - 16, bar.name.y - 6 - 19),
+    focus: { x: Math.floor(viewW / 2), y: Math.floor(H / 2) },
+    popupArea: rect(8, 20, viewW - 16, H - 40),
+  };
+}
+
+/** A phone lying down: the match's top row with a bigger map, the numbers under it. */
+function watchLying(canvas: HudCanvas, mirrored: boolean): SpectateLayout {
+  const { W, H } = canvas;
+  const mm = 96;
+  const minimap = rect(W - 2 - mm, 2, mm, mm);
+  const menu = rect(2, 2, 34, PHONE_TOP_H);
+  const controls: ControlRects = { ...controlStrip(minimap.x, 2, PHONE_TOP_H, 18, 20, 0), menu };
+  const bar = watchBar(Math.floor(W / 2), H - 2, PHONE_BTN, W - 4, 44, 30);
+  const top = 2 + PHONE_TOP_H;
+  const clockX = menu.x + menu.w + 6;
+  const listW = Math.min(284, minimap.x - 4 - bar.prev.x);
+  return watchPhone(canvas, mirrored, {
+    clock: { x: clockX, y: 5, align: 'left', w: controls.pause.x - 2 - 3 - clockX, lines: 2 },
+    controls,
+    // The clock controls are for offline matches and the chat for online ones: they share a place.
+    talk: rect(minimap.x - 4 - 44, 2, 44, PHONE_TOP_H),
+    minimap,
+    stats: rect(minimap.x, minimap.y + mm + 2, mm, WATCH_STATS_H),
+    list: rect(bar.prev.x, top + 2, listW, bar.prev.y - 3 - top - 2),
+    ...bar,
+    feed: { x: minimap.x - 4, y: top, align: 'right', maxLines: 4 },
+    chat: { x: 3, y: bar.name.y - 4 - 7, align: 'left', maxLines: 4, w: Math.min(260, minimap.x - 8) },
+    listY: top,
+    status: { x: 2, y: top, w: Math.min(STATUS_W, W - 4) },
+    clearArea: rect(8, top, minimap.x - 6 - 8, bar.name.y - 6 - top),
+  });
+}
+
+/** An upright phone: the match's top (the clock under MENU, the map beside them), the bar over the whole width. */
+function watchUpright(canvas: HudCanvas, mirrored: boolean): SpectateLayout {
+  const { W, H } = canvas;
+  const b = PHONE_BTN;
+  const mm = Math.max(48, Math.min(96, Math.floor(W * 0.3)));
+  const minimap = rect(W - 2 - mm, 2, mm, mm);
+  const menu = rect(2, 2, 34, PHONE_TOP_H);
+  const textY = 2 + PHONE_TOP_H + 2 + 3;
+  const lines = H >= 390 ? 3 : 2;
+  const ctlY = textY + lines * FEED_LINE_H + 3;
+  const controls: ControlRects = { ...controlStrip(2 + 85, ctlY, PHONE_TOP_H, 18, 20, 0), menu };
+  const listY = ctlY + PHONE_TOP_H + 3;
+  const y = H - 2 - b;
+  const name = rect(2 + b + 2, y, W - 2 * (2 + b + 2), b);
+  const rowY = y - 2 - WATCH_STATS_H;
+  const map = rect(W - 2 - 30, rowY, 30, WATCH_STATS_H);
+  const follow = rect(map.x - 2 - 44, rowY, 44, WATCH_STATS_H);
+  const top = Math.max(listY, minimap.y + mm + 4); // under the clock controls and the map
+  return watchPhone(canvas, mirrored, {
+    clock: { x: 5, y: textY, align: 'left', w: Math.max(60, minimap.x - 2 - 3 - 5), lines },
+    controls,
+    talk: rect(menu.x + menu.w + 3, 2, 44, PHONE_TOP_H),
+    minimap,
+    stats: rect(2, rowY, Math.min(WATCH_COL_W, follow.x - 4 - 2), WATCH_STATS_H),
+    list: rect(2, top, W - 4, rowY - 3 - top),
+    prev: rect(2, y, b, b),
+    name,
+    next: rect(W - 2 - b, y, b, b),
+    follow,
+    map,
+    feed: { x: W - 3, y: top, align: 'right', maxLines: 3 },
+    chat: { x: 3, y: rowY - 4 - 7, align: 'left', maxLines: 4, w: W - 6 },
+    listY,
+    status: { x: 2, y: top, w: W - 4 },
+    clearArea: rect(8, top, W - 16, rowY - 6 - top),
+  });
+}
+
+type WatchPhoneParts = Pick<SpectateLayout, 'clock' | 'controls' | 'talk' | 'minimap' | 'stats' | 'list' | 'prev' | 'name' | 'next' | 'follow' | 'map' | 'feed' | 'chat' | 'status' | 'clearArea'> & {
+  /** Top of the alerts. */
+  listY: number;
+};
+
+/** Mirror (left-handed; previous stays on the left) and complete a phone's spectator layout. */
+function watchPhone(canvas: HudCanvas, mirrored: boolean, p: WatchPhoneParts): SpectateLayout {
+  const { W, H } = canvas;
+  const m = (r: Rect) => (mirrored ? mirrorRect(r, W) : r);
+  const flip = <T extends { x: number; align: 'left' | 'right' }>(a: T): T => (mirrored ? { ...a, x: W - a.x, align: a.align === 'left' ? 'right' : 'left' } : a);
+  const alertsW = Math.min(132, W - 8);
+  const clear = p.clearArea;
+  const focus = { x: Math.floor(W / 2), y: clear.y + Math.floor(clear.h / 2) };
+  return {
+    kind: 'spectate',
+    canvas,
+    phone: true,
+    touch: true,
+    mirrored,
+    clock: flip(p.clock),
+    controls: { pause: m(p.controls.pause), speeds: p.controls.speeds.map(m), menu: m(p.controls.menu) },
+    talk: m(p.talk),
+    minimap: m(p.minimap),
+    stats: m(p.stats),
+    list: m(p.list),
+    rowH: 24,
+    prev: m(mirrored ? p.next : p.prev),
+    name: m(p.name),
+    next: m(mirrored ? p.prev : p.next),
+    follow: m(p.follow),
+    map: m(p.map),
+    feed: flip(p.feed),
+    chat: flip(p.chat),
+    alerts: { x: mirrored ? W - 2 - alertsW : 2, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: mirrored ? 'right' : 'left' },
+    // Under the camera's point, as in the match: the strip and the kill feed come down from above.
+    banner: { cx: Math.floor(W / 2), y: focus.y + 10 },
+    status: { ...p.status, x: mirrored ? W - p.status.x - p.status.w : p.status.x },
+    clearArea: m(clear),
+    focus,
+    popupArea: rect(8, 24, W - 16, H - 48),
+  };
+}
+
 /** Orbital View map area in screen px for a screen, HUD scale and layout kind. */
 export function orbitArea(screenW: number, screenH: number, hudScale: number, touch: boolean, safe?: Insets): Rect {
   const c = hudCanvas(screenW, screenH, hudScale, safe);
@@ -1144,11 +1357,11 @@ export function mapViewWidth(screenW: number, hudScale: number, layout: Layout, 
 
 /** The layout's focus (D-CLIENT-34) in whole screen px. */
 export function viewFocus(o: LayoutOptions): { x: number; y: number } {
-  const { canvas, focus } = computeLayout(o);
+  const { canvas, focus } = o.spectate ? spectateLayout(hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe), o.layout, o.leftHanded) : computeLayout(o);
   return { x: Math.floor(canvas.ox + focus.x * canvas.scale), y: Math.floor(canvas.oy + focus.y * canvas.scale) };
 }
 
-/** Every opaque panel / button rect of a layout that is always present (static hit areas). */
+/** Every opaque panel / button rect of a layout that is always present (static hit areas; not the spectator's). */
 export function staticRects(l: HudLayout): Rect[] {
   if (l.kind === 'phone') {
     // The ship-lock button only shows in follow-camera flight, so it isn't a static rect.

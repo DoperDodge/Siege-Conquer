@@ -9,14 +9,15 @@
 //    other thumb can still tap, pan and pinch;
 //  - the next press closes an open info card, and that tap does nothing else, unless the card is a
 //    factory's whose long-press armed the rally point: then the tap sets it (scheme.ts).
-// After the end (§3.3) every drag pans and taps do nothing: there is only the map to look at.
+// Out of the match (§13.10) or after the end (§3.3) there is only the map to look at: every drag pans, and a tap on the
+// whole map (Tactical View) goes there. A long-press still pings, for a team mate you watch.
 // Taps, long-presses and the other drags go to the layout's scheme (tablet.ts / phone.ts), picked
 // when the first finger lands so a layout switch never changes the meaning of a gesture mid-way.
 //
 // Pencil: its own recognizer and schemes, so a finger can pan while the Pencil selects. Every Pencil
 // drag is a "long" drag (box select, or a line at once while placing); lines and picks are precise.
-import { flightMode } from '../game/state';
-import { hasSomethingToCancel, type InputContext, type Mods, type PointerAdapter, type PointerIn } from './context';
+import { flightMode, lookOnly } from '../game/state';
+import { goThere, hasSomethingToCancel, type InputContext, type Mods, type PointerAdapter, type PointerIn } from './context';
 import { GestureRecognizer, gestureConfig, pinchZoomLevel, type GestureHandler } from './gestures';
 import type { HoverTracker } from './hover';
 import { Joystick, inJoystickZone } from './joystick';
@@ -107,7 +108,10 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   }
 
   tap(x: number, y: number, count: 1 | 2): void {
-    if (this.ctx.st.finale) return;
+    if (lookOnly(this.ctx.st)) {
+      const w = this.ctx.toWorld(x, y);
+      return goThere(this.ctx, w.x, w.y);
+    }
     if (this.swallowTap) {
       this.swallowTap = false;
       return;
@@ -116,7 +120,12 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   }
 
   longPress(x: number, y: number): void {
-    if (this.ctx.st.finale) return;
+    const st = this.ctx.st;
+    if (lookOnly(st)) {
+      const w = this.ctx.toWorld(x, y);
+      if (st.spectate) this.ctx.emit({ t: 'Ping', x: w.x, y: w.y });
+      return;
+    }
     this.swallowTap = false;
     this.scheme.longPress(x, y);
   }
@@ -127,7 +136,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   dragStart(x0: number, y0: number, x: number, y: number, long: boolean): void {
     this.swallowTap = false;
-    if (this.ctx.st.finale) {
+    if (lookOnly(this.ctx.st)) {
       this.panning = true;
       return;
     }
@@ -182,7 +191,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   twoFingerTap(): void {
     const st = this.ctx.st;
-    if (st.finale) return;
+    if (lookOnly(st)) return;
     this.tablet.disarm();
     this.phone.disarm();
     st.infoCard = null;

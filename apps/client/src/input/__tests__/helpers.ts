@@ -3,7 +3,7 @@
 // (a sidebar on the right edge), a fake clock and an intent recorder.
 import '@fallpoint/shared';
 import { defaultSettings, type Command } from '@fallpoint/shared';
-import { FOG_VISIBLE, SF, UF, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_VISIBLE, SF, UF, type MatchInfo, type PrivateState, type SpectateView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { GameClient } from '../../game/client';
 import type { Hud, Renderer } from '../../game/contracts';
@@ -197,6 +197,19 @@ export function setup(o: FixtureOptions = {}): Fixture {
     toScreen: (wx, wy) => renderer.worldToScreen(wx, wy),
     tile: (tx, ty) => renderer.worldToScreen(tx * 16 + 8, ty * 16 + 8),
   };
+}
+
+/** You are out (§13.10): the next snapshot, seen through `pid` (0: your own view still runs on). */
+export function fallen(f: Pick<Fixture, 'client' | 'transport'>, pid: number, o: Partial<SpectateView> = {}, edit: (v: ViewSnapshot) => void = () => {}): void {
+  const last = f.client.view!;
+  const v: ViewSnapshot = {
+    ...last,
+    tick: last.tick + 1,
+    events: [],
+    you: { ...last.you, pid, alive: pid !== 0, spectate: { placement: 2, behind: 0, until: 0, options: [{ player: 1, behind: 0 }], ...o } },
+  };
+  edit(v);
+  f.transport.views.emit(v);
 }
 
 /** A pointer sample (the adapters copy what they need, so a fresh object per call is fine in tests). */

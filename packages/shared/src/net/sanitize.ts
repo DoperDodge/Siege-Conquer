@@ -237,6 +237,8 @@ function build(c: Record<string, unknown>): Command {
       return { t: 'control_group', index: int(c.index, 0, 9), units: ids(c.units) };
     case 'camera':
       return { t: 'camera', x: coord(c.x), y: coord(c.y) };
+    case 'spectate':
+      return { t: 'spectate', player: int(c.player, -1, 63) };
     case 'chat': {
       const text = cleanChat(c.text);
       if (text === null) fail();

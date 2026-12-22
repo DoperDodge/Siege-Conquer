@@ -58,6 +58,8 @@ const GOOD: Command[] = [
   { t: 'cash_transfer', to: 1, amount: 500 },
   { t: 'control_group', index: 9, units: [1, 2, 3] },
   { t: 'camera', x: 409600, y: 409600 },
+  { t: 'spectate', player: 3 },
+  { t: 'spectate', player: -1 },
   { t: 'chat', text: 'gg', team: true },
   { t: 'surrender' },
 ];
@@ -108,6 +110,9 @@ describe('sanitizeCommand', () => {
       { t: 'chat', text: 5, team: false },
       { t: 'control_group', index: 10, units: [] },
       { t: 'cash_transfer', to: 1, amount: -5 },
+      { t: 'spectate', player: 64 },
+      { t: 'spectate', player: -2 },
+      { t: 'spectate' },
     ];
     for (const b of bad) expect(sanitizeCommand(b), JSON.stringify(b)).toBeNull();
   });

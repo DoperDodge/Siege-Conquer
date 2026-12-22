@@ -131,6 +131,9 @@ export type Intent =
   // ---- the end (§3.3) -------------------------------------------------------------------------
   /** Skip the last explosion to the results, put them away to look around the map, or bring them back. */
   | { t: 'PostMatch'; show: 'results' | 'look' }
+  // ---- spectating (§13.10) --------------------------------------------------------------------
+  /** Out of the match: watch this player, or the next (1) / previous (−1) of those you may watch. */
+  | { t: 'Spectate'; player?: number; step?: 1 | -1 }
   // ---- UI -------------------------------------------------------------------------------------
   | { t: 'ToggleOverlay'; overlay: OverlayId; on?: boolean }
   | { t: 'SidebarTab'; tab: SidebarTab }

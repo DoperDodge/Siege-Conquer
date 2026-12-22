@@ -112,6 +112,8 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
   const view = client?.view;
   const net = client?.status?.net ?? null;
   const ended = view?.phase === 'ended';
+  /** Out of the match (§13.10): no base left to give up or to leave behind. */
+  const out = !!st?.spectate;
   const error = mountError ?? client?.status?.error ?? null;
 
   const resume = () => {
@@ -172,7 +174,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
           </Panel>
         </div>
       )}
-      {remote && net && client?.ready && !ended && <NetOverlay net={net} svc={remote.svc} onMenu={finish} onLeave={leave} />}
+      {remote && net && client?.ready && !ended && <NetOverlay net={net} svc={remote.svc} base={!out} onMenu={finish} onLeave={leave} />}
       {st?.chatOpen && client && (
         <form
           className="fp-chat"
@@ -182,7 +184,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
             client.intents.emit({ t: 'Chat', text: input, team: st.chatOpen!.team });
           }}
         >
-          <PixelText text={st.chatOpen.team ? 'Team:' : 'All:'} color={C.accent} />
+          <PixelText text={st.chatOpen.team ? 'Team:' : client.teamOut ? 'Spectators:' : 'All:'} color={C.accent} />
           <input name="msg" autoFocus maxLength={200} onKeyDown={(e) => e.key === 'Escape' && client.intents.emit({ t: 'Cancel' })} />
         </form>
       )}
@@ -212,7 +214,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
                 wide
               />
             )}
-            {confirmSurrender ? (
+            {out ? null : confirmSurrender ? (
               <Button
                 label="Confirm surrender"
                 danger
@@ -225,7 +227,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
             ) : (
               <Button label="Surrender" onClick={() => setConfirmSurrender(true)} wide />
             )}
-            {remote ? <Button label="Leave match" note="Your base runs on Autopilot" onClick={leave} wide /> : <Button label="Quit to menu" onClick={onQuit} wide />}
+            {remote ? <Button label="Leave match" note={out ? undefined : 'Your base runs on Autopilot'} onClick={leave} wide /> : <Button label="Quit to menu" onClick={onQuit} wide />}
           </Panel>
         </div>
       )}
@@ -237,7 +239,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
 }
 
 /** Online link state over the match (§22.4): reconnect overlay, unstable link, seat moved, match gone. */
-function NetOverlay({ net, svc, onMenu, onLeave }: { net: NetStatus; svc: OnlineService; onMenu: () => void; onLeave: () => void }) {
+function NetOverlay({ net, svc, base, onMenu, onLeave }: { net: NetStatus; svc: OnlineService; base: boolean; onMenu: () => void; onLeave: () => void }) {
   const now = useTicker(net.link === 'reconnecting', 500);
   if (net.link === 'outdated') {
     return (
@@ -298,7 +300,7 @@ function NetOverlay({ net, svc, onMenu, onLeave }: { net: NetStatus; svc: Online
         <Panel className="fp-netpanel">
           <PixelText text={`${title}...`} font="header" color={C.accent} />
           <PixelText text={sub} color={C.text} />
-          <PixelText text="Your base keeps running on Autopilot" color={C.dim} />
+          {base && <PixelText text="Your base keeps running on Autopilot" color={C.dim} />}
         </Panel>
       </div>
     );

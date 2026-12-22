@@ -17,7 +17,7 @@ import type { InitExtras, MatchTransport, TransportStatus } from '../net/transpo
 import { IntentBus } from './intents';
 import { SnapshotTimeline } from './interp';
 import { CommanderPredictor, commanderState, facingOf } from './predict';
-import { ALERTS_MAX, BANNER_MS, CHAT_MAX, KILL_FEED_MAX, type ClientState } from './state';
+import { ALERTS_MAX, BANNER_MS, CHAT_MAX, KILL_FEED_MAX, putAway, type ClientState } from './state';
 
 export type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
 
@@ -105,6 +105,8 @@ export class GameClient {
   private frameTick = 0;
   private scratch = { x: 0, y: 0 };
   private destroyed = false;
+  /** Whose view the newest snapshot is (−1 before MATCH_INIT). */
+  private pov = -1;
 
   constructor(opts: GameClientOptions) {
     this.transport = opts.transport;
@@ -130,9 +132,24 @@ export class GameClient {
     return this.info !== null && this.view !== null;
   }
 
-  /** The viewer's player id (−1 before MATCH_INIT). */
+  /**
+   * The player whose view this is (−1 before MATCH_INIT): you, or once you are out whoever you watch (§13.10). What is
+   * "own", visible or affordable on this screen is theirs.
+   */
   get me(): number {
+    return this.pov;
+  }
+
+  /** Your own player id, whoever you watch (−1 before MATCH_INIT). */
+  get self(): number {
     return this.info ? this.info.you : -1;
+  }
+
+  /** You and your whole team are out: those who still play don't get your chat (§13.10, net/view.ts filterEvents). */
+  get teamOut(): boolean {
+    const { info } = this;
+    const s = this.view?.you.spectate;
+    return !!info && !!s && !s.options.some((o) => info.players[o.player]?.team === info.team);
   }
 
   player(id: number): PublicPlayer | undefined {
@@ -141,8 +158,9 @@ export class GameClient {
 
   relation(owner: number): Relation {
     if (owner < 0 || !this.info) return 'neutral';
-    if (owner === this.info.you) return 'own';
-    return this.info.players[owner]?.team === this.info.team ? 'ally' : 'enemy';
+    if (owner === this.pov) return 'own';
+    const { players } = this.info;
+    return players[owner]?.team === players[this.pov]?.team ? 'ally' : 'enemy';
   }
 
   /** Send a command to the sim/server (validated there; never trust the client). */
@@ -277,6 +295,7 @@ export class GameClient {
   receiveInit(info: MatchInfo, extras?: InitExtras): void {
     const resync = !!extras?.resync && this.info !== null;
     this.info = info;
+    if (!resync) this.pov = info.you;
     this.fog = new Uint8Array(info.mapW * info.mapH);
     this.terrainVersion++;
     this.predictor?.reset();
@@ -329,6 +348,7 @@ export class GameClient {
     const now = this.now();
     if (ack !== undefined) this.ack = ack;
     const info = this.info;
+    const turned = this.takeSeat(v);
     // ---- materialize fog / Build Area (sent only when changed) ----
     if (v.fog) {
       this.fog = v.fog;
@@ -364,7 +384,8 @@ export class GameClient {
     this.projectileTimeline.push(v.tick, now, v.projectiles);
     // ---- commander prediction: re-base on the server's position ----
     const pr = this.predictor;
-    if (pr && info) {
+    if (pr && this.state.spectate) pr.clearBase(); // somebody else's ship, or a wreck
+    else if (pr && info) {
       const cm = v.you.commanderId ? this.units.get(v.you.commanderId) : undefined;
       if (cm && cm.hp > 0 && !(cm.flags & UF.INSIDE)) {
         pr.viewLagMs = this.unitTimeline.delayMs + this.unitTimeline.tickMs * 2;
@@ -396,7 +417,35 @@ export class GameClient {
     this.view = v;
     this.viewTime = now;
     for (const fn of this.viewFns.slice()) fn(v);
-    if (endedNow || summed || this.prevView === null) this.notifyUi();
+    if (endedNow || summed || turned || this.prevView === null) this.notifyUi();
+  }
+
+  /**
+   * Whose view a new snapshot is (§13.10): yours while you play, then that of whoever you watch, live or some time back.
+   * Returns true when that changed: positions start over there, and nothing of the last view stays open.
+   */
+  private takeSeat(v: ViewSnapshot): boolean {
+    const st = this.state;
+    const was = this.view;
+    const spec = v.you.spectate ?? null;
+    const before = was?.you.spectate ?? null;
+    if (!spec && !before) return false;
+    const pid = v.you.pid;
+    if (spec && !st.spectate) st.spectate = { pick: -1 };
+    const sp = st.spectate;
+    if (!spec) st.spectate = null;
+    // What you asked for is here, or no longer to be had.
+    else if (sp && sp.pick >= 0 && (sp.pick === pid || !spec.options.some((o) => o.player === sp.pick))) sp.pick = -1;
+    const moved = pid !== this.pov || (spec?.behind ?? 0) !== (before?.behind ?? 0) || (was !== null && v.tick < was.tick);
+    this.pov = pid;
+    if (moved) {
+      this.unitTimeline.clear();
+      this.projectileTimeline.clear();
+      this.predictor?.reset();
+    }
+    const turned = moved || !spec !== !before;
+    if (turned) putAway(st);
+    return turned;
   }
 
   private receiveStatus(s: TransportStatus): void {
@@ -435,6 +484,10 @@ export class GameClient {
       case 'eliminated':
         st.killFeed.push({ killer: e.by, victim: e.player, what: 'core', big: true, eliminated: true, placement: e.placement, time: now });
         if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
+        // The sim tells the player who fell; those who watched them hear it here (§13.10).
+        if (e.player === this.me && this.me !== this.self) {
+          st.banners.push({ text: this.player(e.player)?.name ?? `P${e.player + 1}`, sub: `ELIMINATED #${e.placement} OF ${this.info?.players.length ?? 0}`, time: now, until: now + BANNER_MS });
+        }
         break;
       case 'chat':
         st.chat.push({ from: e.from, text: e.text, team: e.team, time: now });
@@ -442,7 +495,7 @@ export class GameClient {
         break;
       case 'presence':
         // §22.4: everyone sees who lost their link (and who is back, on Caretaker or Abandoned).
-        if (e.player === this.me) break;
+        if (e.player === this.self) break;
         st.killFeed.push({ killer: -1, victim: e.player, what: 'presence', big: e.state === 'abandoned', presence: e.state, time: now });
         if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
         break;

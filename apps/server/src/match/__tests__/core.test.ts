@@ -3,8 +3,8 @@ import '@fallpoint/shared';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/view';
 import { canSee, teamCanSee, tileExplored, tileVisible } from '@fallpoint/shared/sim/visibility';
 import type { World } from '@fallpoint/shared/sim/types';
-import { MatchCore, mergeStick, type LogBatch } from '../core';
-import { compressMatch, restoreMatch } from '../persistence';
+import { MatchCore, mergeStick } from '../core';
+import { compressMatch, restoreMatch, type LogBatch } from '../persistence';
 import { firstDifference, Harness, humanMatchInit, subVisibleTo, type Seat } from './harness';
 
 /** Structure ids each team has seen at any tick so far (ground truth for ghosts). */

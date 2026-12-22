@@ -285,7 +285,7 @@ export class PhoneHud {
     this.top.text.setAlign(l.topText.align);
     this.relic.setRect(l.relic);
     this.clock.layout(l.controls);
-    this.minimap.layout(l.minimap);
+    this.minimap.layout(l.minimap, STYLE.frame);
     // Build panel.
     this.panel.set(l.buildPanel);
     this.cats.forEach((b, i) => b.setRect(l.cats[i]));

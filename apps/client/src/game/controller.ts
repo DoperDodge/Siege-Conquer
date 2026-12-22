@@ -17,7 +17,7 @@ import { entitiesInRect } from './hittest';
 import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
-import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
+import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
 
 const FLY_MAX = 1024;
@@ -32,6 +32,25 @@ const ORBIT_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['DropPick', 
 /** After the end (§3.3): the results and the chat; looking around the map adds the camera. */
 const FINALE_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['PostMatch', 'Chat', 'OpenChat', 'Cancel']);
 const LOOK_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([...FINALE_INTENTS, 'Menu', 'Pan', 'PanTo', 'Zoom', 'ToggleOverlay']);
+/** Out of the match (§13.10): whom you watch, the camera, the chat, pings for a team mate and the menus. */
+const SPECTATE_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([
+  'Spectate',
+  'Pan',
+  'PanTo',
+  'Zoom',
+  'CameraFollow',
+  'SnapToCommander',
+  'JumpCore',
+  'JumpAlert',
+  'ToggleOverlay',
+  'Ping',
+  'Chat',
+  'OpenChat',
+  'Menu',
+  'Cancel',
+  'Pause',
+  'Speed',
+]);
 /** Rerouted drop (§4.3 rule 4): the camera pans from your pin to the new spot over this long. */
 export const REROUTE_PAN_MS = 900;
 /** After the landing the view glides from the screen's centre to the HUD's focus (D-CLIENT-34) over this long. */
@@ -56,6 +75,10 @@ export class GameController {
   private glide: { x0: number; y0: number; x1: number; y1: number; t0: number; ms: number } | null = null;
   /** The match was running when we last looked (a rejoin after the end goes straight to the results). */
   private played = false;
+  /** Where your Core (an Exile: your ship) last stood, world px: the camera goes there when you fall (§13.10). */
+  private stood: { x: number; y: number } | null = null;
+  /** Whose view the camera last turned to while spectating (−1 = you still play). */
+  private watched = -1;
   /** When the HUD came in after the landing (ms): the view glides to its focus from there. */
   private glideT0 = -Infinity;
   /** The focus of the layout in `focusOf` (recomputed when the screen, HUD scale or layout changes). */
@@ -98,14 +121,18 @@ export class GameController {
     this.updateFocus(orbit, now);
     if (orbit) {
       this.updateOrbit(orbit, now);
-      prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
-      prune(st.banners, (b) => b.until > now);
-      prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
+      this.expire(now);
       return;
     }
+    if (st.spectate) {
+      this.updateSpectate(now);
+      return;
+    }
+    this.watched = -1;
     const cmdr = c.commander();
     const mode = flightMode(st);
     const cpos = cmdr ? c.interpolatedPos(cmdr.id, now, this.pos) : null;
+    this.stood = this.corePos() ?? (cpos ? { x: cpos.x, y: cpos.y } : this.stood);
 
     // ---- camera follow (desktop/tablet keys flight) ----
     if (st.camera.follow && cpos && mode !== 'follow_camera') this.setCamera(cpos.x, cpos.y);
@@ -138,8 +165,12 @@ export class GameController {
     this.clampCamera();
     this.updatePlacementPreview();
     this.updateAim();
+    this.expire(now);
+  }
 
-    // ---- expiry ----
+  /** Marks, banners and alerts go away on their own. */
+  private expire(now: number): void {
+    const st = this.st;
     prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
     prune(st.banners, (b) => b.until > now);
     prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
@@ -256,6 +287,59 @@ export class GameController {
     if (t >= 1) this.glide = null;
   }
 
+  // ------------------------------------------------------------------------------------------ spectating (§13.10)
+  /**
+   * You are out. First your own view runs on for a moment, with the camera on what you lost; then you look through
+   * somebody else's, and the camera stays on their ship until you move it.
+   */
+  private updateSpectate(now: number): void {
+    const c = this.client;
+    const cam = this.st.camera;
+    if (this.watched !== c.me) {
+      this.watched = c.me;
+      this.glide = null;
+      if (c.me !== c.self) this.lookAtWatched();
+      else {
+        cam.follow = false;
+        const to = this.stood;
+        if (to && cam.zoom !== ZOOM_TACTICAL && Math.hypot(to.x - cam.x, to.y - cam.y) <= FINALE_GLIDE_PX) this.glide = { x0: cam.x, y0: cam.y, x1: to.x, y1: to.y, t0: now, ms: FINALE.glideMs };
+        else if (to) this.setCamera(to.x, to.y);
+      }
+    }
+    const ship = cam.follow ? this.commanderPos() : null;
+    if (ship) this.setCamera(ship.x, ship.y);
+    this.stepGlide(now);
+    this.clampCamera();
+    this.expire(now);
+  }
+
+  /** The camera on the ship of whoever you watch, or on their Core while they have none; it follows from there. */
+  private lookAtWatched(): void {
+    this.st.camera.follow = true;
+    this.glide = null;
+    const at = this.commanderPos() ?? this.corePos();
+    if (at) this.setCamera(at.x, at.y);
+  }
+
+  /** Watch somebody on offer, or the next / previous one. The view turns to them once the match has answered. */
+  private watch(i: IntentOf<'Spectate'>): void {
+    const c = this.client;
+    const sp = this.st.spectate;
+    const options = c.view?.you.spectate?.options ?? [];
+    if (!sp || !options.length) return;
+    const from = sp.pick >= 0 ? sp.pick : c.me;
+    let player = i.player ?? -1;
+    if (i.step) {
+      const at = options.findIndex((o) => o.player === from);
+      const n = options.length;
+      player = options[at < 0 ? (i.step > 0 ? 0 : n - 1) : (at + i.step + n) % n].player;
+    } else if (!options.some((o) => o.player === player)) return;
+    if (player === c.me) this.lookAtWatched();
+    if (player === from) return;
+    sp.pick = player === c.me ? -1 : player;
+    c.send({ t: 'spectate', player });
+  }
+
   // ------------------------------------------------------------------------------------------ the end (§3.3)
   /** The last explosion, then the results on their own; after that the camera is free if you put them away. */
   private updateFinale(now: number): void {
@@ -269,9 +353,7 @@ export class GameController {
     this.stepGlide(now);
     if (f.stage === 'cut' && now - f.t0 >= resultsAt(f)) this.showFinale('results');
     this.clampCamera();
-    prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
-    prune(st.banners, (b) => b.until > now);
-    prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
+    this.expire(now);
   }
 
   private beginFinale(now: number): FinaleState {
@@ -280,20 +362,10 @@ export class GameController {
     const info = c.info!;
     const view = c.view!;
     const cam = st.camera;
-    // Put away whatever the match left open.
-    st.placement = null;
-    st.mode = 'normal';
-    st.aim = null;
-    st.picker = null;
-    st.infoCard = null;
-    st.manualFire = null;
+    putAway(st);
     st.menuOpen = false;
     st.overlays.scoreboard = false;
-    st.overlays.grid = false;
-    st.markers.length = 0;
     st.banners.length = 0;
-    st.alerts.length = 0;
-    setSelection(st, []);
     // The world point in the middle of the screen now (the HUD's focus was off-centre): the view moves from there.
     const at = cameraAnchor(st);
     const mid = screenCentre(st.screen);
@@ -357,7 +429,8 @@ export class GameController {
   // ------------------------------------------------------------------------------------------ camera
   /**
    * The camera's point shows in the middle of the map the HUD leaves clear (D-CLIENT-34). The Orbital View and the
-   * landing have the whole screen, so they use its centre; when the HUD comes in, the view glides over.
+   * landing have the whole screen, so they use its centre; when the HUD comes in, the view glides over. Spectators have
+   * a HUD of their own.
    */
   private updateFocus(orbit: OrbitPhase | null, now: number): void {
     const st = this.st;
@@ -368,9 +441,10 @@ export class GameController {
     }
     const { w, h, safe } = st.screen;
     const leftHanded = st.settings.leftHanded;
-    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded}`;
+    const spectate = st.spectate !== null;
+    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded},${spectate}`;
     if (!this.focusAt || key !== this.focusOf) {
-      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe });
+      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe, spectate });
       this.focusOf = key;
     }
     const to = this.focusAt;
@@ -404,6 +478,7 @@ export class GameController {
 
   private panBy(dx: number, dy: number): void {
     const cam = this.st.camera;
+    this.glide = null;
     if (Math.round(this.camFx) !== cam.x) this.camFx = cam.x;
     if (Math.round(this.camFy) !== cam.y) this.camFy = cam.y;
     if (flightMode(this.st) !== 'follow_camera') cam.follow = false;
@@ -413,14 +488,15 @@ export class GameController {
 
   private panTo(x: number, y: number, keepFollow = false): void {
     if (!keepFollow) this.st.camera.follow = false;
+    this.glide = null;
     this.setCamera(x, y);
     this.clampCamera();
   }
 
-  /** World-px rectangle of the map currently on screen (nothing under the sidebar). */
+  /** World-px rectangle of the map currently on screen (nothing under the sidebar, while there is one). */
   visibleRect(): { x0: number; y0: number; x1: number; y1: number } {
     const st = this.st;
-    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
+    const right = lookOnly(st) ? st.screen.w : mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
     if (this.renderer) {
       const a = this.renderer.screenToWorld(0, 0);
       const b = this.renderer.screenToWorld(right, st.screen.h);
@@ -535,9 +611,12 @@ export class GameController {
     // The Orbital View and the landing have no units, camera or building: only the drop and the menus (§4.1).
     if (orbitPhase(c.view) && !ORBIT_INTENTS.has(i.t)) return;
     if (st.finale && !(st.finale.stage === 'look' ? LOOK_INTENTS : FINALE_INTENTS).has(i.t)) return;
+    if (st.spectate && !SPECTATE_INTENTS.has(i.t)) return;
     switch (i.t) {
       case 'PostMatch':
         return this.showFinale(i.show);
+      case 'Spectate':
+        return this.watch(i);
       case 'DropPick': {
         const t = centreTileAt(i.x, i.y);
         return this.pickDrop(t.x, t.y);
@@ -781,6 +860,7 @@ export class GameController {
       case 'CameraFollow': {
         st.camera.follow = i.on ?? !st.camera.follow;
         const cp = st.camera.follow ? this.commanderPos() : null;
+        if (st.camera.follow) this.glide = null;
         if (cp) this.setCamera(cp.x, cp.y);
         return;
       }
@@ -800,14 +880,13 @@ export class GameController {
       case 'JumpCore': {
         // A Core in flight: where it comes down. An Exile: the nearest Derelict Core it could reboot at.
         const to = c.view?.you.relaunch?.stage === 'flight' ? landingSpotOf(c.view) : exileTarget(c)?.site;
-        const core = c.core();
-        if (to) this.panTo(to.x, to.y);
-        else if (core) this.panTo((core.tx + core.w / 2) * PX_PER_TILE, (core.ty + core.h / 2) * PX_PER_TILE);
+        const at = to ?? this.corePos();
+        if (at) this.panTo(at.x, at.y);
         return;
       }
       case 'ToggleOverlay': {
-        // Orbital View: only the scoreboard (the map is already the whole map).
-        if (i.overlay !== 'scoreboard' && orbitPhase(c.view)) return;
+        // Orbital View: only the scoreboard (the map is already the whole map). With nothing of your own: that and the map.
+        if (i.overlay !== 'scoreboard' && (orbitPhase(c.view) || (lookOnly(st) && i.overlay !== 'tactical'))) return;
         if (i.overlay === 'tactical') {
           const on = i.on ?? st.camera.zoom !== ZOOM_TACTICAL;
           if (on && st.camera.zoom !== ZOOM_TACTICAL) {
@@ -826,6 +905,8 @@ export class GameController {
         st.sidebar.scroll = Math.max(0, st.sidebar.scroll + i.delta);
         return;
       case 'Ping':
+        // Only your own team sees your pings: those who are out can point things out to a team mate they watch.
+        if (st.spectate && c.player(c.me)?.team !== c.info?.team) return;
         c.send({ t: 'ping_mark', x: toSub(i.x), y: toSub(i.y) });
         this.marker('ping', i.x, i.y);
         return;
@@ -864,6 +945,12 @@ export class GameController {
   private commanderPos(): { x: number; y: number } | null {
     const cm = this.client.commander();
     return cm ? this.client.interpolatedPos(cm.id, this.client.now(), { x: 0, y: 0 }) : null;
+  }
+
+  /** The middle of the Core, world px. */
+  private corePos(): { x: number; y: number } | null {
+    const core = this.client.core();
+    return core ? { x: (core.tx + core.w / 2) * PX_PER_TILE, y: (core.ty + core.h / 2) * PX_PER_TILE } : null;
   }
 
   private select(i: IntentOf<'Select'>): void {

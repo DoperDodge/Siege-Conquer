@@ -500,6 +500,8 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
             for (let a = 0; a < boxes.length; a++) {
               expect(inside(C, boxes[a]), at).toBe(true);
               for (let b = a + 1; b < boxes.length; b++) expect(overlaps(boxes[a], boxes[b]), at).toBe(false);
+              // Upright, the speed buttons hang below the minimap: the messages start under them (D-CLIENT-38).
+              if (phone) for (const r of [l.controls.pause, ...l.controls.speeds]) expect(overlaps(boxes[a], r), at).toBe(false);
             }
             expect(p.feed.w!, at).toBeGreaterThanOrEqual(FEED_MIN_W);
             expect(p.alerts.maxItems, at).toBeGreaterThanOrEqual(portrait ? 2 : 1);

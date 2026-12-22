@@ -352,7 +352,7 @@ describe('MATCH_INIT', () => {
     const w = sim.world;
     const viewer = createViewerState(w, 0);
     const initial = initialLayers(w.mapDef.id, w.seed);
-    const payload = buildMatchInit(w, viewer, initial, { chat: [], alerts: [] });
+    const payload = buildMatchInit(w, 0, viewer, initial, { chat: [], alerts: [] });
     expect(payload.patches).toEqual([]);
     const frame = encodeMatchInit(payload);
     expect(frame.length).toBeLessThan(4096);
@@ -363,7 +363,7 @@ describe('MATCH_INIT', () => {
     expect(tile).toBeGreaterThanOrEqual(0);
     viewer.knownOre[tile] = 0;
     viewer.knownBucket[tile] = 0;
-    const p2 = buildMatchInit(w, viewer, initial, { chat: [{ t: 'chat', from: 1, text: 'hi', team: false }], alerts: [] });
+    const p2 = buildMatchInit(w, 0, viewer, initial, { chat: [{ t: 'chat', from: 1, text: 'hi', team: false }], alerts: [] });
     expect(p2.patches).toEqual([tile, viewer.knownTerrain[tile], 0, 0]);
     const info2 = expandMatchInfo(decodeMatchInit(encodeMatchInit(p2)));
     expect(info2.ore[tile]).toBe(0);

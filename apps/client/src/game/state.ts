@@ -122,6 +122,12 @@ export interface MarkerEntry {
   time: number;
 }
 
+/** You are out and watch the match go on (§13.10): the view is that of the player you watch (GameClient.me). */
+export interface SpectateState {
+  /** Asked for, but the view hasn't switched yet: a delayed match may have to catch up first (−1 = nobody). */
+  pick: number;
+}
+
 export interface ClientState {
   camera: Camera;
   screen: Screen;
@@ -178,6 +184,8 @@ export interface ClientState {
   drop: { x: number; y: number; locked: boolean } | null;
   /** The end of the match (§3.3, game/finale.ts): the last explosion, then the results; null while it runs. */
   finale: FinaleState | null;
+  /** You are out and watch somebody else (§13.10); null while you play and once the match is over. */
+  spectate: SpectateState | null;
   /** Screen shake in progress (§4.4 pod impact; whole world px, render/index.ts), or null. Settings.reduceShake skips it. */
   shake: { t0: number; amp: number; ms: number } | null;
   menuOpen: boolean;
@@ -232,6 +240,7 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     manualFire: null,
     drop: null,
     finale: null,
+    spectate: null,
     shake: null,
     menuOpen: false,
     chatOpen: null,
@@ -250,6 +259,27 @@ export function setSelection(state: ClientState, ids: Iterable<number>): void {
   state.selectionVersion++;
 }
 
+/** Nothing on the map is yours to select, order or fly: you are out and watch (§13.10), or the match is over (§3.3). */
+export function lookOnly(st: Pick<ClientState, 'finale' | 'spectate'>): boolean {
+  return st.finale !== null || st.spectate !== null;
+}
+
+/** Put away whatever playing left open: a building to place, a power being aimed, the selection, marks and alerts. */
+export function putAway(st: ClientState): void {
+  st.placement = null;
+  st.mode = 'normal';
+  st.aim = null;
+  st.picker = null;
+  st.infoCard = null;
+  st.manualFire = null;
+  st.queueToggle = false;
+  st.overlays.grid = false;
+  st.overlays.ranges = false;
+  st.markers.length = 0;
+  st.alerts.length = 0;
+  setSelection(st, []);
+}
+
 /** The middle of the screen in whole physical px, as render/view.ts rounds it. */
 export function screenCentre(s: Pick<Screen, 'w' | 'h'>): { x: number; y: number } {
   return { x: Math.floor(Math.max(1, Math.floor(s.w)) / 2), y: Math.floor(Math.max(1, Math.floor(s.h)) / 2) };
@@ -262,10 +292,10 @@ export function cameraAnchor(st: Pick<ClientState, 'focus' | 'screen'>): { x: nu
 
 /**
  * How the commander is steered: desktop keys (WASD), touch follow-camera (the ship flies toward the
- * camera centre, §17.3/§17.4) or a floating joystick. Classic preset: no piloting (§17.2), nor after the end.
+ * camera centre, §17.3/§17.4) or a floating joystick. Classic preset: no piloting (§17.2), nor once you are out.
  */
 export function flightMode(state: ClientState): 'keys' | 'follow_camera' | 'joystick' | 'none' {
-  if (state.finale) return 'none'; // the match is over: there is only the camera
+  if (lookOnly(state)) return 'none'; // there is only the camera
   if (state.layout === 'desktop') return state.preset === 'classic' ? 'none' : 'keys';
   return state.settings.touchFlight === 'joystick' ? 'joystick' : 'follow_camera';
 }

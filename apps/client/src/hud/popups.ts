@@ -14,7 +14,7 @@ import { toHud, type Rect } from './layout';
 import { fmtInt } from './model';
 import { INK, STYLE, drawPanel } from './panel';
 import { Z_POPUP, type Region, type TooltipSpec } from './regions';
-import { FONT_METRICS, PixelText, wrapWidth } from './text';
+import { FONT_METRICS, PixelText, fitWidth, wrapWidth } from './text';
 import { joystickBase, joystickKnob } from './textures';
 import { PanelBox } from './widgets';
 
@@ -288,7 +288,7 @@ const SB_ROW = 10;
 /** Column x offsets: player, faction, team, status. */
 const COLS = [0, 136, 218, 246];
 
-/** Scoreboard (Tab, §18.5 players alive / placements; your own stats from PrivateState). */
+/** Scoreboard (Tab, §18.5 players alive / placements; the stats are yours, or those of whoever you watch, §13.10). */
 export class Scoreboard {
   private readonly view = new Container();
   private readonly bg: PanelBox;
@@ -357,7 +357,7 @@ export class Scoreboard {
         this.view.addChild(row.name, row.faction, row.team, row.status);
       }
       const ps = v.players.find((q) => q.id === p.id);
-      const you = p.id === c.me;
+      const you = p.id === c.self;
       const bot = p.isBot && !/\((AI|BOT)\)/i.test(p.name) ? ' (BOT)' : '';
       row.name.setText(`${you ? '> ' : ''}${p.name.toUpperCase()}${bot}`.slice(0, 22), this.ctx.teamInk(p.id));
       row.faction.setText(factionDef(p.faction)?.name.toUpperCase().slice(0, 14) ?? p.faction, INK.text);
@@ -373,8 +373,9 @@ export class Scoreboard {
     }
     for (let i = n; i < this.rows.length; i++) for (const t of Object.values(this.rows[i])) t.visible = false;
     const s = v.you.stats;
+    const whose = c.me === c.self ? '' : `${fitWidth(this.ctx.nameOf(c.me), 100)}: `;
     this.stats.setText(
-      `KILLS ${fmtInt(s.kills)}  UNITS LOST ${fmtInt(s.unitsLost)}\nSTRUCTURES KILLED ${fmtInt(s.structuresKilled)}  LOST ${fmtInt(s.structuresLost)}  EARNED $${fmtInt(Math.floor(s.cashEarned / 1000))}`,
+      `${whose}KILLS ${fmtInt(s.kills)}  UNITS LOST ${fmtInt(s.unitsLost)}\nSTRUCTURES KILLED ${fmtInt(s.structuresKilled)}  LOST ${fmtInt(s.structuresLost)}  EARNED $${fmtInt(Math.floor(s.cashEarned / 1000))}`,
       INK.text,
     );
     this.stats.position.set(x0, y + 4);

@@ -2,6 +2,7 @@
 // placement preview, the binary codec and the command sanitizer.
 // Import as '@fallpoint/shared/net/index' (the package root entry stays sim/data only).
 export * from './view';
+export * from './spectate';
 export * from './placement';
 export * from './wire';
 export * from './values';

@@ -10,8 +10,9 @@
 //     relic slots (selection.ts);
 //   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
 //   drop phase and landing (any device) → orbit.ts (the Orbital View panel, then the landing letterbox) + feeds;
+//   out of the match, watching it (any device) → spectate.ts (whose view it is, who else there is to watch) + feeds;
 //   the end of the match (any device) → finale.ts (letterbox, title, gold coins) + feeds;
-//   desktop, tablet and phone → the status strip and the Exile's arrow (status.ts);
+//   desktop, tablet, phone and spectating → the status strip and the Exile's arrow (status.ts);
 //   all → tooltip, info card, joystick, scoreboard (popups.ts); the aim strip / card and the Signal Scrambler's
 //     player picker (aim.ts).
 //
@@ -29,7 +30,23 @@ import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
 import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
 import { FinaleHud } from './finale';
-import { computeLayout, finaleLayout, hudCanvas, orbitLayout, feedAnchors, toHud, type DesktopLayout, type FeedLoad, type FinaleLayout, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
+import {
+  computeLayout,
+  feedAnchors,
+  finaleLayout,
+  hudCanvas,
+  orbitLayout,
+  spectateLayout,
+  toHud,
+  type DesktopLayout,
+  type FeedLoad,
+  type FinaleLayout,
+  type HudLayout,
+  type OrbitLayout,
+  type PhoneLayout,
+  type Rect,
+  type SpectateLayout,
+} from './layout';
 import { OrbitHud } from './orbit';
 import { PhoneHud } from './phone';
 import { HudPointer } from './pointer';
@@ -37,12 +54,15 @@ import { InfoCard, Joystick, Scoreboard, Tooltip } from './popups';
 import { RegionSet } from './regions';
 import { CommanderBar, GroupStrip, SelectionPanel } from './selection';
 import { Sidebar } from './sidebar';
+import { SpectateHud } from './spectate';
 import { ExileArrow, StatusStrip } from './status';
 import { TopBar } from './topbar';
 import type { UiPointerState } from './widgets';
 
-/** What the HUD is for now: the match, the drop phase and the landing (§4.1, §4.4), or the end (§3.3). */
-type HudPhase = 'match' | 'orbit' | 'finale';
+/** What the HUD is for now: the match, the drop phase and the landing (§4.1, §4.4), spectating (§13.10), or the end (§3.3). */
+type HudPhase = 'match' | 'orbit' | 'spectate' | 'finale';
+
+type AnyLayout = HudLayout | OrbitLayout | SpectateLayout | FinaleLayout;
 
 /** Components of the desktop / tablet layout. */
 interface DesktopParts {
@@ -77,10 +97,11 @@ export class HudImpl implements Hud {
   readonly ui: UiPointerState = { hover: null, pressed: null };
   private readonly pointer: HudPointer | null;
   private readonly pt = { x: 0, y: 0 };
-  layout: HudLayout | OrbitLayout | FinaleLayout | null = null;
+  layout: AnyLayout | null = null;
   private desktop: DesktopParts | null = null;
   phone: PhoneHud | null = null;
   orbit: OrbitHud | null = null;
+  spectate: SpectateHud | null = null;
   finale: FinaleHud | null = null;
   private common: CommonParts | null = null;
   // Layout key (numbers / strings compared each frame, no allocation).
@@ -134,7 +155,8 @@ export class HudImpl implements Hud {
 
   // ------------------------------------------------------------------------------------------ layout
   private phase(): HudPhase {
-    return this.client.state.finale ? 'finale' : orbitPhase(this.client.view) ? 'orbit' : 'match';
+    const { state, view } = this.client;
+    return state.finale ? 'finale' : orbitPhase(view) ? 'orbit' : state.spectate ? 'spectate' : 'match';
   }
 
   private layoutChanged(): boolean {
@@ -160,22 +182,24 @@ export class HudImpl implements Hud {
     this.kLayout = st.layout;
     this.kLeft = st.settings.leftHanded;
     const phase = (this.kPhase = this.phase());
-    // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so does the end (§3.3).
+    // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so do spectating (§13.10) and the end (§3.3).
     const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale, st.screen.safe);
-    const l: HudLayout | OrbitLayout | FinaleLayout = !whole
+    const l: AnyLayout = !whole
       ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded, safe: st.screen.safe })
       : phase === 'orbit'
         ? orbitLayout(whole, st.layout !== 'desktop')
-        : finaleLayout(whole, st.layout !== 'desktop');
-    const kind = l.kind;
-    const built = this.finale ? 'finale' : this.orbit ? 'orbit' : this.phone ? 'phone' : this.desktop?.kind ?? null;
-    if (built !== kind) this.build(kind);
+        : phase === 'spectate'
+          ? spectateLayout(whole, st.layout, st.settings.leftHanded)
+          : finaleLayout(whole, st.layout !== 'desktop');
+    const built = this.finale ? 'finale' : this.orbit ? 'orbit' : this.spectate ? 'spectate' : this.phone ? 'phone' : this.desktop?.kind ?? null;
+    if (built !== l.kind || (l.kind === 'spectate' && !this.spectate!.fits(l))) this.build(l);
     this.layout = l;
     this.ctx.geom = l.canvas;
     this.root.position.set(l.canvas.ox, l.canvas.oy);
     this.root.scale.set(l.canvas.scale);
     if (l.kind === 'orbit') this.orbit!.layout(l);
     else if (l.kind === 'finale') this.finale!.layout(l);
+    else if (l.kind === 'spectate') this.spectate!.layout(l);
     else if (l.kind === 'phone') this.layoutPhone(l);
     else this.layoutDesktop(l);
     const c = this.common!;
@@ -185,7 +209,7 @@ export class HudImpl implements Hud {
     this.layoutFeeds();
     c.banner.layout(l.banner, playing && playing.clearArea);
     c.scoreboard.layout(l.popupArea);
-    if (l.kind === 'orbit' || l.kind === 'finale') c.aim.layout(null, 'mouse');
+    if (l.kind === 'orbit' || l.kind === 'finale' || l.kind === 'spectate') c.aim.layout(null, 'mouse');
     else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
     else c.aim.layout(l.aim, l.kind === 'tablet' ? 'touch' : 'mouse');
     c.picker.layout(l.popupArea, st.layout !== 'desktop');
@@ -202,13 +226,16 @@ export class HudImpl implements Hud {
     c.alerts.layout(a.alerts);
   }
 
-  private build(kind: 'desktop' | 'tablet' | 'phone' | 'orbit' | 'finale'): void {
+  private build(l: AnyLayout): void {
     this.teardown();
     const ctx = this.ctx;
+    const { kind } = l;
     if (kind === 'orbit') {
       this.orbit = new OrbitHud(ctx);
     } else if (kind === 'finale') {
       this.finale = new FinaleHud(ctx);
+    } else if (kind === 'spectate') {
+      this.spectate = new SpectateHud(ctx, l.phone, l.touch);
     } else if (kind === 'phone') {
       this.phone = new PhoneHud(ctx);
     } else {
@@ -240,10 +267,12 @@ export class HudImpl implements Hud {
     this.desktop?.sidebar.destroy();
     this.phone?.destroy();
     this.orbit?.destroy();
+    this.spectate?.destroy();
     this.finale?.destroy();
     this.desktop = null;
     this.phone = null;
     this.orbit = null;
+    this.spectate = null;
     this.finale = null;
     this.common = null;
     this.regions.clear();
@@ -295,6 +324,7 @@ export class HudImpl implements Hud {
     }
     this.phone?.update(now);
     this.orbit?.update(now);
+    this.spectate?.update(now);
     this.finale?.update(now);
     const c = this.common!;
     c.status.update(now);
@@ -307,8 +337,8 @@ export class HudImpl implements Hud {
       this.load = { strip: c.status.height, alerts, feed };
       this.layoutFeeds();
     }
-    // The post-match screen covers the view: no lines shining through its backdrop.
-    c.feed.view.visible = c.chat.view.visible = this.client.state.finale?.stage !== 'results';
+    // The post-match screen covers the view: no lines shining through its backdrop. Nor around a phone's list of players.
+    c.feed.view.visible = c.chat.view.visible = this.client.state.finale?.stage !== 'results' && !this.spectate?.covers;
     c.feed.update(now);
     c.chat.update(now);
     c.alerts.update(now);

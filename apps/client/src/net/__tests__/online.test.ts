@@ -173,6 +173,8 @@ describe('online client', () => {
     expect(a.inits).toBe(1);
     expect(b.view!.you.pid).toBe(1);
     expect(a.firstHadFog && b.firstHadFog).toBe(true);
+    // "Starting the match..." is over: it must not be there when they leave the match for the menu.
+    expect([ann.state.lobbyLeft, bo.state.lobbyLeft]).toEqual([null, null]);
 
     // Commands go out as CMD frames and come back acked in the snapshots.
     b.t.send(stick(1024));

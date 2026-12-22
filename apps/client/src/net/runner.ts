@@ -2,12 +2,14 @@
 // for one player, exactly like the M2 server's match worker will (§21.5, §22.2). DOM-free: it runs
 // inside the module Web Worker (localWorker.ts) or, as a fallback/test harness, on the main thread.
 //
+// Once the player is out, the views are those of whoever they watch (net/spectate.ts, §13.10).
+//
 // Clock: fixed 20 Hz × speed with catch-up (at most MAX_CATCHUP ticks per wake; a longer stall drops
 // the backlog instead of fast-forwarding). One SNAPSHOT per wake: normally one tick; when several
 // ticks run in one wake, only the last builds a view and the earlier ticks' (filtered) events are
 // prepended to it (D-CLIENT-5).
 import { Sim, TICK_MS } from '@fallpoint/shared';
-import { buildMatchInfo, buildView, createViewerState, filterEvents, type ViewEvent, type ViewerState } from '@fallpoint/shared/net/index';
+import { buildMatchInfo, createViewerState, seatEvents, seatOf, seatView, type ViewEvent, type ViewerState } from '@fallpoint/shared/net/index';
 import { attachLocalBots } from './bots';
 import type { FromWorker, LocalMatchConfig, ToWorker } from './protocol';
 import { infoTransferables, viewTransferables } from './protocol';
@@ -108,12 +110,11 @@ export class LocalMatchRunner {
     if (this.stopped || n <= 0) return;
     const carried: ViewEvent[] = [];
     const w = this.sim.world;
-    const pid = this.config.you;
-    const team = w.players[pid].team;
+    const { you } = this.config;
     try {
       for (let i = 0; i < n; i++) {
-        const events = this.sim.step();
-        if (i < n - 1 && events.length) for (const e of filterEvents(w, pid, team, events)) carried.push(e);
+        this.sim.step();
+        if (i < n - 1) for (const e of seatEvents(w, you, seatOf(w, you))) carried.push(e);
       }
     } catch (e) {
       this.fail(e);
@@ -131,7 +132,9 @@ export class LocalMatchRunner {
   }
 
   private emitView(carried: ViewEvent[]): void {
-    const view = buildView(this.sim.world, this.config.you, this.viewer);
+    const w = this.sim.world;
+    const { you } = this.config;
+    const view = seatView(w, you, seatOf(w, you), this.viewer);
     if (carried.length) view.events = carried.concat(view.events);
     // The post-match summary is big and never changes: post it once (the client keeps it).
     if (view.you.summary) {

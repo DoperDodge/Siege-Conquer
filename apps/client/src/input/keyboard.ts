@@ -14,7 +14,7 @@ import { finaleCovers } from '../game/finale';
 import type { AbilitySlot } from '../game/intents';
 import { spcPowers } from '../game/powers';
 import type { ControlPreset } from '../game/settings';
-import type { InputMode } from '../game/state';
+import { lookOnly, type InputMode } from '../game/state';
 import { MODIFIER_CODES, actionDef, compileBindings, parseChord, resolveKey, type ActionId, type CompiledBindings, type KeyResolution } from './bindings';
 import { PICK_SLOP_CSS, hasUnitSelection, pickAt, shiftHeld, type InputContext } from './context';
 
@@ -60,6 +60,9 @@ const ABILITY_FOR: Partial<Record<ActionId, AbilitySlot>> = {
   unit_ability_x: 'X',
   unit_ability_c: 'C',
 };
+
+/** What else a key does while you watch somebody (§13.10): the camera, the menus and the chat. */
+const WATCH_KEYS: ReadonlySet<ActionId> = new Set<ActionId>(['camera_follow', 'snap_commander', 'jump_core', 'jump_alert', 'tactical_view', 'scoreboard', 'chat_team', 'chat_all', 'cancel', 'menu']);
 
 const isShiftCode = (code: string) => code === 'ShiftLeft' || code === 'ShiftRight';
 
@@ -136,7 +139,7 @@ export class KeyboardAdapter {
       if (r?.action === 'cancel') return true;
     }
     // Classic: the open tab's cameo letters work directly (§17.2), unless the key's own action applies right now.
-    if (st.preset === 'classic' && !k.ctrl && !k.alt && !b.heldCodes.has(k.code)) {
+    if (st.preset === 'classic' && !lookOnly(st) && !k.ctrl && !k.alt && !b.heldCodes.has(k.code)) {
       const letter = letterOf(k);
       if (letter && (!r || !this.applies(r.action)) && this.tabHasHotkey(letter)) {
         if (!k.repeat) this.ctx.emit({ t: 'QuickBuild', letter });
@@ -236,6 +239,17 @@ export class KeyboardAdapter {
     }
     // Looking around after the end (§3.3): the camera, the menus and the chat.
     if (st.finale && (r.group >= 0 || (a !== 'cancel' && a !== 'menu' && a !== 'chat_team' && a !== 'chat_all' && a !== 'scoreboard' && a !== 'tactical_view'))) return;
+    // Out of the match (§13.10): Q and E go through the players you may watch, 1 to 0 pick one off the list.
+    if (st.spectate) {
+      if (r.group >= 0) {
+        const o = this.ctx.client.view?.you.spectate?.options[(r.group + 9) % 10];
+        if (o) emit({ t: 'Spectate', player: o.player });
+        return;
+      }
+      if (a === 'ability_q') return emit({ t: 'Spectate', step: -1 });
+      if (a === 'ability_e') return emit({ t: 'Spectate', step: 1 });
+      if (!WATCH_KEYS.has(a)) return;
+    }
     if (r.group >= 0) return this.group(r.group, k, shift);
     const tab = TAB_FOR[a];
     if (tab) return emit({ t: 'SidebarTab', tab });

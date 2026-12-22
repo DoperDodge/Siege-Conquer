@@ -185,6 +185,8 @@ export interface Player {
   controlGroups: number[][];
   cameraX: number;
   cameraY: number;
+  /** Out of the match (§13.10): the player picked to watch, −1 = whoever comes first, null = nothing picked yet. */
+  watch: number | null;
 
   dropPick: { x: number; y: number; lockTick: number } | null;
   /** Where the drop resolution put this player's Core (top-left tile, §4.3) and the tick its pod hits the ground (§4.4). */

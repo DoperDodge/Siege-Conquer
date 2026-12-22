@@ -3,9 +3,10 @@
 //    emitted only when they change (the controller keeps the last vector);
 //  - camera panning from held arrow keys (optional WASD in Classic) and the screen edge (mouse only,
 //    Settings.edgePanSpeed; 0 turns edge panning off), scaled by dt and by the zoom so the map moves
-//    at the same screen speed at every zoom level. After the end (§3.3) there is no ship to fly, so the
-//    flight keys pan too, twice as fast with Boost.
+//    at the same screen speed at every zoom level. Out of the match (§13.10) or after the end (§3.3) there
+//    is no ship to fly, so the flight keys pan too, twice as fast with Boost.
 import { finaleCovers } from '../game/finale';
+import { lookOnly } from '../game/state';
 import { cssPx, type InputContext } from './context';
 import type { HoverTracker } from './hover';
 import type { Joystick } from './joystick';
@@ -47,7 +48,7 @@ export class ContinuousOutput {
   }
 
   private flight(): void {
-    if (this.ctx.st.finale) return this.send(0, 0, false);
+    if (lookOnly(this.ctx.st)) return this.send(0, 0, false);
     let x: number;
     let y: number;
     let boost: boolean;
@@ -83,7 +84,7 @@ export class ContinuousOutput {
     let px = k.x;
     let py = k.y;
     let fast = 1;
-    if (st.finale) {
+    if (lookOnly(st)) {
       const f = this.keyboard.fly(this.fly);
       px = Math.sign(px + f.x);
       py = Math.sign(py + f.y);

@@ -64,7 +64,7 @@ export interface OnlineState {
   /** WELCOME.rejoin: a running match this session holds a seat in. */
   rejoin: RejoinInfo | null;
   lobby: LobbyState | null;
-  /** Why we last left a lobby (cleared when another lobby state arrives). */
+  /** Why we last left a lobby (cleared when another lobby state arrives, or the match it started). */
   lobbyLeft: LobbyLeftReason | null;
   lobbies: LobbyRow[] | null;
   /** Our seat (the last MATCH_START), kept across reconnects; null when not in a match. */
@@ -491,7 +491,7 @@ export class OnlineService {
         this.rejoinAttempts = 0;
         // A new stream starts: frames buffered for another match are useless.
         if (this.st.match?.matchId !== m.matchId) this.frameBuf = [];
-        this.set({ match: { matchId: m.matchId, playerId: m.playerId }, rejoining: false, gone: null, rejoin: null, lobby: null, handoff: null });
+        this.set({ match: { matchId: m.matchId, playerId: m.playerId }, rejoining: false, gone: null, rejoin: null, lobby: null, lobbyLeft: null, handoff: null });
         break;
       }
       case 'HANDOFF_CODE':

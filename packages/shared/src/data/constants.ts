@@ -426,6 +426,8 @@ export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8
 /** Post-match stats sampling (§3.3): income/army history and map control every 10 s; a territory frame for the
  * conquest timelapse (§13.1) every 30 s, on cells of up to 1/128 of the map's longer side (D-BR-20). */
 export const STATS = { sampleSec: 10, timelapseSec: 30, timelapseMaxCells: 128 };
+/** Spectating (§13.10): a player who falls keeps their own view this long, to see the base go (EXT, D-BR-28). */
+export const SPECTATE = { holdSec: 5 };
 export const RELAUNCH = { availableSec: 600, cost: { cash: 2500, materials: { steel: 150 } }, prepSec: 20, flightSec: 10, minDistFromEnemyCore: 30, impactDamage: 500, cooldownSec: 600 };
 export const SUPERWEAPON = { firstChargeSec: 480, rechargeSec: 420, launchWarnSec: 5, detectPingError: 16 };
 

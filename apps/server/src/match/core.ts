@@ -6,29 +6,24 @@
 // It is synchronous and clock-free: MatchRunner (runner.ts) drives it in real time inside a worker thread and
 // tests drive it directly. Everything that changes the world goes through sim commands, so a snapshot plus the
 // log of human and presence commands since it reproduces the match exactly: restored bots re-decide the same.
-import { TICK_MS, type Command, type MatchInit, type SimEvent } from '@fallpoint/shared';
-import { attachBotInstances, attachBots, type Bot } from '@fallpoint/shared/ai/runner';
+//
+// Players who are out watch someone else (net/spectate.ts, §13.10), some of them with the lobby's delay: past.ts.
+import { TICK_MS, TICK_RATE, type Command, type MatchInit, type SimEvent } from '@fallpoint/shared';
+import { attachBots, type Bot } from '@fallpoint/shared/ai/runner';
 import { NET } from '@fallpoint/shared/data/net';
 import { buildMatchInit, encodeMatchInit, initialLayers, type MapLayers } from '@fallpoint/shared/net/matchinit';
 import { SnapshotEncoder } from '@fallpoint/shared/net/snapshot';
-import { buildView, createViewerState, filterEvents, resyncViewer, type ViewEvent, type ViewerState } from '@fallpoint/shared/net/view';
+import { seatEvents, seatOf, seatView, type Seat } from '@fallpoint/shared/net/spectate';
+import { createViewerState, filterEvents, resyncViewer, type ViewEvent, type ViewerState } from '@fallpoint/shared/net/view';
 import { Sim } from '@fallpoint/shared/sim/sim';
-import { makeSnapshot, serializeMatch, type MatchSnapshot } from './persistence';
+import { PastMatch, Replay } from './past';
+import { makeSnapshot, serializeMatch, type LogBatch, type LogEntry, type MatchSnapshot } from './persistence';
 
 export interface MatchSetup {
   matchId: string;
   init: MatchInit;
   /** Player ids seated by humans (every other player is a server bot). */
   humans: number[];
-}
-
-/** One logged command: applied in the step that starts at `tick` (world.tick before the step). */
-export type LogEntry = [tick: number, pid: number, cmd: Command];
-
-/** A flushed slice of the command log: every entry with tick < `to`; all ticks before `to` have run. */
-export interface LogBatch {
-  to: number;
-  e: LogEntry[];
 }
 
 export interface CoreSink {
@@ -70,6 +65,8 @@ export class MatchCore {
   readonly id: string;
   readonly sim: Sim;
   readonly bots: Bot[];
+  /** What delayed spectators see; null in a match that has none. The runner keeps it supplied. */
+  readonly past: PastMatch | null;
   private readonly state: CoreState;
   private readonly layers: MapLayers;
   private readonly conns = new Map<number, Conn>();
@@ -80,6 +77,8 @@ export class MatchCore {
   /** Humans who must connect by a tick (match start, restore) or be marked offline. */
   private readonly joinBy = new Map<number, number>();
   private log: LogEntry[] = [];
+  /** Somebody looks at `past`, or is about to. */
+  private lookedBack = false;
   /** Bytes sent per connection kind (stats). */
   bytesOut = 0;
 
@@ -90,6 +89,10 @@ export class MatchCore {
     this.state = state;
     const w = sim.world;
     this.layers = initialLayers(w.mapDef.id, w.seed);
+    // Only a match that goes on without one of its people, and with another, has anyone to hide the present from.
+    const { spectators, spectatorDelaySec: delay } = w.settings;
+    const teams = new Set(w.players.map((p) => p.team)).size;
+    this.past = spectators && delay > 0 && state.humans.length > 1 && teams > 2 ? new PastMatch(delay * TICK_RATE) : null;
   }
 
   /** Start a new match. Every human gets the join grace to connect. */
@@ -117,11 +120,16 @@ export class MatchCore {
    * was saved get the join grace to reconnect before they are marked offline.
    */
   static restore(snap: MatchSnapshot<CoreState>, batches: LogBatch[], sink: CoreSink): MatchCore {
-    const sim = Sim.fromWorld(snap.world);
-    attachBotInstances(sim, snap.bots);
-    const core = new MatchCore(sim, snap.bots, snap.extra, sink);
-    core.replay(batches);
-    const w = sim.world;
+    const run = new Replay(snap);
+    const core = new MatchCore(run.sim, run.bots, snap.extra, sink);
+    let to = run.tick;
+    for (const b of batches) {
+      run.feed(b);
+      to = Math.max(to, b.to);
+    }
+    // No frames are sent for ticks that have run before.
+    while (run.tick < to) core.afterStep(run.step());
+    const w = run.sim.world;
     for (const pid of core.state.humans) if (w.players[pid].connected) core.joinBy.set(pid, w.tick + JOIN_GRACE_TICKS);
     return core;
   }
@@ -223,17 +231,18 @@ export class MatchCore {
     this.sticks.clear();
     for (const c of this.conns.values()) c.ack = c.received;
 
-    const events = this.sim.step();
-    this.afterStep(events);
-
+    this.afterStep(this.sim.step());
     const tick = w.tick;
+    if (this.ended) this.past?.close();
+    else this.past?.follow(tick, this.lookedBack);
+
+    this.lookedBack = false;
     for (const c of this.conns.values()) {
+      const seat = this.seat(c.pid);
+      if (seat.wants > 0) this.lookedBack = true;
       const every = c.weak ? NET.weakSnapshotEveryTicks : NET.snapshotEveryTicks;
-      if ((tick + c.pid) % every === 0) this.sendSnapshot(c, false);
-      else if (events.length) {
-        const f = filterEvents(w, c.pid, w.players[c.pid].team, events);
-        for (const e of f) c.carried.push(e);
-      }
+      if ((tick + c.pid) % every === 0) this.sendSnapshot(c, seat, false);
+      else for (const e of seatEvents(w, c.pid, seat)) c.carried.push(e);
     }
   }
 
@@ -284,25 +293,9 @@ export class MatchCore {
     if (this.state.endedTick < 0 && w.phase === 'ended') this.state.endedTick = w.tick;
   }
 
-  /** Replay logged commands from the snapshot tick up to the last flushed tick (no frames are sent). */
-  private replay(batches: LogBatch[]): void {
-    const w = this.sim.world;
-    let to = w.tick;
-    const entries: LogEntry[] = [];
-    for (const b of batches) {
-      to = Math.max(to, b.to);
-      for (const e of b.e) if (e[0] >= w.tick) entries.push(e);
-    }
-    let k = 0;
-    while (w.tick < to) {
-      const t = w.tick;
-      while (k < entries.length && entries[k][0] < t) k++; // out of order: can't happen with an ordered log
-      while (k < entries.length && entries[k][0] === t) {
-        const [, pid, cmd] = entries[k++];
-        this.sim.command(pid, cmd);
-      }
-      this.afterStep(this.sim.step());
-    }
+  /** Whose eyes a player looks through: their own while they are in the match. */
+  private seat(pid: number): Seat {
+    return seatOf(this.sim.world, pid, this.past?.reaches(this.tick) ? this.past : null);
   }
 
   private viewer(pid: number): ViewerState {
@@ -315,19 +308,18 @@ export class MatchCore {
     const w = this.sim.world;
     const viewer = this.viewer(c.pid);
     const alerts = this.state.alerts[c.pid].filter((a) => w.tick - a.tick <= ALERT_TICKS).map((a) => a.e);
-    const init = buildMatchInit(w, viewer, this.layers, { chat: this.state.chat[c.pid].slice(), alerts });
+    const init = buildMatchInit(w, c.pid, viewer, this.layers, { chat: this.state.chat[c.pid].slice(), alerts });
     this.out(c, encodeMatchInit(init));
-    this.sendSnapshot(c, true);
+    this.sendSnapshot(c, this.seat(c.pid), true);
   }
 
-  private sendSnapshot(c: Conn, full: boolean): void {
-    const w = this.sim.world;
+  private sendSnapshot(c: Conn, seat: Seat, full: boolean): void {
     const viewer = this.viewer(c.pid);
     if (full || c.encoder.needsFull) {
       resyncViewer(viewer);
       c.encoder.reset();
     }
-    const view = buildView(w, c.pid, viewer);
+    const view = seatView(this.sim.world, c.pid, seat, viewer);
     if (full) view.events = []; // a fresh stream: recent chat and alerts came with MATCH_INIT
     else if (c.carried.length) view.events = c.carried.concat(view.events);
     c.carried = [];

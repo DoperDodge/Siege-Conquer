@@ -9,9 +9,12 @@
 // prototypes. Before serializing, the graph is walked once: every class instance must be of a registered
 // class (an unknown class or a function throws, with its path, instead of restoring wrongly later). The
 // instances are serialized alongside the snapshot, so restore just puts their prototypes back.
+//
+// Between snapshots, the log of human and presence commands is stored in small batches.
 import { deserialize, serialize } from 'node:v8';
 import { gunzipSync, gzip as gzipCb, constants as zlibConstants } from 'node:zlib';
 import { promisify } from 'node:util';
+import type { Command } from '@fallpoint/shared';
 import { Bot } from '@fallpoint/shared/ai/bot';
 import { Rng } from '@fallpoint/shared/math/prng';
 import { MinHeap } from '@fallpoint/shared/sim/nav/heap';
@@ -154,6 +157,23 @@ export function restoreMatch<Extra>(blob: Uint8Array): MatchSnapshot<Extra> {
     Object.setPrototypeOf(packed.instances[i], cls.prototype);
   }
   return snap;
+}
+
+/** One logged command: applied in the step that starts at `tick` (world.tick before the step). */
+export type LogEntry = [tick: number, pid: number, cmd: Command];
+
+/** A flushed slice of the command log: every entry with tick < `to`; all ticks before `to` have run. */
+export interface LogBatch {
+  to: number;
+  e: LogEntry[];
+}
+
+export function encodeLogBatch(b: LogBatch): Uint8Array {
+  return serialize(b);
+}
+
+export function decodeLogBatch(bytes: Uint8Array): LogBatch {
+  return deserialize(bytes) as LogBatch;
 }
 
 /** Build the snapshot header around a world, its bots and the core's extra state. */

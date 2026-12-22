@@ -65,7 +65,8 @@ The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBB
 - Lobby state lives in the owning instance's memory, mirrored to the store (`fp:lobby:<id>` with a 60 s
   TTL refreshed every 20 s, `fp:code:<code>`, the `fp:lobbies` set) under a lease, so the browser lists
   every instance's lobbies and a redeploy keeps them (D-NET-17). Details: D-NET-11.
-- No joining a running match (it's a battle royale); spectators are M3+.
+- No joining a running match (it's a battle royale). Players who are out keep their seat and watch (§6);
+  the lobby's own spectator slots are still to come (M3e).
 - **Quick Play** (`QUICK_PLAY {mode: royale|classic|duel}`, D-NET-21) puts the player in the fullest open
   Quick Play lobby of that mode on this instance, or opens one (public, Random map, Normal fill bots,
   up to 8 players, Duel 2). It starts when full or when every human in it is ready (5 s countdown), or
@@ -135,6 +136,15 @@ every client in a bot match and asserts that each unit, structure, projectile an
 the client's own or allied, or visible to the client's team at that tick (ghosts must match a structure
 the team has seen).
 
+**Spectating (§13.10, D-BR-28).** A player who is out gets somebody else's view: the snapshot is what
+`buildView` gives the player in `you.pid`, live or some time back (D-NET-25), so a spectator never knows
+more than that player does. `you.spectate` is `null` while they play and once the match is over, else
+`{placement, behind, until, options}`: the spectator's own placement, how many ticks behind the match this
+view is, the tick their own view gives way (0 = it has, or there is nobody to watch), and whom they may
+watch as `{player, behind}`, the default first. `spectate {player}` picks one of them. Of their other
+commands only `chat`, `camera`, `ping_mark` and `presence` count. Chat of a player whose whole team is out
+reaches only others who are out.
+
 ## 7. Disconnects and reconnection (§22.4)
 
 - A dropped socket marks the player `connected: false` (everyone sees LINK LOST). The match keeps
@@ -186,6 +196,7 @@ the team has seen).
 - **Drill:** `pnpm --filter @fallpoint/server drill` runs two built server processes against one Redis,
   plays a match on the first, SIGTERMs it and checks both players resume on the second within 5 s at a
   tick no earlier than the last one they saw (measured: ~0.6 s including the client's 0.5 s backoff).
+- The same snapshots and log also feed the copy of the match that delayed spectators see (D-NET-25).
 
 ## 9. Message catalog
 
@@ -222,7 +233,7 @@ The plan's message table (§22.2) maps onto these frames: every client game mess
 `DROP_PHASE` and `DROP_RESULT` ride inside each `SNAPSHOT` (events, phase and private state). The
 client's `ACK` isn't needed (D-NET-2).
 
-The battle-royale messages map like this (view version 5):
+The battle-royale messages map like this:
 
 | Plan message | Where it travels |
 |---|---|
@@ -233,6 +244,7 @@ The battle-royale messages map like this (view version 5):
 | Battle Smoke | `you.smoke` (`{x, y, untilTick}`, the same list for every player) |
 | Sweep | `you.sweepReadyTick`; the reveal itself is ordinary vision |
 | `ELIMINATED` | the `eliminated` event (player, by, placement), sent at the end of the tick so same-tick eliminations carry their final, net-worth-ranked placements; the eliminated player also gets a `#N OF M` banner |
+| Spectating | the `spectate` command; `you.pid` (whose view this is) and `you.spectate` (§6) |
 | Relics | `you.relics` (slots), `you.chronoUntil` / `you.naniteUntil` (running effects); a Relic Site with Sentinels on guard carries `SF.ARMED`; strikes, cloaks and summons arrive as fx and ordinary entities |
 | Core Relaunch | `you.relaunch` (`{stage, untilTick, tx, ty}`), `you.relaunchReadyTick`, `you.relaunchFree`; the Core carries `SF.THRUSTERS` during the prep (anyone who sees it) and `SF.FLYING` in flight (only its owner gets it then) |
 | Cloak Field | `SF.CLOAKED` on your own cloaked structures; nobody else is sent them |

@@ -5,6 +5,7 @@ import { locatorTick } from '../royale/locator';
 import { relaunchTick } from '../royale/relaunch';
 import { relicsTick } from '../royale/relics';
 import { battleSmokeTick } from '../royale/smoke';
+import '../royale/spectate'; // registers the `spectate` command
 import { statsTick } from '../royale/stats';
 import { mostWantedTick } from '../royale/wanted';
 import type { World } from '../types';

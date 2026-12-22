@@ -164,6 +164,13 @@ export function isOreAt(client: GameClient, wx: number, wy: number): boolean {
   return !client.fog || client.fog[i] !== FOG_SHROUD;
 }
 
+/** With nothing of yours to select (`lookOnly`), a click or tap on the whole map goes there (§18.4 "tap to jump"). */
+export function goThere(ctx: InputContext, wx: number, wy: number): void {
+  if (ctx.st.camera.zoom > 0) return;
+  ctx.emit({ t: 'PanTo', x: wx, y: wy });
+  ctx.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: false });
+}
+
 /** Index of the pending (unconfirmed) plan ghost covering a world point, or −1. */
 export function pendingGhostAt(st: ClientState, wx: number, wy: number): number {
   const pl = st.placement;

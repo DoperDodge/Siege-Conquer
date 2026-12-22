@@ -1,12 +1,11 @@
 // MatchRunner: runs one MatchCore in real time (20 ticks/s) and handles its persistence cadence (§22.4):
-// the command log is flushed every 250 ms and a snapshot is written at boot, then every 15 s. It speaks a small message
-// protocol (ToMatch / FromMatch) so the same code runs inside a worker thread (worker.ts, production) or
-// inline on the main thread (tests, tsx dev), see host.ts.
-import { serialize, deserialize } from 'node:v8';
+// the command log is flushed every 250 ms and a snapshot is written at boot, then every 15 s. Both also feed the copy of
+// the match that delayed spectators watch (past.ts). It speaks a small message protocol (ToMatch / FromMatch) so the same
+// code runs inside a worker thread (worker.ts, production) or inline on the main thread (tests, tsx dev), see host.ts.
 import { TICK_MS, type Command } from '@fallpoint/shared';
 import { NET } from '@fallpoint/shared/data/net';
-import { MatchCore, type CoreState, type LogBatch, type MatchSetup } from './core';
-import { compressMatch, restoreMatch } from './persistence';
+import { MatchCore, type CoreState, type MatchSetup } from './core';
+import { compressMatch, decodeLogBatch, encodeLogBatch, restoreMatch } from './persistence';
 
 /** How a runner starts: a new match, or a saved one (snapshot blob + log batches in order). */
 export type MatchBoot =
@@ -95,14 +94,6 @@ export function transferOf(bytes: Uint8Array): ArrayBuffer[] {
   return buf instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buf.byteLength ? [buf] : [];
 }
 
-export function encodeLogBatch(b: LogBatch): Uint8Array {
-  return serialize(b);
-}
-
-export function decodeLogBatch(bytes: Uint8Array): LogBatch {
-  return deserialize(bytes) as LogBatch;
-}
-
 export class MatchRunner {
   private core: MatchCore | null = null;
   private cfg: RunnerConfig = DEFAULT_RUNNER_CONFIG;
@@ -126,6 +117,11 @@ export class MatchRunner {
 
   get match(): MatchCore | null {
     return this.core;
+  }
+
+  /** Is there a use for snapshots and the log: a store, or spectators who may look back? */
+  private get saves(): boolean {
+    return this.cfg.persist || !!(this.core?.past && !this.core.ended);
   }
 
   handle(msg: ToMatch): void {
@@ -170,7 +166,7 @@ export class MatchRunner {
     this.out({ t: 'ready', tick: this.core.tick, restored: boot.kind === 'restore', humans: [...this.core.humans] });
     // Saved at once: a new match can then be restored from its first tick if this instance dies, and a
     // restored match never has to replay its log again.
-    if (this.cfg.persist) void this.snapshot();
+    if (this.saves) void this.snapshot();
     this.anchor = now;
     this.ticks = 0;
     this.wake();
@@ -196,8 +192,8 @@ export class MatchRunner {
   private housekeeping(): void {
     const core = this.core!;
     const now = this.clock.now();
-    if (this.cfg.persist && now - this.lastFlush >= this.cfg.logFlushMs) this.flushLog();
-    if (this.cfg.persist && !this.snapping && now - this.lastSnap >= this.cfg.snapshotIntervalMs) void this.snapshot();
+    if (this.saves && now - this.lastFlush >= this.cfg.logFlushMs) this.flushLog();
+    if (this.saves && !this.snapping && now - this.lastSnap >= this.cfg.snapshotIntervalMs) void this.snapshot();
     if (now - this.lastStats >= this.cfg.statsIntervalMs) {
       this.lastStats = now;
       const sorted = this.tickMs.slice().sort((a, b) => a - b);
@@ -226,8 +222,10 @@ export class MatchRunner {
     const core = this.core!;
     this.lastFlush = this.clock.now();
     const batch = core.takeLog();
-    this.logBatches++;
     const bytes = encodeLogBatch(batch);
+    core.past?.add(bytes, batch.to);
+    if (!this.cfg.persist) return;
+    this.logBatches++;
     this.out({ t: 'log', batch: bytes, to: batch.to }, transferOf(bytes));
   }
 
@@ -242,7 +240,8 @@ export class MatchRunner {
       const logBatches = this.logBatches;
       const raw = core.save(Date.now());
       const blob = await compressMatch(raw);
-      this.out({ t: 'snap', tick, blob, logBatches }, transferOf(blob));
+      if (!core.ended) core.past?.keep(tick, blob);
+      if (this.cfg.persist) this.out({ t: 'snap', tick, blob, logBatches }, transferOf(blob));
     } catch (e) {
       // A failed snapshot is logged; the match goes on and the next interval tries again.
       this.out({ t: 'error', message: `snapshot failed: ${(e as Error).message}` });

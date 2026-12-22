@@ -108,13 +108,13 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-canvas-host { position: absolute; inset: 0; overflow: hidden; }
 .fp-chat {
   position: absolute; left: calc(var(--px) * 8 + var(--safe-l)); bottom: calc(var(--px) * 40 + var(--safe-b)); z-index: 11;
-  display: flex; align-items: center; gap: calc(var(--px) * 3);
+  display: flex; align-items: center; gap: calc(var(--px) * 3); max-width: calc(100% - var(--px) * 16 - var(--safe-l) - var(--safe-r));
   background: var(--panel); padding: calc(var(--px) * 3);
   box-shadow: 0 calc(var(--px) * -1) 0 0 var(--edge), 0 var(--px) 0 0 var(--edge), calc(var(--px) * -1) 0 0 0 var(--edge), var(--px) 0 0 0 var(--edge);
 }
 /* Text entry needs a native input (mobile keyboards); monospace caps keeps it close to the pixel look. */
 .fp-chat input {
-  width: calc(var(--px) * 160); background: var(--bg); color: var(--white); border: 0; outline: none;
+  width: calc(var(--px) * 160); min-width: 0; background: var(--bg); color: var(--white); border: 0; outline: none;
   font: calc(var(--px) * 7) / 1 ui-monospace, monospace; text-transform: uppercase; padding: var(--px) calc(var(--px) * 2);
   -webkit-font-smoothing: none; font-smooth: never;
 }
