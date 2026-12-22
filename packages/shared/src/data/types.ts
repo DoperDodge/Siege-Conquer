@@ -156,6 +156,8 @@ export interface StructureDef {
   };
   turret?: WeaponDef;
   shield?: { radius: number; hp: number; regenPerSec: number };
+  /** EXT: mends its team's hurt units within `radius` tiles of its edge (Repair Depot, Airpad §9.2), at most `max` at once. */
+  repair?: { pctPerSec: number; radius: number; max?: number; airOnly?: boolean };
   node?: { range: number; links: number };
   buildArea?: { radiusMult: number; minSpacing?: number }; // Core Tower: { radiusMult: 0.8, minSpacing: 6 }
   produces?: string[];

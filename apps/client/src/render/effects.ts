@@ -33,7 +33,7 @@
 import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, UF, type StructureView } from '@fallpoint/shared/net/index';
+import { SF, UF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
@@ -201,6 +201,9 @@ const SHIELD: readonly number[] = [P.sky, P.skyLight, P.white];
 const GOLD: readonly number[] = [P.yellow, P.paleYellow, P.amber];
 const DUST: readonly number[] = [P.tan, P.sand, P.sandDark];
 const VIOLET: readonly number[] = [P.violet, P.lavender, P.purple];
+
+/** A unit being mended gives off a sparkle this often. */
+const MEND_MS = 160;
 
 // ------------------------------------------------------------------------------------------ pools
 interface FxAnim {
@@ -379,6 +382,7 @@ export class EffectsLayer {
   private readonly blastTex: (Texture | null)[] = new Array<Texture | null>(CORE_BLAST_FRAMES).fill(null);
   private sparkMs = 0;
   private smokeMs = 0;
+  private mendMs = 0;
   private readonly projKeys = new Map<string, string>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
@@ -927,6 +931,25 @@ export class EffectsLayer {
     }
   }
 
+  /** Units being mended by a Repair Depot or Airpad (§9.2): green sparkles rising from them. */
+  private drawMending(ctx: RenderCtx, units: readonly UnitView[], dt: number): void {
+    this.mendMs += dt;
+    if (this.mendMs < MEND_MS) return;
+    this.mendMs %= MEND_MS;
+    const { cull: c } = ctx;
+    const p = this.pos;
+    const rnd = this.rand;
+    for (const u of units) {
+      if ((u.flags & UF.MENDING) === 0 || !ctx.client.interpolatedPos(u.id, ctx.now, p)) continue;
+      if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 16) continue;
+      if (this.particles.n > this.particles.capacity / 2) return;
+      const a = ctx.art.unit(u.def);
+      const lift = a?.air ? a.altitude : 0;
+      const half = a ? (a.bx1 - a.bx0) / 2 : 4;
+      this.particles.spawn(p.x + rnd.range(-half, half), p.y - lift + rnd.range(-half, half) / 2, 0, -rnd.range(10, 18), rnd.range(450, 800), HEAL[Math.floor(rnd.next() * HEAL.length)], rnd.next() < 0.4 ? 2 : 1, 0);
+    }
+  }
+
   // ---------------------------------------------------------------------------------------- drawing
   private line(layer: SpriteLayer, x0: number, y0: number, x1: number, y1: number, color: number, dash = 0, phase = 0): void {
     this.runLayer = layer;
@@ -978,7 +1001,10 @@ export class EffectsLayer {
         decals.tex(tex, cr.x - CRATER_R, cr.y - CRATER_R);
       }
     }
-    if (snap) this.drawThrusters(ctx, snap.structures, dt);
+    if (snap) {
+      this.drawThrusters(ctx, snap.structures, dt);
+      this.drawMending(ctx, snap.units, dt);
+    }
 
     // Scorches (fading by dither levels).
     for (let i = 0; i < this.scorches.length; i++) {

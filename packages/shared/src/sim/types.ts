@@ -229,7 +229,8 @@ export type Order =
   | { k: 'enter'; target: number }
   | { k: 'unload'; x: number; y: number }
   | { k: 'build'; target: number }
-  | { k: 'repair'; target: number }
+  /** To a slot (x, y) by a Repair Depot or Airpad, and stay until whole. */
+  | { k: 'repair'; target: number; x: number; y: number }
   | { k: 'claim'; target: number }
   | { k: 'deploy' }
   | { k: 'return_home' };

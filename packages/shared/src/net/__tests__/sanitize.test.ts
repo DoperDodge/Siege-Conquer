@@ -21,6 +21,7 @@ const GOOD: Command[] = [
   { t: 'capture', units: [3], target: 7 },
   { t: 'harvest', units: [3], tile: 65535 },
   { t: 'enter', units: [3], target: 7 },
+  { t: 'repair', units: [3, 4], target: 7, queue: true },
   { t: 'unload', unit: 3, x: 5, y: 6 },
   { t: 'deploy', units: [3] },
   { t: 'ability', units: [3], ability: 'taunt', x: 1, y: 2, target: 0 },

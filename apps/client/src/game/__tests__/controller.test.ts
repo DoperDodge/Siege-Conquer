@@ -207,6 +207,29 @@ describe('GameController', () => {
     expect(t.sent.at(-1)).toMatchObject({ t: 'cmdr', priority: 9 });
   });
 
+  it('sends the hurt ones to your Repair Depot, and only aircraft to an Airpad (§9.2)', () => {
+    const { t, client, state } = setup();
+    const v = view(3);
+    v.units[1].hp = 40; // a rifleman; unit 3 is whole
+    v.units.push({ ...unit(5, 0, 'gunship', 20, 20, UF.AIR), hp: 10 });
+    v.structures.push(struct(70, 0, 'repair_depot', 20, 20, 3, 3), struct(71, 0, 'airpad', 30, 20, 3, 3), struct(72, 1, 'repair_depot', 40, 20, 3, 3), struct(73, 0, 'repair_depot', 50, 20, 3, 3, 'building'));
+    t.views.emit(v);
+    const click = (ids: number[], target: number, tx: number) => {
+      state.selection = new Set(ids);
+      t.sent.length = 0;
+      client.intents.emit({ t: 'Command', x: tx * 16 + 24, y: 20 * 16 + 24, target });
+      return t.sent;
+    };
+    expect(click([2, 3, 5], 70, 20)).toMatchObject([{ t: 'repair', units: [2, 5], target: 70 }]);
+    expect(click([2, 3, 5], 71, 30)).toMatchObject([{ t: 'repair', units: [5], target: 71 }]);
+    // Nobody hurt, nobody it mends, or it isn't finished yet: just go there.
+    expect(click([3], 70, 20)).toMatchObject([{ t: 'move', units: [3] }]);
+    expect(click([2, 3], 71, 30)).toMatchObject([{ t: 'move', units: [2, 3] }]);
+    expect(click([2], 73, 50)).toMatchObject([{ t: 'move', units: [2] }]);
+    // An enemy's Depot is a target like any other.
+    expect(click([2], 72, 40)).toMatchObject([{ t: 'attack', units: [2], target: 72 }]);
+  });
+
   it('queues units and places plans (desktop immediate, phone plan-then-confirm)', () => {
     const { t, client, state } = setup();
     client.intents.emit({ t: 'Build', id: 'rifleman', count: 5 });

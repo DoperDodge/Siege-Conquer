@@ -1085,6 +1085,16 @@ export class GameController {
       this.marker('move', i.x, i.y);
       return;
     }
+    // A Repair Depot (or, for aircraft, an Airpad): the hurt ones go there and stay until they are whole (§9.2).
+    const mend = ts && (rel === 'own' || rel === 'ally') && ts.state === 'active' && hasStructureDef(ts.def) ? structureDef(ts.def).repair : undefined;
+    if (mend) {
+      const hurt = units.filter((u) => u.hp < u.maxHp && !(u.flags & UF.COMMANDER) && (!mend.airOnly || u.flags & UF.AIR)).map((u) => u.id);
+      if (hurt.length) {
+        c.send({ t: 'repair', units: hurt, target, queue });
+        this.marker('guard', i.x, i.y);
+        return;
+      }
+    }
     const pickup = this.pickupAt(i.x, i.y);
     if (pickup) {
       c.send({ t: 'claim', units: ids, target: pickup });

@@ -157,6 +157,8 @@ function build(c: Record<string, unknown>): Command {
       return { t: 'harvest', units: ids(c.units), tile: int(c.tile, 0, TILE_MAX) };
     case 'enter':
       return { t: 'enter', units: ids(c.units), target: id(c.target) };
+    case 'repair':
+      return clean({ t: 'repair', units: ids(c.units), target: id(c.target), queue: optBool(c.queue) });
     case 'unload':
       return { t: 'unload', unit: id(c.unit), x: coord(c.x), y: coord(c.y) };
     case 'deploy':

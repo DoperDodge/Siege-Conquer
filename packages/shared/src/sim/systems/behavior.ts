@@ -1,6 +1,6 @@
 // System 4 (§21.3): unit behaviors. Orders and waypoint queues (§11.6), stances, target acquisition, Guardian
-// tethers and Repair Drones (§10.3), Engineer capture (§11.3, §13.1), transports and garrisons (§11.9), unit
-// abilities and claims (§13.2). The commander (commander.ts), Harvesters on a harvest order (harvest.ts) and
+// tethers and Repair Drones (§10.3), Engineer capture (§11.3, §13.1), transports and garrisons (§11.9), trips to a
+// Repair Depot (§9.2), unit abilities and claims (§13.2). The commander (commander.ts), Harvesters on a harvest order (harvest.ts) and
 // builders on a build order (construction.ts) are driven elsewhere.
 //
 // Contract (docs/M1-CONTRACT.md): behavior sets `u.targetId`, `u.fx.groundTarget` and `u.fx.forceTarget` and
@@ -13,6 +13,7 @@
 //   leash {x,y}      where an attack-move / patrol engagement started
 //   approach         id of the thing an approach move was issued for (stopping short of it = unreachable)
 //   lastSeen {x,y}   last seen position of an attack order's target
+//   tries            times a repair order had to push toward its Depot again
 //   pendingCast      an ability waiting until the unit is in range
 //   taunt {by,until} set by the Warden's Taunt (abilities.ts)
 //   scripted         a script (tutorial, map event, test) drives this unit: behavior leaves it alone
@@ -25,6 +26,7 @@ import { abilityCooldownLeft, castAbility } from '../abilities';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
 import { claimContested, grantPickup, ownVault } from '../pickups';
+import { inMendRange, mends } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
@@ -78,6 +80,7 @@ function resetOrderState(world: World, u: Unit): void {
   delete fx.approach;
   delete fx.lastSeen;
   delete fx.pendingCast;
+  delete fx.tries;
   setSpeedCap(u, 0);
 }
 
@@ -108,6 +111,7 @@ function startOrder(world: World, u: Unit, o: Order): void {
       u.fx.groundTarget = { x: o.x, y: o.y };
       break;
     case 'unload':
+    case 'repair':
       issueMove(world, u, o.x, o.y);
       break;
     default:
@@ -639,6 +643,26 @@ function enterTick(world: World, u: Unit, target: number): void {
   else if (r === 'there') board(world, u, host);
 }
 
+// ------------------------------------------------------------------------------------------ repairs (§9.2)
+/** Go to the slot by the Depot and stay until whole, shooting at what comes into range. */
+function repairTick(world: World, u: Unit, o: Extract<Order, { k: 'repair' }>): void {
+  const s = world.structures.get(o.target);
+  if (u.hp >= u.maxHp || !s || !mends(world, s, u)) {
+    finishOrder(world, u);
+    return;
+  }
+  fireOnTheMove(world, u);
+  if (isMoving(u) || inMendRange(s, u) || !due(world, u, BEHAVIOR.repairRetryTicks)) return;
+  // Crowded out: push in again as room opens up, but not forever.
+  const tries = ((u.fx.tries as number | undefined) ?? 0) + 1;
+  if (tries > BEHAVIOR.repairTries) {
+    finishOrder(world, u);
+    return;
+  }
+  u.fx.tries = tries;
+  issueMove(world, u, o.x, o.y);
+}
+
 /** Garrisoned infantry shoot from the building (hold-ground rules, +1 range from targeting.ts). */
 function garrisonTick(world: World, u: Unit): void {
   if (u.stance === 'hold_fire' || !unitDef(u.def).weapons.length || !canAct(u)) {
@@ -934,8 +958,10 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
       u.targetId = 0;
       if (!isMoving(u)) finishOrder(world, u);
       return;
-    case 'deploy':
     case 'repair':
+      repairTick(world, u, o);
+      return;
+    case 'deploy':
       finishOrder(world, u);
       return;
     default:
@@ -1121,6 +1147,20 @@ defineCommand('enter', (world, pid, cmd) => {
     if (!canBoard(world, u, host)) continue;
     assign(world, u, { k: 'enter', target: host.id }, false);
   }
+});
+
+defineCommand('repair', (world, pid, cmd) => {
+  const s = world.structures.get(cmd.target);
+  if (!s) return;
+  // Whole units ignore it (unless it is queued: they may be hurt by then).
+  const units = army(world, pid, cmd.units).filter((u) => !u.deployed && mends(world, s, u) && (!!cmd.queue || u.hp < u.maxHp));
+  if (!units.length) return;
+  const goals = groupGoals(units, s.x, s.y, false);
+  units.forEach((u, i) => {
+    const at = clampToMap(world, goals[i].x, goals[i].y);
+    const g = moveGoal(world, u, at.x, at.y);
+    assign(world, u, { k: 'repair', target: s.id, x: g.x, y: g.y }, !!cmd.queue);
+  });
 });
 
 defineCommand('unload', (world, pid, cmd) => {

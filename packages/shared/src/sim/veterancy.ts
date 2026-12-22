@@ -4,7 +4,7 @@
 import { COMBAT, MATERIAL_VALUE } from '../data/constants';
 import { unitDef } from '../data/registry';
 import type { Cost, MaterialId } from '../data/types';
-import { MILLI } from '../math/fixed';
+import { MILLI, secToTicks } from '../math/fixed';
 import type { Unit, World } from './types';
 import { emit, unitMaxHp } from './world';
 
@@ -62,12 +62,17 @@ export function awardXp(world: World, u: Unit, xpMilli: number): void {
   emit(world, { t: 'fx', id: 'promote', x: u.x, y: u.y, owner: u.owner, r: u.rank });
 }
 
+/** Neither hit nor firing for a few seconds (§11.5). */
+export function outOfCombat(world: World, u: Unit): boolean {
+  const quiet = secToTicks(COMBAT.outOfCombatSec);
+  return world.tick - u.lastDamagedTick >= quiet && world.tick - u.lastFiredTick >= quiet;
+}
+
 /** Out-of-combat self-repair for Elite (1%/s) and Heroic (2%/s) units. Called once per tick by deaths. */
 export function veterancySelfRepair(world: World): void {
-  const quiet = COMBAT.outOfCombatSec * 20;
   for (const u of world.units.values()) {
     if (u.rank < 2 || u.hp <= 0 || u.hp >= u.maxHp) continue;
-    if (world.tick - u.lastDamagedTick < quiet || world.tick - u.lastFiredTick < quiet) continue;
+    if (!outOfCombat(world, u)) continue;
     // regen %/s of max HP, exact over time via a milli-HP accumulator.
     const acc = (u.fx.vetAcc ?? 0) + Math.floor((u.maxHp * COMBAT.veterancy[u.rank].regen * MILLI) / 100 / 20);
     const add = Math.floor(acc / MILLI);

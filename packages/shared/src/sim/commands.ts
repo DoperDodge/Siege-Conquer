@@ -22,6 +22,8 @@ export type Command =
   | { t: 'capture'; units: number[]; target: number; queue?: boolean }
   | { t: 'harvest'; units: number[]; tile: number }
   | { t: 'enter'; units: number[]; target: number }
+  /** Hurt units go to a Repair Depot (aircraft also to an Airpad) and stay until they are whole. */
+  | { t: 'repair'; units: number[]; target: number; queue?: boolean }
   | { t: 'unload'; unit: number; x: number; y: number }
   | { t: 'deploy'; units: number[] }
   | { t: 'ability'; units: number[]; ability: string; x?: number; y?: number; target?: number }

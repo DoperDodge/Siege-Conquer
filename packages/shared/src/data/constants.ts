@@ -201,6 +201,10 @@ export const PRODUCTION = {
   maxSpeedMult: 2.5,
 };
 
+// ---------------------------------------------------------------- Unit repairs (§9.2)
+/** Repair Depots and Airpads work once every `everySec`; a full repair costs `costPct` % of the unit's price. */
+export const UNIT_REPAIR = { everySec: 1, costPct: 25 };
+
 // ---------------------------------------------------------------- Defenses (§10.1, §10.2)
 export const DEFENSES = {
   /** Shield Projector draws +20 PU/s while absorbing; 12 s reboot when broken. */
@@ -255,6 +259,9 @@ export const BEHAVIOR = {
   interactTiles: 1.5,
   /** Units board a transport within this many tiles of it. */
   boardTiles: 1.5,
+  /** Hurt units that found no room by a Repair Depot push in again this often, this many times. */
+  repairRetryTicks: 40,
+  repairTries: 5,
   /** Waypoint queue length cap per unit. */
   maxQueue: 16,
   /** Repair Drone (§10.3): beam range, heal rate, search radius around its post (tiles). */

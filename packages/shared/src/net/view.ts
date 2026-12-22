@@ -78,6 +78,8 @@ export const UF = {
   IDLE: 1 << 16,
   /** Builder currently beaming a structure (see UnitView.beam). */
   BUILDING: 1 << 17,
+  /** Being mended by a Repair Depot or Airpad (§9.2). */
+  MENDING: 1 << 18,
 } as const;
 
 /** StructureView.flags bitmask. */
@@ -884,6 +886,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (u.isCommander) flags |= UF.COMMANDER;
   if (d.move === 'air') flags |= UF.AIR;
   if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
+  if ((u.fx.mendUntil ?? 0) > tick) flags |= UF.MENDING;
   if (u.isCommander && u.boostUntil > tick) flags |= UF.BOOSTING;
   if (!still && u.mineTile >= 0) flags |= UF.MINING;
   const beam = !still && u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;

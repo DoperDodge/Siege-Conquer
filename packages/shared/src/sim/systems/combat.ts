@@ -14,6 +14,7 @@ import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { atan2Int } from '../../math/trig';
 import { damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { mainSatisfaction, satisfactionOf } from '../grid';
+import { mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, statusTick } from '../status';
 import { dist2ToRect, findTarget, firePos, inWeaponRange, isAirborne, isValidTarget, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
@@ -350,14 +351,14 @@ function unitFire(world: World, u: Unit): void {
 }
 
 // ------------------------------------------------------------------------------------------ structures
-type Role = 'turret' | 'shield' | 'pd' | 'mender' | 'mine' | null;
+type Role = 'turret' | 'shield' | 'pd' | 'mender' | 'repair' | 'mine' | null;
 const roles = new Map<string, Role>();
 function roleOf(def: string): Role {
   let r = roles.get(def);
   if (r === undefined) {
     const d = structureDef(def);
     const f = d.flags ?? [];
-    r = d.turret ? 'turret' : d.shield ? 'shield' : f.includes('pointDefense') ? 'pd' : f.includes('landmine') ? 'mine' : d.id === 'mender' || f.includes('mender') ? 'mender' : null;
+    r = d.turret ? 'turret' : d.shield ? 'shield' : f.includes('pointDefense') ? 'pd' : f.includes('landmine') ? 'mine' : d.repair ? 'repair' : d.id === 'mender' || f.includes('mender') ? 'mender' : null;
     roles.set(def, r);
   }
   return r;
@@ -699,6 +700,9 @@ export function combat(world: World): void {
         break;
       case 'mender':
         menderTick(world, s);
+        break;
+      case 'repair':
+        mendTick(world, s);
         break;
       case 'mine':
         mineTick(world, s);

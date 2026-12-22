@@ -2,10 +2,13 @@
 import '@fallpoint/shared';
 import { allUnitDefs } from '@fallpoint/shared';
 import { MASTER_COUNT, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
+import { UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
+import { HARVESTER } from '../../input/__tests__/helpers';
 import {
   CORE_BLAST_SHAKE,
   CRATER_R,
+  EffectsLayer,
   IMPACT_SHAKE,
   Particles,
   SCORCH_MS,
@@ -24,6 +27,7 @@ import {
   weaponById,
 } from '../effects';
 import { shakeOffset } from '../index';
+import { artFor, paint, renderSetup } from './helpers';
 
 describe('explosions and tracers', () => {
   it('picks the large sheet from 1.25 tiles of splash up', () => {
@@ -80,6 +84,33 @@ describe('Particles', () => {
     expect(p.x[0]).toBeCloseTo(5, 5);
     p.step(600);
     expect(p.n).toBe(0);
+  });
+});
+
+describe('units being mended (§9.2)', () => {
+  it('sparkle green while a Repair Depot works on them, and only then', () => {
+    const lib = artFor(['core', 'rifleman', 'harvester', 'commander_t1']);
+    const f = renderSetup(lib);
+    const e = new EffectsLayer();
+    const green = [P.brightGreen, P.leaf, P.paleLime];
+    const mend = (on: boolean, frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        f.push((v) => {
+          const u = v.units.find((x) => x.id === HARVESTER)!;
+          u.flags = on ? u.flags | UF.MENDING : u.flags & ~UF.MENDING;
+        });
+        e.draw(f.rc, [], 0);
+      }
+      return paint(e.layer.container);
+    };
+    expect(mend(false, 20).count()).toBe(0);
+    const p = mend(true, 20);
+    // Around the Harvester at tile (14, 12), rising from it; nothing at the riflemen.
+    expect(p.within(14 * 16 - 8, 12 * 16 - 24, 15 * 16 + 8, 13 * 16 + 8, green)).toBeGreaterThan(2);
+    expect(p.within(12 * 16 - 8, 9 * 16, 13 * 16 + 7, 11 * 16, green)).toBe(0);
+    expect(mend(false, 20).count()).toBe(0);
+    e.destroy();
+    lib.destroy();
   });
 });
 
