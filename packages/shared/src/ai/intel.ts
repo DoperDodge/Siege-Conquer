@@ -106,10 +106,9 @@ export function updateIntel(world: World, p: Player, st: Intel, narrow: boolean)
   }
   if (world.phase === 'grace') {
     for (const v of seenVeils(world, p.team)) {
-      const owner = world.structures.get(v.coreId)?.owner ?? -1;
-      if (owner < 0 || seen.has(owner)) continue;
-      st.fixes.set(owner, { player: owner, x: v.x, y: v.y, r: 0, tick: world.tick });
-      seen.add(owner);
+      if (seen.has(v.owner)) continue;
+      st.fixes.set(v.owner, { player: v.owner, x: v.x, y: v.y, r: 0, tick: world.tick });
+      seen.add(v.owner);
     }
   }
   // An exact spot in plain sight without a Core on it: it moved (or was never there).

@@ -19,6 +19,7 @@ import {
   isStealthed,
   registerShroudProvider,
   seenVeils,
+  shownVeils,
   teamFogStates,
   tileExplored,
   tileVisible,
@@ -525,8 +526,12 @@ describe('Grace Veils (§5.1)', () => {
     expect(veilsSeen(w, 0).has(core.id)).toBe(true);
     expect((w.cache.veilSeen as Set<number>[])[0].has(core.id)).toBe(true);
     expect(veilsSeen(w, 1).has(core.id)).toBe(false);
-    expect(seenVeils(w, 0)).toEqual([{ coreId: core.id, x: core.x, y: core.y, radius: R }]);
+    expect(seenVeils(w, 0)).toEqual([{ coreId: core.id, owner: 1, x: core.x, y: core.y, radius: R }]);
     expect(seenVeils(w, 1)).toEqual([]);
+    // What the players are shown: their own veil, and the enemy's once they have seen its edge.
+    const own = w.structures.get(w.players[0].coreId)!;
+    expect(shownVeils(w, 0)).toEqual([{ owner: 0, x: own.x, y: own.y }, { owner: 1, x: core.x, y: core.y }]);
+    expect(shownVeils(w, 1)).toEqual([{ owner: 1, x: core.x, y: core.y }]);
     expect(visibleEntities(w, 0).units.includes(intruder)).toBe(false);
 
     goLive(w);

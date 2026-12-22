@@ -242,6 +242,7 @@ The battle-royale messages map like this:
 | `EXPOSURE` | header `exposure`, the `EXPOSURE` banner and the `exposure` fx; the 60 s warning is an `exposure` alert |
 | Most Wanted | `players[].wanted` (3 min bounty window), the `MOST WANTED` banner and a `most_wanted` kill-feed entry; the 15 s reveal arrives as ordinary vision of the core |
 | Battle Smoke | `you.smoke` (`{x, y, untilTick}`, the same list for every player) |
+| Grace Veils (§5.1) | `you.veils` (`{owner, x, y}`: your team's and those whose edge it has seen; radius `MatchInfo.coreRadius`), empty once weapons are free |
 | Sweep | `you.sweepReadyTick`; the reveal itself is ordinary vision |
 | `ELIMINATED` | the `eliminated` event (player, by, placement), sent at the end of the tick so same-tick eliminations carry their final, net-worth-ranked placements; the eliminated player also gets a `#N OF M` banner |
 | Spectating | the `spectate` command; `you.pid` (whose view this is) and `you.spectate` (§6) |

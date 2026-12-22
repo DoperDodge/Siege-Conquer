@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '@fallpoint/shared';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/view';
-import { canSee, teamCanSee, tileExplored, tileVisible } from '@fallpoint/shared/sim/visibility';
+import { canSee, teamCanSee, tileExplored, tileVisible, veilsSeen } from '@fallpoint/shared/sim/visibility';
 import { SUB_PER_TILE } from '@fallpoint/shared/math/fixed';
 import type { Unit, World } from '@fallpoint/shared/sim/types';
 import { spawnUnit } from '@fallpoint/shared/sim/world';
@@ -24,7 +24,7 @@ class SeenTracker {
 describe('MatchCore interest management', () => {
   it('never sends a client anything it cannot see (no-leak fog test, §25.1)', () => {
     const tracker = new SeenTracker();
-    const stats = { frames: 0, units: 0, structures: 0, ghosts: 0, projectiles: 0, pickups: 0, enemyUnits: 0, fogChecks: 0 };
+    const stats = { frames: 0, units: 0, structures: 0, ghosts: 0, projectiles: 0, pickups: 0, enemyUnits: 0, fogChecks: 0, ownVeils: 0, enemyVeils: 0 };
     const check = (seat: Seat, kind: 'init' | 'full' | 'delta', w: World) => {
       const pid = seat.pid;
       const team = w.players[pid].team;
@@ -50,6 +50,15 @@ describe('MatchCore interest management', () => {
         expect(ws, `structure ${s.id} not in world`).toBeDefined();
         expect(canSee(w, pid, ws!), `structure ${s.id} (${ws!.def}) sent to p${pid} but not visible`).toBe(true);
         stats.structures++;
+      }
+      for (const g of v.you.veils) {
+        expect(w.phase).toBe('grace');
+        const core = w.structures.get(w.players[g.owner].coreId)!;
+        expect(g).toEqual({ owner: g.owner, x: core.x, y: core.y });
+        if (w.players[g.owner].team !== team) {
+          expect(veilsSeen(w, team).has(core.id), `veil of p${g.owner} that team ${team} never saw`).toBe(true);
+          stats.enemyVeils++;
+        } else stats.ownVeils++;
       }
       const seen = tracker.seen.get(team)!;
       for (const g of v.ghosts) {
@@ -80,6 +89,7 @@ describe('MatchCore interest management', () => {
 
     const h = new Harness(check).start(humanMatchInit(4242), [0, 1]);
     let eye: Unit | null = null;
+    let lookout = 0;
     h.attach(0);
     h.attach(1);
     for (let i = 0; i < 6000; i++) {
@@ -95,6 +105,15 @@ describe('MatchCore interest management', () => {
         eye = spawnUnit(w, 'scout_bike', 0, c.x, c.y + 4 * SUB_PER_TILE);
       }
       if (t === 2440) eye!.hp = 0;
+      // A look at an enemy Grace Veil from outside.
+      if (t === 100) {
+        const w = h.core.world;
+        const c = w.structures.get(w.players[2].coreId)!;
+        const west = c.x > (w.map.width * SUB_PER_TILE) / 2;
+        const u = spawnUnit(w, 'scout_bike', 0, c.x + (west ? -22 : 22) * SUB_PER_TILE, c.y);
+        lookout = u.id;
+      }
+      if (t === 140) h.core.world.units.get(lookout)!.hp = 0;
       h.step();
       tracker.update(h.core.world);
     }
@@ -105,6 +124,9 @@ describe('MatchCore interest management', () => {
     expect(h.rejected).toBe(0);
     expect(stats.enemyUnits).toBeGreaterThan(100); // the armies did meet
     expect(stats.ghosts).toBeGreaterThan(0);
+    expect(stats.ownVeils).toBeGreaterThan(100);
+    expect(stats.enemyVeils).toBeGreaterThan(100); // the one seen from outside
+    expect(stats.enemyVeils).toBeLessThan(stats.ownVeils); // the others stay a secret
     expect(h.seats[1].fullSyncs).toBe(2);
     expect(h.seats[0].fullSyncs).toBe(1);
     // Weak: 5 Hz for 1000 ticks, 10 Hz otherwise (plus the FULL_SYNC).

@@ -9,6 +9,7 @@
 //    darker ramp shade); cache / vault beacons as gold diamonds.
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
+//  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
 //    placing) the Build Area edge.
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
@@ -28,6 +29,7 @@ import { buildAreaEdges } from './overlays';
 import { stringImage } from './shapes';
 import { SpriteLayer } from './sprites';
 import type { TileSource } from './tiles';
+import { veilRing } from './veil';
 
 /** Flat Tactical View color (master index) of a tile; never index 0, which is reserved for shroud. */
 export function tacticalTileColor(terrain: number, ore: number, bucket: number): number {
@@ -253,6 +255,17 @@ export class TacticalView {
         }
       }
       this.goal(ox + spot.tx * k, oy + spot.ty * k, CORE_SIZE * k, CORE_SIZE * k, bu, blink);
+    }
+
+    // Grace Veils (§5.1).
+    for (const g of view.you.veils) {
+      const cx = Math.round(ox + (g.x / SUB_PER_PX) * ppw);
+      const cy = Math.round(oy + (g.y / SUB_PER_PX) * ppw);
+      veilRing(Math.round((client.info.coreRadius * k) / bu), g.owner, view.graceEndTick - view.tick, now, st.settings.reduceFlashing, ctx.ramp(g.owner), (dx, dy, c) => {
+        const x = cx + dx * bu;
+        const y = cy + dy * bu;
+        if (x > -bu && y > -bu && x < W && y < H) this.rect(x, y, bu, bu, c);
+      });
     }
 
     // Battle Smoke (§13.7): grey markers.

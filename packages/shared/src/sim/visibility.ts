@@ -139,14 +139,22 @@ const EMPTY_SET: ReadonlySet<number> = new Set();
  * Active Grace Veils this team has seen the edge of (§5.1: the shimmering edge is drawn on the map
  * and minimap). Positions in sub-units, radius in tiles. Allocates; meant for snapshots/UI.
  */
-export function seenVeils(world: World, team: number): { coreId: number; x: number; y: number; radius: number }[] {
+export function seenVeils(world: World, team: number): { coreId: number; owner: number; x: number; y: number; radius: number }[] {
   const st = visionState(world);
   const seen = veilsSeen(world, team);
-  const out: { coreId: number; x: number; y: number; radius: number }[] = [];
+  const out: { coreId: number; owner: number; x: number; y: number; radius: number }[] = [];
   if (!st) return out;
   const radius = coreRadius(world);
-  for (const v of st.veils) if (v.team !== team && seen.has(v.coreId)) out.push({ coreId: v.coreId, x: v.x, y: v.y, radius });
+  for (const v of st.veils) if (v.team !== team && seen.has(v.coreId)) out.push({ coreId: v.coreId, owner: v.owner, x: v.x, y: v.y, radius });
   return out;
+}
+
+/** Every Grace Veil a team is shown (§5.1): its own, and the ones it has seen the edge of. Centres in sub-units. */
+export function shownVeils(world: World, team: number): { owner: number; x: number; y: number }[] {
+  const st = visionState(world);
+  if (!st) return [];
+  const seen = veilsSeen(world, team);
+  return st.veils.filter((v) => v.team === team || seen.has(v.coreId)).map((v) => ({ owner: v.owner, x: v.x, y: v.y }));
 }
 
 /** Is the tile hidden from the team by another team's Grace Veil right now (§5.1)? */

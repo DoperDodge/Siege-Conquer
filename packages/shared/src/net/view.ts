@@ -28,7 +28,7 @@ import { missingRequirement } from '../sim/tech';
 import type { MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
-import { canSee, teamFogStates, tileVisible } from '../sim/visibility';
+import { canSee, shownVeils, teamFogStates, tileVisible } from '../sim/visibility';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
 import { relaunchStageTicks } from '../sim/royale/relaunch';
@@ -37,7 +37,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 9;
+export const VIEW_VERSION = 10;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -435,6 +435,9 @@ export interface PrivateState {
   sweepReadyTick: number;
   /** Battle Smoke markers everyone sees (§13.7), fuzzed positions in sub-units. */
   smoke: { x: number; y: number; untilTick: number }[];
+  /** Grace Veils (§5.1): your team's, and those whose edge it has seen. Centres in sub-units; the radius is
+   *  `MatchInfo.coreRadius`. Empty outside the grace period. */
+  veils: { owner: number; x: number; y: number }[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
   /** Core Relaunch under way (§13.8): stage, when it ends, how long it lasts in all (ticks), landing top-left tile. */
   relaunch: { stage: 'prep' | 'flight'; untilTick: number; ticks: number; tx: number; ty: number } | null;
@@ -1263,6 +1266,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     locatorPaused: locatorStalled(world, p),
     sweepReadyTick: p.abilityReady.sweep ?? 0,
     smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
+    veils: shownVeils(world, p.team),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     relaunch: p.relaunch ? { stage: p.relaunch.stage, untilTick: p.relaunch.untilTick, ticks: relaunchStageTicks(p.relaunch.stage, p.relaunch.emergency), tx: p.relaunch.tx, ty: p.relaunch.ty } : null,
     relaunchReadyTick: p.relaunchReadyTick,

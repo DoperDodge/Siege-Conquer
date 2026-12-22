@@ -20,6 +20,7 @@ import type { GameClient } from '../game/client';
 import { effectiveScale } from '../game/layout';
 import { cameraAnchor, lookOnly } from '../game/state';
 import { landingSpotOf } from '../game/status';
+import { veilRing } from '../render/veil';
 import { STYLE, OutlineBox, drawPanel, type PanelStyle } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { radarGeom, radarToWorld, worldToRadar, type RadarGeom } from './model';
@@ -228,8 +229,14 @@ export class Radar {
     this.buf32.set(this.base32);
     const blink = Math.floor(now / 250) & 1;
     const ramp = (owner: number): RampDef => rampOf(owner >= 0 ? c.player(owner)?.color : -1);
-    // Battle Smoke (§13.7): a dithered grey puff under everything else.
     const tpx = SUB_PER_PX * PX_PER_TILE * k;
+    // Grace Veils (§5.1): rings of static, once you have seen their edge.
+    for (const g of v.you.veils) {
+      const cx = Math.floor(g.x / tpx);
+      const cy = Math.floor(g.y / tpx);
+      veilRing(Math.max(1, Math.round(c.info!.coreRadius / k)), g.owner, v.graceEndTick - v.tick, now, c.state.settings.reduceFlashing, ramp(g.owner), (dx, dy, idx) => this.plot(cx + dx, cy + dy, idx));
+    }
+    // Battle Smoke (§13.7): a dithered grey puff under everything else.
     for (const sm of v.you.smoke) {
       if (sm.untilTick <= v.tick) continue;
       const x = Math.floor(sm.x / tpx);
