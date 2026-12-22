@@ -76,6 +76,21 @@ describe('computeView (pixel zoom)', () => {
     expect(a.originY).toBe(b.originY);
   });
 
+  it('shows the camera’s point at any whole screen px asked for, in both zooms (D-CLIENT-34)', () => {
+    const at = { x: 768, y: 540 };
+    for (const zoom of [0, 1, 3, 6]) {
+      const g = computeView(createViewGeom(), 1921, 1081, 640, 480, zoom, 3, 0, at);
+      const c = computeView(createViewGeom(), 1921, 1081, 640, 480, zoom, 3);
+      expect(worldToScreen(g, 640, 480)).toEqual(at);
+      expect(worldToScreen(c, 640, 480)).toEqual({ x: 960, y: 540 });
+      // The same picture, moved: the target size stays and still covers the whole screen.
+      expect([g.rtW, g.rtH, g.scale]).toEqual([c.rtW, c.rtH, c.scale]);
+      expect(g.offX).toBeLessThanOrEqual(0);
+      expect(g.offX + g.rtW * g.scale).toBeGreaterThanOrEqual(1921);
+      expect(g.offY + g.rtH * g.scale).toBeGreaterThanOrEqual(1081);
+    }
+  });
+
   it('reports the native size of the visible world and the integer scale', () => {
     const g = computeView(createViewGeom(), 1280, 720, 0, 0, 3, 2);
     expect(nativeSizeOf(g)).toEqual({ w: 427, h: 240, scale: 3 });

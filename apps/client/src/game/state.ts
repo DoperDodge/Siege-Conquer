@@ -121,6 +121,12 @@ export interface MarkerEntry {
 export interface ClientState {
   camera: Camera;
   screen: Screen;
+  /**
+   * Where on the screen (whole physical px) the camera's point shows (D-CLIENT-34): the middle of the map the HUD
+   * leaves clear, so neither your ship nor a place you jump to ends up behind a panel. Kept by the controller; null =
+   * the screen's centre (the Orbital View and the landing, which have the whole screen).
+   */
+  focus: { x: number; y: number } | null;
   /** Current layout (auto-detected per §17.0 unless overridden in Settings). */
   layout: Layout;
   preset: ControlPreset;
@@ -191,6 +197,7 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
   return {
     camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault, tacticalPx: 0 },
     screen,
+    focus: null,
     layout,
     preset: settings.preset,
     hudScale,
@@ -234,6 +241,16 @@ export function setSelection(state: ClientState, ids: Iterable<number>): void {
   state.selection.clear();
   for (const id of ids) state.selection.add(id);
   state.selectionVersion++;
+}
+
+/** The middle of the screen in whole physical px, as render/view.ts rounds it. */
+export function screenCentre(s: Pick<Screen, 'w' | 'h'>): { x: number; y: number } {
+  return { x: Math.floor(Math.max(1, Math.floor(s.w)) / 2), y: Math.floor(Math.max(1, Math.floor(s.h)) / 2) };
+}
+
+/** The whole physical px the camera's point shows at. */
+export function cameraAnchor(st: Pick<ClientState, 'focus' | 'screen'>): { x: number; y: number } {
+  return st.focus ?? screenCentre(st.screen);
 }
 
 /**

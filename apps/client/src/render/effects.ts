@@ -22,19 +22,21 @@
 //    Strike: a beam from orbit, a ring out to its radius, explosions and a shake. Cloak Field, Comms Array Sweep,
 //    Locator pulses, Chrono Battery, Nanite Cloud, relic sites and Exile reboots: a ring out to the effect's
 //    radius plus sparkles. Cache impacts and Core Relaunch touchdowns: a shockwave, dust and a crater (the cache's
-//    smaller). Lift-off: fire and dust under the Core; thrusters warming up: smoke at its corners.
+//    smaller). Lift-off: fire and dust under the Core (landing.ts draws its pod).
+//  - Relaunch prep (§13.8 "thruster glow visible to anyone who can see it"): as long as a Core's thrusters burn, a
+//    flickering halo of light on the ground around it, flames under its front edge, sparks and smoke.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
 import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
-import { UF } from '@fallpoint/shared/net/index';
+import { SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { loopFrame, phaseOf, sheetDir } from './anim';
 import type { RenderCtx } from './context';
 import type { Beam } from './entities';
-import { annulusRuns, annulusRunsClipped, lineRuns } from './shapes';
+import { annulusRuns, annulusRunsClipped, lineRuns, stringImage } from './shapes';
 import { SpriteLayer, type Swatches } from './sprites';
 import { tileHash } from './tiles';
 
@@ -140,6 +142,47 @@ export const CRATER_R = (5 * PX_PER_TILE) / 2;
 /** Screen shakes (§4.4: 3 px → 0 over 0.6 s at impact; a Core explosion a bit less). */
 export const IMPACT_SHAKE = { amp: 3, ms: 600 } as const;
 export const CORE_BLAST_SHAKE = { amp: 2, ms: 450 } as const;
+
+// ------------------------------------------------------------------------------------------ Relaunch thrusters
+/** The halo reaches this far (px) past the Core's footprint. */
+export const GLOW_REACH = 14;
+/** Halo density per flicker frame (added to its Bayer levels) and the order the frames play in. */
+const GLOW_FLICKER: readonly number[] = [0, 3, -2];
+const GLOW_ORDER: readonly number[] = [0, 1, 0, 2];
+const GLOW_MS = 110;
+/** The four nozzles along the Core's front edge (px from its middle), and the flames under them. */
+const NOZZLES: readonly number[] = [-24, -9, 9, 24];
+const FLAME_MS = 70;
+const FLAME_COLORS = { w: P.white, y: P.paleYellow, a: P.yellow, o: P.amber, r: P.orange } as const;
+const FLAMES: readonly (readonly string[])[] = [
+  ['ywwwy', 'yywyy', 'ayyya', 'ayyya', '.aya.', '.oao.', '..o..', '..o..', '..r..'],
+  ['ywwwy', 'ayyya', 'ayyya', '.aya.', '.oao.', '..o..', '..r..', '.....', '.....'],
+  ['ywwwy', 'yyyyy', 'ayyya', '.ayao', '.aya.', '..oa.', '..o..', '.r...', '.....'],
+];
+
+/** Flicker frame 0..2 of the halo around a footprint of half-size `half` px: hot at its edge, thinning outward. */
+export function thrusterGlowImage(half: number, frame: number): IndexedImage {
+  const r = half + GLOW_REACH;
+  const w = 2 * r;
+  const px = new Uint8Array(w * w).fill(TRANSPARENT);
+  const more = GLOW_FLICKER[frame] ?? 0;
+  for (let y = 0; y < w; y++) {
+    for (let x = 0; x < w; x++) {
+      // Distance outside the footprint, 0 at its edge → 1 at the rim (rounded corners).
+      const dx = Math.max(0, Math.abs(x + 0.5 - r) - half);
+      const dy = Math.max(0, Math.abs(y + 0.5 - r) - half);
+      const q = Math.hypot(dx, dy) / GLOW_REACH;
+      if (q > 1 || BAYER4[(y & 3) * 4 + (x & 3)] >= 14 - 13 * q + more) continue;
+      px[y * w + x] = q < 0.25 ? P.amber : q < 0.6 ? P.orange : P.redOrange;
+    }
+  }
+  return { w, h: w, px };
+}
+
+/** Flicker frame 0..2 of a thruster flame (5×9), licking down from its nozzle. */
+export function thrusterFlameImage(frame: number): IndexedImage {
+  return stringImage(FLAMES[frame] ?? FLAMES[0], FLAME_COLORS);
+}
 
 // ------------------------------------------------------------------------------------------ colors
 const FIRE: readonly number[] = [P.white, P.paleYellow, P.yellow, P.amber, P.orange, P.redOrange];
@@ -322,6 +365,11 @@ export class EffectsLayer {
   private craterTex: Texture | null = null;
   /** Snapshot tick last scanned for Cores (craters). */
   private craterTick = -1;
+  /** Relaunch thrusters: the halo's and the flames' flicker frames, and the time owed to their sparks and smoke. */
+  private readonly glowTex: Texture[] = [];
+  private readonly flameTex: Texture[] = [];
+  private sparkMs = 0;
+  private smokeMs = 0;
   private readonly projKeys = new Map<string, string>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
@@ -774,6 +822,44 @@ export class EffectsLayer {
     this.addScorch(x, y, Math.min(4, r + 1), now);
   }
 
+  /** Relaunch prep: halo and flames of every Core in view whose thrusters burn, plus their sparks and smoke. */
+  private drawThrusters(ctx: RenderCtx, structures: readonly StructureView[], dt: number): void {
+    const { now, cull: c } = ctx;
+    this.sparkMs += dt;
+    this.smokeMs += dt;
+    const sparks = Math.floor(this.sparkMs / 60);
+    const puffs = Math.floor(this.smokeMs / 260);
+    this.sparkMs -= sparks * 60;
+    this.smokeMs -= puffs * 260;
+    for (const s of structures) {
+      if (s.def !== 'core' || (s.flags & SF.THRUSTERS) === 0) continue;
+      const half = (s.w * PX_PER_TILE) / 2;
+      const cx = (s.tx + s.w / 2) * PX_PER_TILE;
+      const cy = (s.ty + s.h / 2) * PX_PER_TILE;
+      const r = half + GLOW_REACH;
+      if (cx + r < c.x0 || cx - r > c.x1 || cy + r < c.y0 || cy - r > c.y1) continue;
+      if (!this.glowTex.length) {
+        for (let k = 0; k < GLOW_FLICKER.length; k++) this.glowTex.push(indexedTexture(thrusterGlowImage(half, k)));
+        for (let k = 0; k < FLAMES.length; k++) this.flameTex.push(indexedTexture(thrusterFlameImage(k)));
+      }
+      const g = ctx.st.settings.reduceFlashing ? 0 : GLOW_ORDER[Math.floor(now / GLOW_MS) % GLOW_ORDER.length];
+      this.decals.tex(this.glowTex[g], cx - r, cy - r);
+      const front = cy + half - 2;
+      for (let k = 0; k < NOZZLES.length; k++) this.layer.tex(this.flameTex[(Math.floor(now / FLAME_MS) + k * 2) % FLAMES.length], cx + NOZZLES[k] - 2, front);
+      // Never crowd out the fighting's own particles.
+      if (this.particles.n > this.particles.capacity / 2) continue;
+      const rnd = this.rand;
+      for (let k = 0; k < sparks; k++) {
+        const n = NOZZLES[Math.floor(rnd.next() * NOZZLES.length)];
+        this.particles.spawn(cx + n, front + 3, rnd.range(-28, 28), rnd.range(8, 30), rnd.range(200, 420), FIRE[1 + Math.floor(rnd.next() * 4)], 1, 0);
+      }
+      for (let k = 0; k < puffs; k++) {
+        const side = rnd.next() < 0.5 ? -1 : 1;
+        this.particles.spawn(cx + side * (half + rnd.range(0, 6)), cy + half - rnd.range(0, 10), side * rnd.range(4, 12), -rnd.range(8, 18), rnd.range(800, 1400), SMOKE[Math.floor(rnd.next() * SMOKE.length)], 2, -6);
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------------------- drawing
   private line(layer: SpriteLayer, x0: number, y0: number, x1: number, y1: number, color: number, dash = 0, phase = 0): void {
     this.runLayer = layer;
@@ -818,6 +904,7 @@ export class EffectsLayer {
         decals.tex(tex, cr.x - CRATER_R, cr.y - CRATER_R);
       }
     }
+    if (snap) this.drawThrusters(ctx, snap.structures, dt);
 
     // Scorches (fading by dither levels).
     for (let i = 0; i < this.scorches.length; i++) {
@@ -955,6 +1042,10 @@ export class EffectsLayer {
     for (const row of this.scorchTex) for (const t of row) t.destroy(true);
     this.craterTex?.destroy(true);
     this.craterTex = null;
+    for (const t of this.glowTex) t.destroy(true);
+    for (const t of this.flameTex) t.destroy(true);
+    this.glowTex.length = 0;
+    this.flameTex.length = 0;
     this.reset();
   }
 }

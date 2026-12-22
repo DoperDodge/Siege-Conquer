@@ -5,7 +5,7 @@
 // The client checks what it can see so a bad click keeps the relic and says why (the server re-checks everything
 // and answers "Unable to relaunch." / keeps the relic when it disagrees, D-BR-14). What the client can't know is
 // left to the server: enemy Cores it has never seen, structures built in the fog since it last looked.
-import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, TERRAIN, TICK_RATE, UPGRADES, relicDef, structureRole } from '@fallpoint/shared';
+import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, TERRAIN, TICK_RATE, UPGRADES, relaunchDescending, relicDef, structureRole } from '@fallpoint/shared';
 import { FOG_SHROUD, FOG_VISIBLE, SF, type MatchInfo, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { dropMask } from './drop';
 
@@ -47,6 +47,8 @@ export interface AimState extends AimTarget {
   preview: AimPreview;
   /** client.now() of the last refused fire (the reticle and the aim strip flash), 0 = none. */
   denied: number;
+  /** Core Relaunch: one is under way, so this picks its new landing spot (D-BR-16; kept up by the controller). */
+  moving: boolean;
 }
 
 /** The slice of the GameClient the rules read (tests build it from plain objects). */
@@ -73,7 +75,7 @@ export function emptyPreview(): AimPreview {
 }
 
 export function aimState(t: AimTarget, at: { x: number; y: number } | null = null): AimState {
-  return { kind: t.kind, slot: t.slot, relic: t.relic, at, preview: emptyPreview(), denied: 0 };
+  return { kind: t.kind, slot: t.slot, relic: t.relic, at, preview: emptyPreview(), denied: 0, moving: false };
 }
 
 // ------------------------------------------------------------------------------------------ shapes & words
@@ -98,10 +100,10 @@ export function aimRadius(t: Pick<AimTarget, 'kind' | 'relic'>): number {
   }
 }
 
-/** The aim strip's title. */
-export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic'>): string {
+/** The aim strip's title. `moving`: a Relaunch is under way and this picks its new landing spot. */
+export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic'>, moving = false): string {
   if (t.kind === 'sweep') return 'SWEEP';
-  if (t.kind === 'relaunch') return 'CORE RELAUNCH';
+  if (t.kind === 'relaunch') return moving ? 'MOVE THE LANDING' : 'CORE RELAUNCH';
   return (relicDef(t.relic)?.name ?? t.relic).toUpperCase();
 }
 
@@ -130,24 +132,40 @@ export function clock(sec: number): string {
 /** Tone of the aim strip's status line. */
 export type AimTone = 'bad' | 'good' | 'text';
 
+/** What the aim strip needs to know of the player: the Relaunch under way, and whether the next one is free. */
+export interface AimPlayer {
+  readonly tick: number;
+  readonly you: Pick<ViewSnapshot['you'], 'relaunch' | 'relaunchFree'>;
+}
+
+/** Seconds until the Relaunch under way lands (what is left of its prep, plus the flight), or −1 with none. */
+export function relaunchLandsIn(v: AimPlayer): number {
+  const r = v.you.relaunch;
+  if (!r) return -1;
+  const left = Math.max(0, r.untilTick - v.tick) / TICK_RATE;
+  return Math.ceil(r.stage === 'prep' ? left + RELAUNCH.flightSec : left);
+}
+
 /**
  * The aim strip's status line: why the power can't go (red), what it does at the spot under the reticle (green), or
- * what to pick while nothing is under it. `free`: the next Core Relaunch costs nothing (Starfall's first).
+ * what to pick while nothing is under it.
  */
-export function aimStatus(a: AimState, free = false): { text: string; tone: AimTone } {
+export function aimStatus(a: AimState, v: AimPlayer | null = null): { text: string; tone: AimTone } {
   const p = a.preview;
   if (p.blocked) return { text: p.blocked, tone: 'bad' };
   if (!p.has) return { text: aimHint(a), tone: 'text' };
   if (p.reason) return { text: p.reason, tone: 'bad' };
-  return { text: aimEffect(a, free), tone: 'good' };
+  return { text: aimEffect(a, v), tone: 'good' };
 }
 
 /** What the aimed power does at a valid spot. */
-export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'preview'>, free = false): string {
+export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'preview'>, v: AimPlayer | null = null): string {
   if (a.kind === 'sweep') return `REVEALS RADIUS ${UPGRADES.sweep.radius} FOR ${UPGRADES.sweep.durationSec}S`;
   const flight = RELAUNCH.flightSec;
   if (a.kind === 'relaunch') {
-    const cost = free ? 'FREE' : `$${RELAUNCH.cost.cash} + ${RELAUNCH.cost.materials.steel} STEEL`;
+    const landsIn = v ? relaunchLandsIn(v) : -1;
+    if (landsIn >= 0) return `LANDS HERE IN ${clock(landsIn)}`;
+    const cost = v?.you.relaunchFree ? 'FREE' : `$${RELAUNCH.cost.cash} + ${RELAUNCH.cost.materials.steel} STEEL`;
     return `LANDS IN ${RELAUNCH.prepSec + flight}S, ${cost}`;
   }
   switch (a.relic) {
@@ -202,26 +220,28 @@ export function drivesInstead(v: ViewSnapshot, info: MatchInfo | null): boolean 
 }
 
 /**
- * Why you can't relaunch at all right now, whatever the clock, cooldown and cost: no Core (eliminated, in Exile, or
- * not built), not Weapons Free yet, a Relaunch already under way, or the Caravan. '' otherwise.
+ * Why you can't start a Relaunch at all right now, whatever the clock, cooldown and cost: no Core (eliminated, in
+ * Exile, or not built), not Weapons Free yet, a Relaunch already under way, or the Caravan. '' otherwise.
  */
 export function relaunchUnavailable(v: ViewSnapshot, info: MatchInfo | null): string {
   const you = v.you;
   if (!you.alive || you.exile) return 'NO CORE';
   if (v.phase !== 'live') return 'WEAPONS FREE FIRST';
+  if (you.relaunch) return 'ALREADY RELAUNCHING'; // before the Core: it is packed while it flies
   const core = you.coreId ? v.structures.find((s) => s.id === you.coreId) : undefined;
   if (!core || core.state !== 'active' || core.hp <= 0) return 'NO CORE';
-  if (you.relaunch) return 'ALREADY RELAUNCHING';
   if (drivesInstead(v, info)) return 'THE CARAVAN DRIVES INSTEAD';
   return '';
 }
 
 /**
- * Why a Core Relaunch can't start now, or '' (mirrors the sim's relaunchBlocked, §13.8). Emergency Thrusters skip
- * the clock, the cooldown and the cost.
+ * Why a Core Relaunch can't start now, or '' (mirrors the sim's relaunchBlocked, §13.8). While one is under way the
+ * same command moves its landing spot instead, for free, until the pod starts down (D-BR-16). Emergency Thrusters
+ * skip the clock, the cooldown and the cost, but can't start a second one.
  */
 export function relaunchBlockedView(v: ViewSnapshot, info: MatchInfo | null, emergency = false): string {
   const you = v.you;
+  if (you.relaunch && !emergency && v.phase === 'live') return relaunchDescending(you.relaunch, v.tick) ? 'ALREADY COMING DOWN' : '';
   const hard = relaunchUnavailable(v, info);
   if (hard || emergency) return hard;
   if (v.matchSec < RELAUNCH.availableSec) return `AVAILABLE FROM ${clock(RELAUNCH.availableSec)}`;

@@ -307,6 +307,23 @@ export function autoLink(world: World, s: Structure): void {
   if (best) link(world, best, s);
 }
 
+/** Is either of the two a node that reaches the other from where they stand now? */
+function linkReaches(world: World, a: Structure, b: Structure): boolean {
+  return nodeReaches(a.tx, a.ty, a.w, a.h, nodeRange(world, a), b.tx, b.ty, b.w, b.h) || nodeReaches(b.tx, b.ty, b.w, b.h, nodeRange(world, b), a.tx, a.ty, a.w, a.h);
+}
+
+/**
+ * A structure that moved (Core Relaunch, §13.8) is wired from its new position (§9.1): links now out of node range
+ * are cut, and with none left it links like a structure that just finished.
+ */
+export function relink(world: World, s: Structure): void {
+  for (const id of [...s.links]) {
+    const o = world.structures.get(id);
+    if (o && !linkReaches(world, s, o)) unlink(world, s, o);
+  }
+  if (!s.links.length) autoLink(world, s);
+}
+
 // ------------------------------------------------------------------------------------------ cancel / sell
 /** Cancel a plan or structure under construction: refunds 100% of what was spent (§7.4). */
 export function cancelPlan(world: World, s: Structure): void {

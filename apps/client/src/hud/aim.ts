@@ -76,6 +76,7 @@ export class AimBar {
   private kTone: AimTone = 'text';
   private kFlash = false;
   private kOk = false;
+  private kMoving = false;
   private dirty = true;
 
   constructor(private readonly ctx: HudCtx) {
@@ -124,16 +125,18 @@ export class AimBar {
       if (this.view.visible) this.hide();
       return;
     }
-    const s = aimStatus(a, !!this.ctx.client.view?.you.relaunchFree);
+    const s = aimStatus(a, this.ctx.client.view);
     const flash = deniedFlash(a, now);
     const ok = a.preview.ok;
-    if (!this.dirty && this.view.visible && a === this.kAim && s.text === this.kText && s.tone === this.kTone && flash === this.kFlash && ok === this.kOk) return;
+    const same = a === this.kAim && s.text === this.kText && s.tone === this.kTone && flash === this.kFlash && ok === this.kOk && a.moving === this.kMoving;
+    if (!this.dirty && this.view.visible && same) return;
     this.dirty = false;
     this.kAim = a;
     this.kText = s.text;
     this.kTone = s.tone;
     this.kFlash = flash;
     this.kOk = ok;
+    this.kMoving = a.moving;
     this.view.visible = true;
     // A refused fire: the panel flashes red and the status turns white on it.
     const ink = flash ? INK.white : toneInk(s.tone);
@@ -167,7 +170,7 @@ export class AimBar {
     const lines = wrapLines(text, iw, 2);
     const h = PAD + HEAD_H + 3 + lines.length * BODY_LINE - 2 + 3 + BODY_H + PAD;
     const r = this.place(an.x, an.y + an.h - h, an.w, h, flash);
-    this.title.setText(fitWidth(aimTitle(a), iw - MOUSE_X - 3, 'header'));
+    this.title.setText(fitWidth(aimTitle(a, a.moving), iw - MOUSE_X - 3, 'header'));
     this.title.position.set(r.x + PAD, r.y + PAD);
     this.status.setText(lines.join('\n'), ink);
     this.status.position.set(r.x + PAD, r.y + PAD + HEAD_H + 3);
@@ -193,7 +196,7 @@ export class AimBar {
     const x0 = left.x + left.w + 4;
     const tw = right.x - 4 - x0;
     const lines = wrapLines(text, tw, 2);
-    this.title.setText(fitWidth(aimTitle(a), tw, 'header'));
+    this.title.setText(fitWidth(aimTitle(a, a.moving), tw, 'header'));
     this.title.position.set(x0, r.y + 3);
     this.status.setText(lines.join('\n'), ink);
     // One status line sits in the middle of the room under the title; two fill it.
@@ -207,7 +210,7 @@ export class AimBar {
   private layoutCard(an: Rect, a: AimState, text: string, ink: number, flash: boolean): void {
     const r = this.place(an.x, an.y, an.w, an.h, flash);
     const iw = r.w - 2 * PAD;
-    this.title.setText(fitWidth(aimTitle(a), iw, 'header'));
+    this.title.setText(fitWidth(aimTitle(a, a.moving), iw, 'header'));
     this.title.position.set(r.x + PAD, r.y + PAD);
     const by = r.y + r.h - 3 - CARD_BTN_H;
     // Lines that fit between the title and the buttons (n lines take n * BODY_LINE - 2 px): the status first, then

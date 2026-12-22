@@ -2,6 +2,7 @@
 import { SUPPLY_CAP } from '../data/constants';
 import { structureDef, structureRole, unitDef } from '../data/registry';
 import type { StructureDef, UnitDef } from '../data/types';
+import { isFieldWork } from './placerules';
 import type { Player, World } from './types';
 
 /** Recompute tech flags and supply cap when structures changed (storage caps: economy, Main Grid only). */
@@ -27,6 +28,8 @@ export function updateTech(world: World): void {
 
 /** Missing requirement reason (for UI tooltips), or null if all met. */
 export function missingRequirement(world: World, p: Player, def: StructureDef | UnitDef, kind: 'unit' | 'structure'): string | null {
+  // Without a Core (an Exile, §13.5) there is no Build Area (§9.1) and nothing to make Constructor Drones: only field works.
+  if (!p.coreId && (kind === 'unit' ? (def as UnitDef).producedAt === 'core' : !isFieldWork(def as StructureDef))) return `Requires ${prettyReq('core')}`;
   const tier = kind === 'unit' ? (def as UnitDef).tier : ((def as StructureDef).tier ?? 1);
   if (tier >= 2 && !p.tech.has('tech_lab')) return 'Requires Tech Lab';
   if (tier >= 3 && !p.tech.has('advanced_lab')) return 'Requires Advanced Lab';

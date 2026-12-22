@@ -8,11 +8,11 @@
 //
 // Cells are pooled (one per visible slot); scrolling or switching tabs only re-points them.
 import { MATERIAL_SHORT, type Cost, type MaterialId } from '@fallpoint/shared';
-import { cameoKey } from '@fallpoint/shared/art/index';
+import { CAMEO_NAME, FONT_5x7, POWER_CAMEO_NAME, cameoKey, fitText } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import type { QueueView } from '@fallpoint/shared/net/index';
 import { clock } from '../game/aim';
-import { powerDesc, type PowerItem } from '../game/powers';
+import { powerDesc, powerShortName, type PowerItem } from '../game/powers';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { defDesc, defName, type HudCtx } from './context';
@@ -42,15 +42,36 @@ export function buildableTooltip(b: CameoItem): TooltipSpec {
   return { title: defName(b.id), lines };
 }
 
-/** Tooltip / info card for a power: its cost per use, its letter, whether it's ready (or why not), what it does. */
+/**
+ * Tooltip / info card for a power: its cost per use, its letter, whether it's ready (or why not), what it does. A
+ * Relaunch under way shows its stage and, until the pod comes down, that its landing spot can move, instead of a cost.
+ */
 export function powerTooltip(p: PowerItem): TooltipSpec {
-  const paid = !!p.cost.cash || Object.values(p.cost.materials ?? {}).some((v) => !!v);
-  const lines: { text: string; color?: number }[] = [{ text: paid ? costText(p.cost) : 'FREE TO USE', color: p.afford ? INK.accent : INK.bad }];
+  const lines: { text: string; color?: number }[] = [];
+  if (p.stage) lines.push({ text: p.reason, color: INK.warn });
+  else lines.push({ text: powerPaid(p) ? costText(p.cost) : 'FREE TO USE', color: p.afford ? INK.accent : INK.bad });
   lines.push({ text: `HOTKEY ${p.hotkey}`, color: INK.dim });
-  if (p.enabled) lines.push({ text: p.aiming ? 'PICK A SPOT (RMB / ESC: CANCEL)' : 'READY', color: INK.good });
-  else lines.push({ text: p.reason, color: p.blocked ? INK.bad : INK.warn });
+  if (p.aiming) lines.push({ text: 'PICK A SPOT (RMB / ESC: CANCEL)', color: INK.good });
+  else if (p.enabled) lines.push({ text: p.stage ? 'MOVE THE LANDING: FREE' : 'READY', color: INK.good });
+  else if (!p.stage) lines.push({ text: p.reason, color: p.blocked ? INK.bad : INK.warn });
   lines.push({ text: powerDesc(p.id), color: INK.text });
   return { title: p.name, lines };
+}
+
+/** Using the power costs something right now. */
+function powerPaid(p: PowerItem): boolean {
+  return !!p.cost.cash || Object.values(p.cost.materials ?? {}).some((v) => !!v);
+}
+
+/**
+ * The phone info row's text for a power, longest first (hud/actions.ts firstFit picks one): its name, then its cost or
+ * READY, else the stage of a Relaunch under way, else why it can't be used; then with its short name; then in brief.
+ */
+export function powerRowTexts(p: PowerItem): string[] {
+  const usable = p.enabled && !p.stage;
+  const status = !usable ? p.reason : powerPaid(p) ? costText(p.cost) : 'READY';
+  const short = powerShortName(p.id);
+  return [`${p.name}  ${status}`, `${short}  ${status}`, `${short}  ${usable ? status : p.brief}`];
 }
 
 // ------------------------------------------------------------------------------------------ cell
@@ -63,6 +84,12 @@ export class CameoCell {
   private readonly fallback = new Graphics();
   private readonly fallbackName = new PixelText({ color: INK.text, align: 'center' });
   private readonly dim = new Sprite(ditherTexture(CAMEO_W, CAMEO_H, P.ink));
+  /**
+   * The name again over its strip, white while the clock wipe covers the cameo, grey while it is disabled: 5×7 letters
+   * under a dither can't be read.
+   */
+  private readonly nameBg = new Solid(P.ink);
+  private readonly name = new PixelText({ color: INK.dim, align: 'center' });
   private readonly wipe = new Sprite();
   private readonly pct = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
   private readonly hold = new PixelText({ color: INK.warn, shadow: P.ink, align: 'center' });
@@ -77,14 +104,16 @@ export class CameoCell {
 
   constructor() {
     this.view.eventMode = 'none';
-    this.view.addChild(this.fallback, this.fallbackName, this.base, this.wipe, this.dim, this.pct, this.hold, this.hotBg, this.hot, this.countBg, this.count, this.frame);
+    this.view.addChild(this.fallback, this.fallbackName, this.base, this.wipe, this.dim, this.nameBg, this.name, this.pct, this.hold, this.hotBg, this.hot, this.countBg, this.count, this.frame);
     this.fallbackName.position.set(CAMEO_W >> 1, 16);
     this.pct.position.set(CAMEO_W >> 1, 12);
     this.hold.position.set(CAMEO_W >> 1, 20);
     this.hot.position.set(1, 1);
+    this.name.position.set(CAMEO_W >> 1, CAMEO_NAME.y + 1);
   }
 
-  setDef(def: string, ramp: RampDef): void {
+  /** `name` as on the cameo's own name strip (generated art: a def's name, a power's short one). */
+  setDef(def: string, name: string, ramp: RampDef): void {
     if (def === this.def && ramp.id === this.rampId) return;
     this.def = def;
     this.rampId = ramp.id;
@@ -95,9 +124,11 @@ export class CameoCell {
     if (f) {
       this.base.texture = f.texture;
       this.fallbackName.setText('');
+      this.name.setText(fitText(name, CAMEO_W - 4, FONT_5x7));
     } else {
       drawPanel(this.fallback, 0, 0, CAMEO_W, CAMEO_H, STYLE.button);
-      this.fallbackName.setText(defName(def).toUpperCase().slice(0, 9));
+      this.fallbackName.setText(name.toUpperCase().slice(0, 9));
+      this.name.setText('');
     }
   }
 
@@ -113,6 +144,9 @@ export class CameoCell {
     if (key === this.key) return;
     this.key = key;
     this.dim.visible = m.disabled;
+    this.name.visible = (m.disabled || m.producing) && this.base.visible;
+    this.name.setColor(m.disabled ? INK.dim : INK.white);
+    this.nameBg.place(CAMEO_NAME.x, CAMEO_NAME.y, this.name.visible ? CAMEO_NAME.w : 0, CAMEO_NAME.h);
     this.wipe.visible = m.producing;
     if (m.producing) this.wipe.texture = wipeTexture(CAMEO_W, CAMEO_H, step);
     this.pct.setText(shown < 0 ? '' : shown > 100 ? clock(shown - 101) : `${shown}%`);
@@ -252,7 +286,7 @@ export class CameoGrid {
       }
       cell.view.visible = true;
       cell.view.position.set(r.x, r.y);
-      cell.setDef(b.id, ramp);
+      cell.setDef(b.id, b.kind === 'power' ? POWER_CAMEO_NAME[b.id] : defName(b.id), ramp);
       const m = (this.models[slot] ??= emptyCameo());
       cameoModel(b, queues, placingDef, m);
       cell.apply(m, idx === this.hoverIndex, blink);

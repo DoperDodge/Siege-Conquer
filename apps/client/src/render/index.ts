@@ -12,7 +12,8 @@
 //      sampling: every native pixel is an exact s×s block (§21.7 step 8). The HUD is drawn above it (§21.7 step 9).
 // Tactical View (zoom 0, §18.6) skips the targets and draws the strategic map straight on screen (tactical.ts); in the
 // drop phase that is the Orbital View instead (orbit.ts, §4.1). During the landing (§4.4) the pixel zoom shows your pod
-// falling (landing.ts, over the fog) and the fog darkens the ground around your spot until the Core is down.
+// falling (landing.ts, over the fog) and the fog darkens the ground around your spot until the Core is down; a Core
+// Relaunch (§13.8) lifts off and comes down the same way.
 // Screen shake (ClientState.shake, §4.4 impact) offsets the camera by whole world px, never a fraction (§19.1 rule 10).
 //
 // screenToWorld / worldToScreen / nativeSize recompute the same geometry from the current camera and screen, so
@@ -159,7 +160,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const shake = { x: 0, y: 0 };
   /** Geometry of the current camera / screen (shared by the frame and the coordinate API). */
   const currentGeom = (out: ViewGeom): ViewGeom =>
-    computeView(out, screenW, screenH, st.camera.x + (st.camera.zoom > 0 ? shake.x : 0), st.camera.y + (st.camera.zoom > 0 ? shake.y : 0), st.camera.zoom, st.hudScale, st.camera.tacticalPx);
+    computeView(out, screenW, screenH, st.camera.x + (st.camera.zoom > 0 ? shake.x : 0), st.camera.y + (st.camera.zoom > 0 ? shake.y : 0), st.camera.zoom, st.hudScale, st.camera.tacticalPx, st.focus);
 
   // The landing's fog (landing.ts): its own versions, never a GameClient fog version (≥ 0) or the benchmark's.
   let landFog: Uint8Array | null = null;
@@ -243,6 +244,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         // New match / map: drop everything map-specific.
         lastInfo = info;
         chunks.reset();
+        entities.reset();
         tactical.reset();
         orbit.reset();
         landing.reset();
@@ -259,6 +261,8 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       if (st.shake && now - st.shake.t0 >= st.shake.ms) st.shake = null;
       currentGeom(geom);
       visibleWorldRect(geom, CULL_MARGIN, ctx.cull);
+      entities.track(ctx);
+      landing.track(ctx);
       let drawn: number;
       const orbitView = geom.tactical && orbitPhase(client.view) === 'drop';
       if (orbitView) {

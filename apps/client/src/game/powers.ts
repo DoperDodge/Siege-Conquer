@@ -1,10 +1,11 @@
 // The SPC tab's powers (§18.3: "superweapon, relaunch, faction specials"; D-CLIENT-32): Comms Array Sweep (§9.2) and
 // Core Relaunch (§13.8) as cameos after the tab's buildables. Each shows its cost per use, why it can't be used (a
 // block greys it out), a clock wipe while it recharges or waits for the match clock (Relaunch opens at 10:00), and a
-// Relaunch under way (prep, then flight). A tap aims it (game/aim.ts); B, then its letter, does the same.
+// Relaunch under way (prep, then flight), whose landing spot can still be moved. A tap aims it (game/aim.ts); B, then
+// its letter, does the same.
 // Pure rules over the client view, shared by the sidebar, the phone build panel, their tooltips and info cards, and
 // the controller's quick build. The sim re-checks everything.
-import { RELAUNCH, TICK_RATE, UPGRADES, type Cost } from '@fallpoint/shared';
+import { RELAUNCH, TICK_RATE, UPGRADES, relaunchDescending, type Cost } from '@fallpoint/shared';
 import type { MatchInfo, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { shortfall } from './actions';
 import { clock, drivesInstead, relaunchUnavailable, sweepUnavailable } from './aim';
@@ -18,11 +19,11 @@ export interface PowerItem {
   tab: 'SPC';
   /** 'SWEEP' / 'CORE RELAUNCH'. */
   name: string;
-  /** What one use costs now ({} = nothing to pay: Sweep once researched, Starfall's first Relaunch). */
+  /** What one use costs now ({} = nothing to pay: Sweep once researched, Starfall's first Relaunch, moving a landing). */
   cost: Cost;
-  /** Usable now: a tap aims it. */
+  /** Usable now: a tap aims it (a Relaunch under way: its new landing spot). */
   enabled: boolean;
-  /** Why not ('' when usable): a block ('RESEARCH SWEEP AT A COMMS ARRAY'), the wait ('READY IN 0:42'), or the stage. */
+  /** Why not ('' when ready): a block ('RESEARCH SWEEP AT A COMMS ARRAY') or the wait ('READY IN 0:42'); or the stage. */
   reason: string;
   /** The reason in a few words, for narrow rows (the phone's info row): 'NOT RESEARCHED', 'OPENS AT 10:00'. */
   brief: string;
@@ -59,7 +60,6 @@ const BRIEF: Record<string, string> = {
   'RESEARCH SWEEP AT A COMMS ARRAY': 'NOT RESEARCHED',
   'NEEDS A POWERED COMMS ARRAY': 'NO POWERED COMMS',
   'WEAPONS FREE FIRST': 'AFTER GRACE',
-  'ALREADY RELAUNCHING': 'RELAUNCHING',
   'THE CARAVAN DRIVES INSTEAD': 'CARAVAN DRIVES',
 };
 const HOTKEY: Record<PowerId, string> = { sweep: 'S', relaunch: 'L' };
@@ -122,6 +122,9 @@ function block(it: PowerItem, reason: string, brief = BRIEF[reason] ?? reason): 
   return it;
 }
 
+/** Ready to start now: it lights the SPC tab. A Relaunch under way doesn't, though a tap still moves its landing. */
+export const powerReady = (p: PowerItem): boolean => p.enabled && !p.stage;
+
 /**
  * The SPC tab's powers, in order: Sweep, then Core Relaunch (none for the Iron Caravan, which drives instead).
  * `aimKind`: the power being aimed now (ClientState.aim?.kind), for its highlight.
@@ -147,21 +150,22 @@ function sweepPower(v: ViewSnapshot, me: number, aimKind: string | null): PowerI
 function relaunchPower(v: ViewSnapshot, info: MatchInfo | null, aimKind: string | null): PowerItem {
   const you = v.you;
   const it = item('relaunch', aimKind);
-  it.cost = you.relaunchFree ? NO_COST : RELAUNCH.cost;
-  const short = you.relaunchFree ? '' : shortfall(v, RELAUNCH.cost);
-  it.afford = !short;
   const r = you.relaunch;
   if (r) {
-    // Under way: the stage's wipe and clock (the prep can't be cancelled, §13.8).
-    const span = (r.stage === 'prep' ? RELAUNCH.prepSec : RELAUNCH.flightSec) * TICK_RATE;
+    // Under way: the stage's wipe and clock. It can't be cancelled (§13.8), but until the pod starts down a tap aims a
+    // new landing spot, for free (D-BR-16).
     const left = Math.max(0, r.untilTick - v.tick);
+    it.enabled = v.phase === 'live' && !relaunchDescending(r, v.tick);
     it.stage = r.stage;
-    it.stageDone = 1 - Math.min(1, left / span);
+    it.stageDone = 1 - Math.min(1, left / Math.max(1, r.ticks));
     it.secs = Math.ceil(left / TICK_RATE);
     it.reason = `${r.stage === 'prep' ? 'LAUNCHING IN' : 'LANDING IN'} ${clock(it.secs)}`;
     it.brief = `${r.stage === 'prep' ? 'LAUNCH IN' : 'LANDS IN'} ${clock(it.secs)}`;
     return it;
   }
+  it.cost = you.relaunchFree ? NO_COST : RELAUNCH.cost;
+  const short = you.relaunchFree ? '' : shortfall(v, RELAUNCH.cost);
+  it.afford = !short;
   // Before 10:00 (all of the grace period too, which never outlasts it) the cameo counts down to it.
   if (v.matchSec < RELAUNCH.availableSec && you.alive && !you.exile && v.phase !== 'ended') {
     const left = Math.round((RELAUNCH.availableSec - v.matchSec) * TICK_RATE);

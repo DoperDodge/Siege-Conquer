@@ -5,12 +5,13 @@ import { FOG_VISIBLE, SF, UF, buildMatchInfo, type DropView, type MatchInfo, typ
 import { describe, expect, it } from 'vitest';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { GameClient } from '../client';
-import { GameController, REROUTE_PAN_MS } from '../controller';
+import { viewFocus } from '../../hud/layout';
+import { FOCUS_GLIDE_MS, GameController, REROUTE_PAN_MS } from '../controller';
 import { pickValid } from '../drop';
 import { ZOOM_TACTICAL } from '../layout';
 import { entitiesInRect, pickEntityAt } from '../hittest';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
-import { createClientState } from '../state';
+import { cameraAnchor, createClientState } from '../state';
 
 const W = 64;
 const H = 64;
@@ -96,6 +97,59 @@ function setup() {
   return { t, client, ctl, state };
 }
 
+describe('view focus (D-CLIENT-34)', () => {
+  it('is the layout’s from the first frame, and follows the screen, the HUD scale and the hand', () => {
+    const { ctl, state } = setup();
+    const of = () => viewFocus({ screenW: state.screen.w, screenH: state.screen.h, hudScale: state.hudScale, layout: state.layout, leftHanded: state.settings.leftHanded });
+    ctl.update(2000, 16);
+    expect(state.focus).toEqual(of());
+    expect(state.focus!.x).toBe(768); // 1920 px, the sidebar takes 384 on the right
+    for (const change of [
+      () => (state.hudScale = 2),
+      () => (state.screen = { w: 2250, h: 1026, cssW: 750, cssH: 342, dpr: 3 }),
+      () => ((state.layout = 'phone'), (state.hudScale = 5)),
+      () => (state.settings = { ...state.settings, leftHanded: true }),
+    ]) {
+      const before = state.focus;
+      change();
+      ctl.update(2016, 16);
+      expect(state.focus).toEqual(of());
+      expect(before).not.toBeNull();
+    }
+    // iPhone 13 in landscape: above the build panel (its top edge is at 495 px), which covers the screen's own centre (513).
+    expect(state.focus!.y).toBeLessThan(400);
+  });
+
+  it('zooming keeps the point under the pinch or the wheel in place around it', () => {
+    const { client, ctl, state } = setup();
+    ctl.update(2000, 16);
+    state.camera.follow = false;
+    state.camera.x = 400;
+    state.camera.y = 300;
+    state.camera.zoom = 2;
+    const at = cameraAnchor(state);
+    const world = (sx: number, sy: number) => [state.camera.x + (sx - at.x) / state.camera.zoom, state.camera.y + (sy - at.y) / state.camera.zoom];
+    const [x0, y0] = world(1100, 700);
+    client.intents.emit({ t: 'Zoom', delta: 1, anchorX: 1100, anchorY: 700 });
+    expect(state.camera.zoom).toBe(3);
+    const [x1, y1] = world(1100, 700);
+    expect(Math.abs(x1 - x0)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(y1 - y0)).toBeLessThanOrEqual(0.5);
+  });
+
+  it('counts only the map left of the sidebar as on screen', () => {
+    const { ctl, state } = setup();
+    ctl.update(2000, 16);
+    const r = ctl.visibleRect();
+    const s = state.camera.zoom;
+    expect(r.x1 - r.x0).toBeCloseTo((1920 - 384) / s, 6);
+    expect(r.y1 - r.y0).toBeCloseTo(1080 / s, 6);
+    // The camera's point is in its middle.
+    expect((r.x0 + r.x1) / 2).toBeCloseTo(state.camera.x, 6);
+    expect((r.y0 + r.y1) / 2).toBeCloseTo(state.camera.y, 6);
+  });
+});
+
 describe('hit testing', () => {
   it('picks units by radius (above structures) and structures by footprint', () => {
     const { client } = setup();
@@ -106,6 +160,13 @@ describe('hit testing', () => {
     expect(pickEntityAt(client, 41 * 16, 42 * 16, { filter: 'own' })).toBe(0);
     expect(pickEntityAt(client, 30 * 16 + 8, 30 * 16 + 8, { filter: 'enemy' })).toBe(9);
     expect(pickEntityAt(client, 60 * 16, 60 * 16)).toBe(0);
+  });
+
+  it('looks through a Core in flight: it has left the ground', () => {
+    const { client } = setup();
+    client.view!.structures.find((s) => s.id === 50)!.state = 'packed';
+    expect(pickEntityAt(client, 5 * 16, 5 * 16)).toBe(0);
+    expect(pickEntityAt(client, 41 * 16, 42 * 16)).toBe(60);
   });
 
   it('box-selects own selectable units only, excluding the commander by default', () => {
@@ -339,6 +400,34 @@ describe('drop phase and landing', () => {
     emit('grace', null);
     expect(state.drop).toBeNull();
     expect(state.camera.zoom).toBe(3);
+  });
+
+  it('uses the whole screen in orbit and for the landing, then glides the view to the HUD’s focus (D-CLIENT-34)', () => {
+    const { state, emit, step } = dropSetup();
+    const { w, h } = state.screen;
+    const centre = { x: Math.floor(w / 2), y: Math.floor(h / 2) };
+    const focus = viewFocus({ screenW: w, screenH: h, hudScale: state.hudScale, layout: state.layout, leftHanded: false });
+    expect(focus.x).toBeLessThan(centre.x); // left of the raw centre: the sidebar covers the right
+    emit('drop', base());
+    expect(state.focus).toBeNull();
+    emit('landing', base({ land: { tx: 20, ty: 70, rerouted: false, startTick: 600, impactTick: 650 } }));
+    expect(cameraAnchor(state)).toEqual(centre);
+    const cam = { ...state.camera };
+    emit('grace', null);
+    // On the way: monotonic, whole px, no jump at the start.
+    let last = centre.x;
+    expect(centre.x - cameraAnchor(state).x).toBeLessThan((centre.x - focus.x) * 0.5);
+    for (let i = 0; i < 12; i++) {
+      step(FOCUS_GLIDE_MS / 10);
+      const at = cameraAnchor(state);
+      expect(at.x).toBeLessThanOrEqual(last);
+      expect(at.x).toBeGreaterThanOrEqual(focus.x);
+      expect([Number.isInteger(at.x), Number.isInteger(at.y)]).toEqual([true, true]);
+      last = at.x;
+    }
+    expect(state.focus).toEqual(focus);
+    // Only the picture moved: the camera still looks at the same place.
+    expect([state.camera.x, state.camera.y]).toEqual([cam.x, cam.y]);
   });
 
   it('a landing that was not rerouted starts centred on the spot', () => {

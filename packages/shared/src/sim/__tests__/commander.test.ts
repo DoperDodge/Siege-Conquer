@@ -1,6 +1,6 @@
 // Commander (§7): flight & boost, mining & deposit, Assist, auto-repair, auto-shoot, Flare, pickups, respawn.
 import { describe, expect, it } from 'vitest';
-import { COMMANDER } from '../../data/constants';
+import { COMMANDER, VAULT } from '../../data/constants';
 import { Ore } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { isMoving } from '../nav';
@@ -122,6 +122,24 @@ describe('Assist & auto-repair (§7.2)', () => {
     expect(plan.state).toBe('active');
     run(sim, 200);
     expect(Math.abs(u.x - c.x)).toBeLessThan(2 * TILE); // went back to where it started assisting
+  });
+
+  it('never flies off in the middle of a channel: the Vault first, then the repair', () => {
+    const { sim, w, c, u } = setup();
+    rich(w);
+    const bar = placeBuilt(w, 'barracks', 0, c.tx + 17, c.ty + 1); // in reach of Assist, not of the beam
+    bar.hp = bar.maxHp - 500;
+    u.x = c.x;
+    u.y = c.y + 4 * TILE;
+    const [x0, y0] = [u.x, u.y];
+    const vault = spawnVault(w, x0, y0, 1000 * MILLI, {}, 1)!;
+    run(sim, VAULT.claimSec * 20 - 2);
+    expect([u.x, u.y, w.pickups.has(vault.id)]).toEqual([x0, y0, true]);
+    run(sim, 4);
+    expect(w.pickups.has(vault.id)).toBe(false);
+    run(sim, 100);
+    expect(u.x).toBeGreaterThan(x0 + 3 * TILE);
+    expect(bar.hp).toBeGreaterThan(bar.maxHp - 500);
   });
 
   it('Assist off: it stays put', () => {

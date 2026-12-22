@@ -6,11 +6,11 @@
 //  - base layer (terrain/ore colours, fog: explored = FOG_LUT darkening, shroud = ink) rebuilt when the
 //    fog or terrain version changes (throttled);
 //  - composite (base + structures, last-known ghosts (dithered), unit blips, commander, caches, Locator
-//    pings, alert/ping flashes) rebuilt at ~6 Hz and uploaded as one texture;
+//    pings, your Relaunch's landing spot, alert/ping flashes) rebuilt at ~6 Hz and uploaded as one texture;
 //  - camera rectangle as four 1-px solids (moves every frame for free).
 // §18.3: the radar needs a powered Comms Array; without one (or when its Grid is under 100%) it shows
 // palette-cycled static noise; when it comes online a short scanline boot-up plays.
-import { PX_PER_TILE, ORE_COLOR, SUB_PER_PX, TERRAIN, structureRole } from '@fallpoint/shared';
+import { CORE_SIZE, PX_PER_TILE, ORE_COLOR, SUB_PER_PX, TERRAIN, structureRole } from '@fallpoint/shared';
 import { FOG_LUT, P, PALETTE_RGBA32, type RampDef } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
@@ -18,10 +18,12 @@ import { rampOf } from '../assets/art';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import type { GameClient } from '../game/client';
 import { effectiveScale } from '../game/layout';
+import { cameraAnchor } from '../game/state';
+import { landingSpotOf } from '../game/status';
 import { STYLE, OutlineBox, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { radarGeom, radarToWorld, worldToRadar, type RadarGeom } from './model';
-import type { Rect } from './layout';
+import { mapViewWidth, type Rect } from './layout';
 
 const BASE_MIN_MS = 250;
 const COMPOSITE_MS = 160;
@@ -241,15 +243,20 @@ export class Radar {
       this.fill(Math.floor(g.tx / k), Math.floor(g.ty / k), Math.floor((g.tx + g.w - 1) / k), Math.floor((g.ty + g.h - 1) / k), r.indices[1], true);
       if (g.def === 'core' && !c.structures.has(g.id) && coreReveal(v, g.owner, false) === 'wanted') this.revealFrame(g.tx, g.ty, g.w, g.h, P.yellow, blink);
     }
-    // Structures: footprint in the owner's colour (own a shade lighter). Revealed Cores get a blinking frame.
+    // Structures: footprint in the owner's colour (own a shade lighter). Revealed Cores get a blinking frame; a Core
+    // about to relaunch blinks orange (§13.8).
     for (const s of v.structures) {
+      if (s.state === 'packed') continue; // off the ground: a Core in flight
       const r = ramp(s.owner);
-      const idx = s.owner < 0 ? P.lavGrey : s.owner === c.me ? r.indices[3] : r.indices[2];
+      const idx = blink && (s.flags & SF.THRUSTERS) !== 0 ? P.orange : s.owner < 0 ? P.lavGrey : s.owner === c.me ? r.indices[3] : r.indices[2];
       this.fill(Math.floor(s.tx / k), Math.floor(s.ty / k), Math.floor((s.tx + s.w - 1) / k), Math.floor((s.ty + s.h - 1) / k), idx, s.state === 'plan');
       if (s.def !== 'core') continue;
       const why = coreReveal(v, s.owner, c.relation(s.owner) === 'enemy');
       if (why) this.revealFrame(s.tx, s.ty, s.w, s.h, why === 'wanted' ? P.yellow : P.brightRed, blink);
     }
+    // Where your Relaunch comes down (§13.8).
+    const spot = landingSpotOf(v);
+    if (spot) this.revealFrame(spot.tx, spot.ty, CORE_SIZE, CORE_SIZE, P.aquaLight, blink);
     // Unit blips; commanders 2×2 (own in white).
     for (const u of v.units) {
       if (u.flags & UF.INSIDE) continue;
@@ -342,14 +349,18 @@ export class Radar {
     for (let x = 0; x < tw; x++) this.buf32[y * tw + x] = PALETTE_RGBA32[P.aquaLight];
   }
 
-  /** Camera rectangle. Drawn over the static too: it's the viewer's own camera, not intel (D: radar offline). */
+  /**
+   * Camera rectangle: the map on screen (nothing under the sidebar). Drawn over the static too: it's the viewer's own
+   * camera, not intel (D: radar offline).
+   */
   private updateCamera(): void {
     const st = this.client.state;
     const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
-    const hw = st.screen.w / s / 2;
-    const hh = st.screen.h / s / 2;
-    const a = worldToRadar(this.geom, st.camera.x - hw, st.camera.y - hh);
-    const b = worldToRadar(this.geom, st.camera.x + hw, st.camera.y + hh);
+    const at = cameraAnchor(st);
+    const { x, y } = st.camera;
+    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout);
+    const a = worldToRadar(this.geom, x - at.x / s, y - at.y / s);
+    const b = worldToRadar(this.geom, x + (right - at.x) / s, y + (st.screen.h - at.y) / s);
     const g = this.geom;
     const x0 = Math.max(g.ox, a.x);
     const y0 = Math.max(g.oy, a.y);

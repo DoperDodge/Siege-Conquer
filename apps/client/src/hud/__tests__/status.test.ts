@@ -1,0 +1,536 @@
+// The status strip and the Exile's arrow (D-CLIENT-33) in the real HUD, on every layout: what they say, where they sit,
+// what makes room for them, what a tap does; plus the radar's landing frame and the SPC tab light.
+import '@fallpoint/shared';
+import { EXILE, TICK_RATE } from '@fallpoint/shared';
+import { P, PALETTE_RGBA32, TRANSPARENT } from '@fallpoint/shared/data/palette';
+import { FOG_SHROUD, SF, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { describe, expect, it } from 'vitest';
+import { hudScaleFor } from '../../game/layout';
+import type { Layout } from '../../game/settings';
+import type { HudImpl } from '../index';
+import { STATUS_W, overlaps, staticRects, viewFocus, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
+import { radarToWorld } from '../model';
+import { INK } from '../panel';
+import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
+import { FONT_METRICS, textWidth } from '../text';
+import { arrowImage } from '../textures';
+import { setup, struct, view } from './helpers';
+
+type Fx = ReturnType<typeof setup>;
+
+const SCREENS: [string, Layout, number, number, number][] = [
+  ['desktop', 'desktop', 1280, 720, 1],
+  ['tablet', 'tablet', 2732, 2048, 2],
+  ['phone landscape', 'phone', 2532, 1170, 3],
+  ['phone portrait', 'phone', 1170, 2532, 3],
+];
+
+function open(layout: Layout, w: number, h: number, dpr: number): Fx {
+  return setup(layout, w, h, dpr, hudScaleFor(layout, w, h, dpr));
+}
+
+let tick = 100;
+/** The next snapshot, 50 ms per tick, and a frame. */
+function push(f: Fx, edit: (v: ViewSnapshot) => void = () => {}): ViewSnapshot {
+  const v = view(++tick);
+  v.phase = 'live';
+  v.matchSec = 700;
+  edit(v);
+  f.t.views.emit(v);
+  f.frame();
+  return v;
+}
+
+/** An Exile (no Core) with one unseen Derelict Core in the far corner of the 64×64 map; the commander is at (10, 10). */
+const exile = (o: { sec?: number; channel?: number } = {}) => (v: ViewSnapshot) => {
+  v.structures = [];
+  v.you.coreId = 0;
+  v.you.exile = { untilTick: v.tick + (o.sec ?? 72) * TICK_RATE, channel: o.channel ?? -1 };
+  v.fog = v.fog!.slice().fill(FOG_SHROUD);
+};
+const site = (f: Fx, tx: number, ty: number) => {
+  (f.client.info as { sites: unknown }).sites = [{ type: 'derelict_core', tx, ty, w: 4, h: 4 }];
+};
+const relaunch = (stage: 'prep' | 'flight', sec: number) => (v: ViewSnapshot) => {
+  v.you.relaunch = { stage, untilTick: v.tick + sec * TICK_RATE, ticks: 20 * TICK_RATE, tx: 40, ty: 30 };
+};
+const salvage = (progress: number) => (v: ViewSnapshot) => {
+  v.structures.push({ ...struct(70, -1, 'derelict_core', 30, 30, 4, 4), flags: SF.NEUTRAL } as StructureView);
+  v.you.salvage = { id: 70, progress };
+};
+
+interface Shown {
+  title: string;
+  value: string;
+  sub: string;
+  color: number;
+  /** The bar's filled share. */
+  bar: number;
+  rect: Rect;
+  /** Every text inside the panel. */
+  fits: boolean;
+}
+
+/** The strip's visible rows. */
+function rows(hud: HudImpl): Shown[] {
+  const strip = hud['common']!.status;
+  return strip['views']
+    .filter((r) => r['title'].visible)
+    .map((r) => {
+      const g = r['bg'].region;
+      const track = r['track'].scale.x;
+      const inner = g.w - 8;
+      const tw = textWidth(r['title'].text, 'header');
+      const vw = textWidth(r['value'].text, 'header');
+      return {
+        title: r['title'].text,
+        value: r['value'].text,
+        sub: r['sub'].text,
+        color: r['value']['color'],
+        bar: track > 0 ? r['fill'].scale.x / track : -1,
+        rect: { x: g.x, y: g.y, w: g.w, h: g.h },
+        fits: tw + 4 + vw <= inner && textWidth(r['sub'].text) <= inner,
+      };
+    });
+}
+
+describe('status strip', () => {
+  it('is empty with nothing under way and moves nothing', () => {
+    for (const [, layout, w, h, dpr] of SCREENS) {
+      const f = open(layout, w, h, dpr);
+      push(f);
+      const l = f.hud.layout as DesktopLayout | PhoneLayout;
+      expect(rows(f.hud)).toEqual([]);
+      expect(f.hud['common']!.status.height).toBe(0);
+      expect(f.hud['common']!.alerts['anchor']).toEqual(l.alerts);
+      expect(f.hud['common']!.chat['anchor']).toEqual(l.chat);
+      expect(f.hud['common']!.feed['anchor']).toMatchObject(l.feed);
+    }
+  });
+
+  for (const [name, layout, w, h, dpr] of SCREENS) {
+    it(`${name}: an Exile's clock and where to go, clear of the rest of the HUD; the alerts make room`, () => {
+      const f = open(layout, w, h, dpr);
+      site(f, 50, 50);
+      push(f, exile());
+      const l = f.hud.layout as DesktopLayout | PhoneLayout;
+      const [r] = rows(f.hud);
+      expect(r).toMatchObject({ title: 'EXILE', value: '1:12', sub: 'REACH A DERELICT CORE: 59 TILES', fits: true });
+      expect(r.bar).toBeCloseTo(72 / EXILE.durationSec, 1);
+      expect(r.rect).toEqual({ x: l.status.x, y: l.status.y, w: l.status.w, h: STATUS_ROW_H });
+      for (const o of staticRects(l)) expect(overlaps(r.rect, o)).toBe(false);
+      const c = f.hud['common']!;
+      const bottom = r.rect.y + r.rect.h;
+      expect(c.alerts['anchor']!.y).toBeGreaterThan(bottom);
+      expect(c.alerts['anchor']!.maxItems).toBeGreaterThanOrEqual(1);
+      // Over: everything back where it was.
+      push(f);
+      expect(rows(f.hud)).toEqual([]);
+      expect(c.alerts['anchor']).toEqual(l.alerts);
+      expect(c.chat['anchor']).toEqual(l.chat);
+      expect(c.feed['anchor']).toMatchObject(l.feed);
+    });
+
+    it(`${name}: a tap on the row looks at the Derelict Core, the landing spot or the derelict`, () => {
+      const f = open(layout, w, h, dpr);
+      site(f, 50, 50);
+      push(f, exile());
+      const tap = (i: number) => {
+        f.history.length = 0;
+        f.click(rows(f.hud)[i].rect, { pointerType: layout === 'desktop' ? 'mouse' : 'touch' });
+        return f.history.filter((x) => x.t === 'PanTo');
+      };
+      expect(tap(0)).toEqual([{ t: 'PanTo', x: 52 * 16, y: 52 * 16 }]);
+      push(f, (v) => {
+        relaunch('prep', 15)(v);
+        salvage(456)(v);
+      });
+      expect(rows(f.hud).map((r) => [r.title, r.value, r.fits])).toEqual([
+        ['CORE RELAUNCH', '0:15', true],
+        ['SALVAGING', '45%', true],
+      ]);
+      expect(tap(0)).toEqual([{ t: 'PanTo', x: 42 * 16, y: 32 * 16 }]);
+      expect(tap(1)).toEqual([{ t: 'PanTo', x: 32 * 16, y: 32 * 16 }]);
+    });
+  }
+
+  it('stacks rows without gaps in the panel, and says how tall it is', () => {
+    const f = open('desktop', 1280, 720, 1);
+    push(f, (v) => {
+      relaunch('flight', 4)(v);
+      salvage(0)(v);
+    });
+    const [a, b] = rows(f.hud);
+    expect(a).toMatchObject({ title: 'CORE IN FLIGHT', value: '0:04', sub: 'LANDING ON THE MARKED SPOT' });
+    expect(b).toMatchObject({ title: 'SALVAGING', value: '0%', sub: 'DERELICT CORE: STEEL, CIRCUITS', bar: 0 });
+    expect(b.rect.y).toBe(a.rect.y + a.rect.h + 1);
+    expect(f.hud['common']!.status.height).toBe(b.rect.y + b.rect.h - a.rect.y);
+    expect(statusHeight(2)).toBe(b.rect.y + b.rect.h - a.rect.y);
+    expect(statusHeight(0)).toBe(0);
+  });
+
+  it('the bar fills while rebooting, and says that damage resets it', () => {
+    const f = open('desktop', 1280, 720, 1);
+    site(f, 50, 50);
+    push(f, exile({ channel: 456 }));
+    const [r] = rows(f.hud);
+    expect(r.sub).toBe('REBOOTING 45%: DAMAGE RESETS IT');
+    expect(r.bar).toBeCloseTo(0.456, 1);
+  });
+
+  it("an Exile's last seconds blink red and white; steady red with reduced flashing", () => {
+    for (const reduce of [false, true]) {
+      const f = open('desktop', 1280, 720, 1);
+      f.state.settings.reduceFlashing = reduce;
+      site(f, 50, 50);
+      const colors = (sec: number) => {
+        push(f, exile({ sec }));
+        const seen = new Set<number>();
+        for (let i = 0; i < 8; i++) {
+          f.frame(125);
+          seen.add(rows(f.hud)[0].color);
+        }
+        return seen;
+      };
+      expect(colors(60)).toEqual(new Set([INK.white]));
+      expect(colors(12)).toEqual(reduce ? new Set([INK.bad]) : new Set([INK.bad, INK.white]));
+    }
+  });
+
+  it('fits its longest lines at the desktop width and in portrait', () => {
+    const lines = ['REACH A DERELICT CORE: 142 TILES', 'REBOOTING 100%: DAMAGE RESETS IT', 'PRODUCTION HALTED, CORE EXPOSED', 'LANDING ON THE MARKED SPOT', 'DERELICT CORE: STEEL, CIRCUITS', 'NO DERELICT CORE LEFT'];
+    for (const s of lines) expect(textWidth(s)).toBeLessThanOrEqual(STATUS_W - 8);
+    expect(textWidth('CORE IN FLIGHT', 'header') + 4 + textWidth('0:30', 'header')).toBeLessThanOrEqual(STATUS_W - 8);
+    expect(STATUS_ROW_H).toBeGreaterThan(FONT_METRICS.header.capH + FONT_METRICS.body.capH);
+  });
+
+  it('is off in the Orbital View and back after the landing', () => {
+    const f = open('desktop', 1280, 720, 1);
+    push(f, relaunch('prep', 15));
+    expect(rows(f.hud)).toHaveLength(1);
+    push(f, (v) => {
+      relaunch('prep', 15)(v);
+      v.phase = 'drop';
+      v.you.drop = { choice: null, team: [], counts: [], locked: false, endTick: v.tick + 100, land: null } as unknown as NonNullable<ViewSnapshot['you']['drop']>;
+    });
+    expect(rows(f.hud)).toEqual([]);
+    push(f, relaunch('prep', 15));
+    expect(rows(f.hud)).toHaveLength(1);
+  });
+});
+
+describe('Exile arrow', () => {
+  it('points in eighths of a turn, clockwise from east', () => {
+    expect([[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]].map(([x, y]) => arrowDir(x, y))).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(arrowDir(100, 30)).toBe(0);
+    expect(arrowDir(100, 60)).toBe(1);
+  });
+
+  it('circles the commander toward the site, stays inside its area, and goes when the site is on screen', () => {
+    const area = { x: 10, y: 20, w: 200, h: 100 };
+    const from = { x: 100, y: 70 };
+    /** A site's footprint, 50 px, centred on (x, y). */
+    const at = (x: number, y: number) => ({ x: x - 25, y: y - 25, w: 50, h: 50 });
+    expect(arrowSpot(from, at(1000, 70), area, 30)).toEqual({ x: 130, y: 70, dir: 0 });
+    expect(arrowSpot(from, at(100, -900), area, 30)).toEqual({ x: 100, y: 40, dir: 6 });
+    expect(arrowSpot(from, at(150, 90), area, 30)).toBeNull();
+    // Half behind a panel still counts as seen; just past the edge doesn't.
+    expect(arrowSpot(from, at(150, 140), area, 30)).toBeNull();
+    expect(arrowSpot(from, at(150, 146), area, 30)).not.toBeNull();
+    // A commander near the edge: the arrow is held at it.
+    expect(arrowSpot({ x: 205, y: 70 }, at(1000, 70), area, 30)).toEqual({ x: 210, y: 70, dir: 0 });
+    // Off screen (the camera is elsewhere): from the middle of the view.
+    expect(arrowSpot({ x: -400, y: 70 }, at(1000, 70), area, 30)).toEqual({ x: 140, y: 70, dir: 0 });
+    expect(arrowSpot(null, at(1000, 70), area, 30)).toEqual({ x: 140, y: 70, dir: 0 });
+  });
+
+  it('is drawn once and turned: the eight arrowheads mirror each other, each with an ink outline', () => {
+    const at = (d: number) => {
+      const i = arrowImage(d, P.aquaLight);
+      return { ...i, lit: (x: number, y: number) => i.px[y * i.w + x] === P.aquaLight };
+    };
+    const count = (d: number, c: number) => arrowImage(d, P.aquaLight).px.filter((v) => v === c).length;
+    for (let d = 0; d < 8; d++) {
+      const a = at(d);
+      expect(count(d, P.aquaLight)).toBe(count(d & 1, P.aquaLight));
+      expect(count(d, P.ink)).toBeGreaterThan(8);
+      expect(a.px.every((v) => v === TRANSPARENT || v === P.ink || v === P.aquaLight)).toBe(true);
+      // The opposite direction is the same arrowhead turned half round.
+      const o = at((d + 4) % 8);
+      expect([o.w, o.h]).toEqual([a.w, a.h]);
+      for (let y = 0; y < a.h; y++) for (let x = 0; x < a.w; x++) expect(o.lit(a.w - 1 - x, a.h - 1 - y)).toBe(a.lit(x, y));
+    }
+    // East: the tip is the rightmost lit pixel, in the middle row; south: the lowest, in the middle column.
+    const e = at(0);
+    expect(e.lit(e.w - 2, e.h >> 1)).toBe(true);
+    const s = at(2);
+    expect(s.lit(s.w >> 1, s.h - 2)).toBe(true);
+    // South-east: the bottom right corner.
+    const se = at(1);
+    expect(se.lit(se.w - 2, se.h - 2)).toBe(true);
+    expect(se.lit(1, 1)).toBe(false);
+  });
+
+  for (const [name, layout, w, h, dpr] of SCREENS) {
+    it(`${name}: shows the way and the distance until the Derelict Core is on screen, only while you are an Exile`, () => {
+      const f = open(layout, w, h, dpr);
+      site(f, 50, 50);
+      const arrow = () => f.hud['common']!.arrow.shown;
+      push(f);
+      expect(arrow()).toBeNull();
+      f.state.camera.x = 10 * 16 + 8;
+      f.state.camera.y = 10 * 16 + 8;
+      push(f, exile());
+      const a = arrow()!;
+      expect(a.label).toBe('59');
+      const area = (f.hud.layout as DesktopLayout | PhoneLayout).clearArea;
+      expect(a.x).toBeGreaterThanOrEqual(area.x - 8);
+      expect(a.x).toBeLessThanOrEqual(area.x + area.w);
+      expect(a.y).toBeGreaterThanOrEqual(area.y - 8);
+      expect(a.y).toBeLessThanOrEqual(area.y + area.h);
+      // Down and to the right of the commander, who is in the middle of the screen.
+      const at = f.hud.ctx.worldToHud(10 * 16 + 8, 10 * 16 + 8)!;
+      expect(a.x).toBeGreaterThan(at.x);
+      expect(a.y).toBeGreaterThan(at.y);
+      // Looking at the site itself: no arrow.
+      const mid = { x: area.x + area.w / 2, y: area.y + area.h / 2 };
+      const off = f.hud.ctx.hudToWorld(mid.x, mid.y)!;
+      f.state.camera.x += 52 * 16 - off.x;
+      f.state.camera.y += 52 * 16 - off.y;
+      f.frame();
+      expect(arrow()).toBeNull();
+      // Tactical View marks the sites on the map instead.
+      f.state.camera.x = 10 * 16;
+      f.state.camera.y = 10 * 16;
+      f.frame();
+      expect(arrow()).not.toBeNull();
+      f.state.camera.zoom = 0;
+      f.frame();
+      expect(arrow()).toBeNull();
+    });
+  }
+});
+
+describe('Exile arrow and banners', () => {
+  for (const [name, layout, w, h, dpr] of SCREENS) {
+    it(`${name}: the arrow waits while a banner covers its place, and its distance sits on an ink chip`, () => {
+      const f = open(layout, w, h, dpr);
+      f.state.focus = viewFocus({ screenW: w, screenH: h, hudScale: f.state.hudScale, layout, leftHanded: false });
+      site(f, 10, 50); // straight down from the commander
+      f.state.camera.x = 10 * 16 + 8;
+      f.state.camera.y = 10 * 16 + 8;
+      push(f, exile());
+      const c = f.hud['common']!;
+      expect(c.banner.box).toBeNull();
+      const a = c.arrow.shown!;
+      expect(a.label).toMatch(/^\d+$/);
+      const chip = c.arrow['chip'];
+      const label = c.arrow['label'];
+      expect(chip.visible).toBe(true);
+      expect(chip.width).toBe(label.textW + 2);
+      expect([label.x, label.y]).toEqual([chip.x + (chip.width >> 1), chip.y + 1]);
+      // A banner somewhere else changes nothing; one over the arrow hides it until it goes.
+      f.state.banners.push({ text: 'Exile', sub: 'Reach a Derelict Core', time: f.now(), until: f.now() + 3000 });
+      const { cx, y } = c.banner['at'];
+      c.banner.layout({ cx, y: 0 });
+      f.frame();
+      const box = { ...c.banner.box! };
+      expect(box.w).toBe(textWidth('REACH A DERELICT CORE'));
+      expect(Math.abs(box.x + box.w / 2 - cx)).toBeLessThanOrEqual(1);
+      expect(c.arrow.shown).not.toBeNull();
+      c.banner.layout({ cx: Math.round(a.x + 4), y: Math.round(a.y) });
+      f.frame();
+      expect(c.arrow.shown).toBeNull();
+      c.banner.layout({ cx, y });
+      f.advance(3000);
+      f.frame();
+      expect(c.banner.box).toBeNull();
+      expect(c.arrow.shown).toMatchObject({ x: a.x, label: a.label });
+    });
+  }
+});
+
+describe('kill feed beside the alerts', () => {
+  it('portrait: goes under the alerts on screen, with shorter names where a line is too long', () => {
+    const f = open('phone', 1170, 2532, 3);
+    push(f);
+    const l = f.hud.layout as PhoneLayout;
+    const c = f.hud['common']!;
+    const line = () => c.feed['lines'][0];
+    f.state.killFeed.push({ killer: 1, victim: 0, what: 'core', big: true, eliminated: true, placement: 5, time: f.now() });
+    f.frame();
+    expect(line().y).toBe(l.feed.y);
+    f.state.alerts.push({ kind: 'under_attack', x: 0, y: 0, tick: 1, time: f.now() });
+    f.frame();
+    const alert = c.alerts['buttons'][0].region;
+    expect(line().y).toBeGreaterThanOrEqual(alert.y + alert.h);
+    // Long names give way until the line fits the canvas.
+    (f.client.info!.players as { name: string }[]).forEach((p, i) => (p.name = `Commander name ${i}`));
+    f.state.killFeed.push({ killer: 1, victim: 0, what: 'core', big: true, eliminated: true, placement: 5, time: f.now() });
+    f.frame();
+    expect(textWidth('COMMANDER NAME 0 ELIMINATED #5 BY COMMANDER NAME 1')).toBeGreaterThan(l.canvas.W);
+    expect(line().text).toMatch(/^COMMAND\w*\. ELIMINATED #5 BY COMMAND\w*\.$/);
+    expect(line().textW).toBeLessThanOrEqual(l.canvas.W - 6);
+    f.state.alerts.length = 0;
+    f.frame();
+    expect(line().y).toBe(l.feed.y);
+  });
+});
+
+describe('Exile arrow on a landscape phone', () => {
+  it('goes as soon as part of the Derelict Core shows above the build panel', () => {
+    const f = open('phone', 2250, 1026, 3);
+    f.state.focus = viewFocus({ screenW: 2250, screenH: 1026, hudScale: f.state.hudScale, layout: 'phone', leftHanded: false });
+    site(f, 50, 50);
+    push(f, exile());
+    const l = f.hud.layout as PhoneLayout;
+    const arrow = () => f.hud['common']!.arrow.shown;
+    // The site's middle on the panel's top edge: its upper half is in plain view.
+    f.state.camera.x = 52 * 16;
+    f.state.camera.y = 52 * 16;
+    const down = (l.buildPanel.y - l.focus.y) / f.hud.ctx.worldScale();
+    f.state.camera.y -= Math.round(down);
+    f.frame();
+    expect(f.hud.ctx.worldToHud(52 * 16, 52 * 16)!.y).toBeGreaterThan(l.clearArea.y + l.clearArea.h);
+    expect(arrow()).toBeNull();
+    // Another three tiles up: all of it is behind the panel.
+    f.state.camera.y -= 48;
+    f.frame();
+    expect(arrow()).not.toBeNull();
+  });
+});
+
+describe('HUD ↔ world', () => {
+  it('puts the camera’s point on the layout’s focus (D-CLIENT-34)', () => {
+    for (const [, layout, w, h, dpr] of SCREENS) {
+      const f = open(layout, w, h, dpr);
+      const l = f.hud.layout as DesktopLayout | PhoneLayout;
+      f.state.focus = viewFocus({ screenW: w, screenH: h, hudScale: f.state.hudScale, layout, leftHanded: false });
+      f.state.camera.x = 333;
+      f.state.camera.y = 222;
+      const p = f.hud.ctx.worldToHud(333, 222)!;
+      expect(p.x).toBeCloseTo(l.focus.x, 6);
+      expect(p.y).toBeCloseTo(l.focus.y, 6);
+      const q = f.hud.ctx.hudToWorld(l.focus.x + 10, l.focus.y - 7)!;
+      const back = f.hud.ctx.worldToHud(q.x, q.y)!;
+      expect(back.x).toBeCloseTo(l.focus.x + 10, 6);
+      expect(back.y).toBeCloseTo(l.focus.y - 7, 6);
+    }
+  });
+
+  it('worldToHud is the inverse of hudToWorld at every zoom, and null in Tactical View', () => {
+    for (const [, layout, w, h, dpr] of SCREENS) {
+      const f = open(layout, w, h, dpr);
+      const { ctx } = f.hud;
+      f.state.camera.x = 333;
+      f.state.camera.y = 222;
+      for (const zoom of [1, 2, 3, 4]) {
+        f.state.camera.zoom = zoom;
+        for (const [x, y] of [
+          [0, 0],
+          [50, 77],
+          [200, 13],
+        ]) {
+          const p = ctx.hudToWorld(x, y)!;
+          const q = ctx.worldToHud(p.x, p.y)!;
+          expect(q.x).toBeCloseTo(x, 6);
+          expect(q.y).toBeCloseTo(y, 6);
+        }
+        expect(ctx.worldScale()).toBeGreaterThan(0);
+      }
+      f.state.camera.zoom = 0;
+      expect(ctx.worldToHud(0, 0)).toBeNull();
+      expect(ctx.worldScale()).toBe(0);
+    }
+  });
+});
+
+describe('SPC tab light', () => {
+  it('is on for a power you can start, not for a Relaunch already under way', () => {
+    for (const [, layout, w, h, dpr] of [SCREENS[0], SCREENS[2]]) {
+      const f = open(layout, w, h, dpr);
+      const muted = () => (f.hud['desktop'] ? f.hud['desktop'].sidebar['tabs'][7] : f.hud.phone!['cats'][7]).muted;
+      const rich = (v: ViewSnapshot) => {
+        v.you.cash = 5_000_000;
+        v.you.materials.steel = 200_000;
+      };
+      push(f, rich);
+      expect(muted()).toBe(false);
+      push(f, (v) => {
+        rich(v);
+        relaunch('prep', 15)(v);
+      });
+      expect(muted()).toBe(true);
+    }
+  });
+});
+
+describe('radar', () => {
+  it('frames the map on screen: centred on the camera, without what the sidebar hides', () => {
+    for (const layout of ['desktop', 'tablet'] as const) {
+      const f = open(layout, 1920, 1080, 1);
+      f.state.focus = viewFocus({ screenW: 1920, screenH: 1080, hudScale: f.state.hudScale, layout, leftHanded: false });
+      f.state.camera.zoom = 4;
+      f.state.camera.x = 32 * 16;
+      f.state.camera.y = 32 * 16;
+      push(f);
+      const radar = f.hud['desktop']!.sidebar['radar'];
+      const [t, b, le, r] = radar['cam'].sides;
+      const g = radar['geom'];
+      const { mapW, mapH } = f.client.info!;
+      const tl = radarToWorld(g, le.x, t.y, mapW, mapH);
+      const br = radarToWorld(g, r.x + 1, b.y + 1, mapW, mapH);
+      // One radar px is a few world px: allow two of them.
+      const px = (2 * 16) / g.k;
+      expect(Math.abs((tl.x + br.x) / 2 - 32 * 16)).toBeLessThanOrEqual(px);
+      expect(Math.abs((tl.y + br.y) / 2 - 32 * 16)).toBeLessThanOrEqual(px);
+      expect(Math.abs(br.x - tl.x - (1920 - 128 * f.state.hudScale) / 4)).toBeLessThanOrEqual(2 * px);
+    }
+  });
+
+  it('frames where a Relaunch comes down and blinks a Core whose thrusters burn', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const radar = f.hud['desktop']!.sidebar['radar'];
+    radar.forceOnline = true;
+    /** Colours seen at a tile over two seconds (the composite redraws and blinks). */
+    const seen = (tx: number, ty: number, edit?: (v: ViewSnapshot) => void) => {
+      push(f, edit);
+      const out = new Set<number>();
+      for (let i = 0; i < 40; i++) {
+        f.frame(50);
+        const g = radar['geom'];
+        out.add(PALETTE_RGBA32.indexOf(radar['buf32'][Math.floor(ty / g.k) * g.tw + Math.floor(tx / g.k)]));
+      }
+      return out;
+    };
+    for (let i = 0; i < 30; i++) f.frame(50); // the boot-up scan
+    const prep = (v: ViewSnapshot) => {
+      relaunch('prep', 15)(v);
+      v.structures[0].flags |= SF.THRUSTERS;
+    };
+    // The spot (40, 30): its frame runs one texel outside the footprint; the Core at (4, 4).
+    expect(seen(39, 29, prep).has(P.aquaLight)).toBe(true);
+    expect(seen(5, 5, prep).has(P.orange)).toBe(true);
+    expect(seen(39, 29).has(P.aquaLight)).toBe(false);
+    expect(seen(5, 5).has(P.orange)).toBe(false);
+  });
+});
+
+describe('a selected Core', () => {
+  it('says it is in flight, and is on the ground again once it lands', () => {
+    const f = open('desktop', 1280, 720, 1);
+    push(f);
+    f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    const info = f.hud['desktop']!.selection['info'];
+    expect(info.text).toMatch(/^HP 900\/1,000$/);
+    push(f, (v) => {
+      relaunch('flight', 4)(v);
+      v.structures[0].state = 'packed';
+      v.structures[0].flags |= SF.FLYING;
+    });
+    expect(info.text).toMatch(/IN FLIGHT$/);
+    push(f);
+    expect(info.text).not.toMatch(/IN FLIGHT/);
+  });
+});

@@ -14,6 +14,7 @@ import {
   fmtInt,
   fmtRate,
   fmtShort,
+  fitNames,
   killFeedSegments,
   orderSelection,
   phaseLabel,
@@ -239,6 +240,29 @@ describe('kill feed lines (§13.10)', () => {
   it('eliminations with placement and killer', () => {
     const segs = killFeedSegments({ killer: 0, victim: 1, what: 'core', eliminated: true, placement: 2 }, name, thing);
     expect(segs.map((s) => s.text).join('')).toBe('FOE ELIMINATED #2 BY ME');
+  });
+  it('a narrow feed shortens the names, longest first, and keeps what happened whole', () => {
+    const names = ['COMMANDER', 'HALCYON (AI)'];
+    const line = (maxChars: number, e = { killer: 1, victim: 0, what: 'core', eliminated: true, placement: 5 }) =>
+      fitNames(killFeedSegments(e, (p) => names[p], thing), maxChars)
+        .map((s) => s.text)
+        .join('');
+    const full = 'COMMANDER ELIMINATED #5 BY HALCYON (AI)';
+    expect(line(full.length)).toBe(full);
+    // No dangling bracket: the longer name gives way first.
+    expect(line(full.length - 1)).toBe('COMMANDER ELIMINATED #5 BY HALCYON (A.');
+    expect(line(full.length - 2)).toBe('COMMANDER ELIMINATED #5 BY HALCYON.');
+    for (let n = full.length; n >= 28; n--) {
+      const s = line(n);
+      expect(s.length).toBeLessThanOrEqual(n);
+      expect(s).toMatch(/^\S+ ELIMINATED #5 BY \S+/);
+    }
+    // Five characters a name is the floor.
+    expect(line(5)).toBe('COMM. ELIMINATED #5 BY HALC.');
+    // The possessive isn't part of the name, and short names stay.
+    expect(line(20, { killer: 1, victim: 0, what: 'rifleman' } as never)).toBe("HALC. \u2192 COMM.'S RIFLEMAN");
+    names[0] = 'ME';
+    expect(line(20, { killer: 1, victim: 0, what: 'rifleman' } as never)).toBe("HALC. \u2192 ME'S RIFLEMAN");
   });
   it('environment kills have no killer prefix', () => {
     expect(killFeedSegments({ killer: -1, victim: 1, what: 'harvester' }, name, thing).map((s) => s.text).join('')).toBe("FOE'S HARVESTER");

@@ -4,6 +4,8 @@
 //  - Structures: body `s/<def>[@rot]` in the owner's team ramp; construction shows the 3 build stages by progress,
 //    selling plays them backwards, ≤ 50% HP shows the damaged frames; turrets add the 16-direction barrel layer
 //    facing their target (last facing kept when idle). Plans are dithered (and blink while stalled, §7.4).
+//    A Core unfolds where it comes down (§4.4 landing, §13.8 Relaunch touchdown, §13.5 reboot); one in flight is off
+//    the ground and not drawn here (landing.ts draws its pod).
 //  - Ghosts (§12.4): last-known enemy structures under fog, drawn Bayer-thinned (stale ones thinner) so they never
 //    read as live; the fog pass then darkens them like the ground they stand on.
 //  - Units: body sheet with direction from the 16-way facing (8-way sheets fold it), walk/idle/shoot or move/hover/
@@ -13,7 +15,7 @@
 //  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines).
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
-import { DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, TICK_RATE } from '@fallpoint/shared';
+import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
 import { SF, UF } from '@fallpoint/shared/net/index';
 import { cacheInbound } from '../game/br';
 import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from './anim';
@@ -25,7 +27,10 @@ export const PLAN_COVERAGE = 10;
 export const GHOST_COVERAGE = 10;
 export const GHOST_STALE_COVERAGE = 6;
 export const STEALTH_COVERAGE = 8;
-/** Ticks from a pod's impact to touchdown when only the touchdown tick is known (other players' Cores, §4.4). */
+/**
+ * How long a Core takes to unfold: from its pod's impact to touchdown in the landing (when only the touchdown tick is
+ * known: other players' Cores, §4.4), and after a Relaunch's touchdown or an Exile's reboot.
+ */
 export const UNFOLD_TICKS = DROP_RESOLVE_SEC * TICK_RATE - POD_DESCENT_TICKS;
 
 /** Pickup kind → sheet key (art/effects.ts pickupSheets). */
@@ -61,6 +66,8 @@ export class EntityLayers {
   private readonly groundList = new SortedDraw();
   private readonly airList = new SortedDraw();
   private readonly barrelDir = new Map<number, number>();
+  /** Cores unfolding after a Relaunch's touchdown or a reboot: id → the tick it started. */
+  private readonly unfolds = new Map<number, number>();
   private readonly pos = { x: 0, y: 0 };
   private readonly tpos = { x: 0, y: 0 };
   private readonly choice = createAnimChoice();
@@ -73,6 +80,12 @@ export class EntityLayers {
   /** Sprites handed out this frame (stats). */
   get spriteCount(): number {
     return this.ground.count + this.shadows.count + this.air.count;
+  }
+
+  /** New match: ids start over. */
+  reset(): void {
+    this.barrelDir.clear();
+    this.unfolds.clear();
   }
 
   private beam(x0: number, y0: number, x1: number, y1: number, color: number, mining: boolean): void {
@@ -130,14 +143,28 @@ export class EntityLayers {
     this.air.end();
   }
 
+  /** Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold. */
+  track(ctx: RenderCtx): void {
+    const v = ctx.client.view;
+    if (!v) return;
+    for (const ev of ctx.client.frameEvents) {
+      if (ev.t !== 'fx' || (ev.id !== 'core_land' && ev.id !== 'core_reboot')) continue;
+      const tx = ev.x / SUB_PER_TILE - CORE_SIZE / 2;
+      const ty = ev.y / SUB_PER_TILE - CORE_SIZE / 2;
+      const s = v.structures.find((o) => o.def === 'core' && o.tx === tx && o.ty === ty);
+      if (s) this.unfolds.set(s.id, v.tick);
+    }
+  }
+
   private drawStructures(ctx: RenderCtx): void {
     const { client, now, cull, frames, dither, art, marks } = ctx;
     const ch = this.choice;
     // Landing (§4.4): Cores play their 6-frame unfold from impact to touchdown (yours on its exact impact tick).
     const v = client.view!;
     const drop = v.phase === 'landing' ? v.you.drop : null;
-    const rt = drop ? client.renderTick(now) : 0;
+    const rt = drop || this.unfolds.size ? client.renderTick(now) : 0;
     for (const s of v.structures) {
+      if (s.state === 'packed') continue; // off the ground: a Core in flight
       const x = s.tx * PX_PER_TILE;
       const y = s.ty * PX_PER_TILE;
       const w = s.w * PX_PER_TILE;
@@ -155,6 +182,13 @@ export class EntityLayers {
           const impact = drop.land && s.owner === client.me ? drop.land.impactTick : drop.endTick - UNFOLD_TICKS;
           ch.anim = 'unfold';
           ch.frame = unfoldFrame(rt, impact, drop.endTick, a.anims.unfold);
+          ch.animate = false;
+        }
+        const from = s.def === 'core' ? this.unfolds.get(s.id) : undefined;
+        if (from !== undefined && rt >= from + UNFOLD_TICKS) this.unfolds.delete(s.id);
+        else if (from !== undefined) {
+          ch.anim = 'unfold';
+          ch.frame = unfoldFrame(rt, from, from + UNFOLD_TICKS, a.anims.unfold ?? 1);
           ch.animate = false;
         }
         const n = a.anims[ch.anim] ?? 1;
@@ -296,6 +330,6 @@ export class EntityLayers {
     this.ground.destroy();
     this.shadows.destroy();
     this.air.destroy();
-    this.barrelDir.clear();
+    this.reset();
   }
 }

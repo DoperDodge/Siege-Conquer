@@ -234,6 +234,11 @@ function assistTargetOk(world: World, p: Player, s: Structure | undefined, a: As
   return s.state === 'active' && s.hp < s.maxHp;
 }
 
+/** Taking something over time where it hovers: a pickup (§8.9, §13.2, §13.4), a salvage (§13.4, §13.5) or a reboot (§13.5). */
+function channeling(p: Player, u: Unit): boolean {
+  return !!u.fx.hover || !!u.fx.siteSalvage || !!u.fx.salvage || (p.exile?.channel ?? -1) >= 0;
+}
+
 /** Assist mode (§7.2): after 3 s without fly input, build/repair own plans within 20 tiles, then return. */
 function assist(world: World, p: Player, u: Unit): void {
   if (u.noInputTicks < COMMANDER.assistIdleSec * T) return;
@@ -387,8 +392,9 @@ function tickCommander(world: World, p: Player, u: Unit): void {
   const mining = mine(world, p, u, flying);
   deposit(world, p, u);
   hoverPickups(world, p, u);
-  if (!flying && !mining && c.assist) assist(world, p, u);
-  else delete u.fx.assist;
+  // Assist never flies off in the middle of a channel; it picks up again right after.
+  if (flying || mining || !c.assist) delete u.fx.assist;
+  else if (!channeling(p, u)) assist(world, p, u);
   autoRepair(world, p, u);
   aim(world, p, u);
 }

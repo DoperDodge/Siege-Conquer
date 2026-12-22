@@ -7,6 +7,8 @@
 //  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
 //    with an ink outline (white when selected); structures as 1-px team-colored outlines (plans and ghosts in the
 //    darker ramp shade); cache / vault beacons as gold diamonds.
+//  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
+//    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
 //    placing) the Build Area edge.
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
@@ -20,6 +22,7 @@ import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius } from '../game/aim';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import { MARKER_TTL_MS } from '../game/state';
+import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
 import type { BlipClass, RenderCtx } from './context';
 import { buildAreaEdges } from './overlays';
 import { stringImage } from './shapes';
@@ -87,6 +90,7 @@ export class TacticalView {
   private edgeVersion = -1;
   private ctx: RenderCtx | null = null;
   private readonly pos = { x: 0, y: 0 };
+  private readonly sites: ExileSite[] = [];
 
   constructor() {
     this.root.addChild(this.terrain, this.layer.container);
@@ -206,13 +210,15 @@ export class TacticalView {
 
     // Structures, then ghosts, as outlines.
     for (const s of view.structures) {
+      if (s.state === 'packed') continue; // off the ground: a Core in flight
       const x = ox + s.tx * k;
       const y = oy + s.ty * k;
       const w = s.w * k;
       const h = s.h * k;
       if (x + w < 0 || y + h < 0 || x > W || y > H) continue;
       const ramp = ctx.ramp(s.owner);
-      const c = sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
+      const hot = blink && (s.flags & SF.THRUSTERS) !== 0;
+      const c = hot ? P.orange : sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
       this.outline(x, y, w, h, c);
       if ((s.flags & SF.SEVERED) !== 0 && st.overlays.grid) this.rect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2), P.brightRed);
       if (s.def !== 'core' || !blink) continue;
@@ -227,6 +233,26 @@ export class TacticalView {
       if (x + gh.w * k < 0 || y + gh.h * k < 0 || x > W || y > H) continue;
       this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[1]);
       if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
+    }
+
+    // Your Exile's Derelict Cores (§13.5), your Relaunch's landing spot and the way there (§13.8).
+    if (view.you.exile) for (const s of exileSites(view, client.info, this.sites)) this.goal(ox + s.tx * k, oy + s.ty * k, s.w * k, s.h * k, bu, blink);
+    const spot = landingSpotOf(view);
+    if (spot) {
+      const core = client.core();
+      if (core) {
+        const x0 = ox + (core.tx + core.w / 2) * k;
+        const y0 = oy + (core.ty + core.h / 2) * k;
+        const x1 = ox + spot.x * ppw;
+        const y1 = oy + spot.y * ppw;
+        this.dots(x0, y0, x1, y1, bu, Math.floor(now / 90), W, H);
+        if (core.state === 'packed') {
+          const r = view.you.relaunch!;
+          const t = Math.max(0, Math.min(1, 1 - (r.untilTick - client.renderTick(now)) / Math.max(1, r.ticks)));
+          this.place(this.blip('beacon', P.white, P.ink), Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t), bu, W, H);
+        }
+      }
+      this.goal(ox + spot.tx * k, oy + spot.ty * k, CORE_SIZE * k, CORE_SIZE * k, bu, blink);
     }
 
     // Battle Smoke (§13.7): grey markers.
@@ -318,6 +344,22 @@ export class TacticalView {
       if (x1 > x0 && y1 > y0) this.outline(x0, y0, x1 - x0 + 1, y1 - y0 + 1, P.white);
     }
     layer.end();
+  }
+
+  /** A place of yours to reach: an aqua box with a blinking frame 2 px out. */
+  private goal(x: number, y: number, w: number, h: number, bu: number, blink: boolean): void {
+    this.outline(x, y, w, h, P.aqua);
+    if (blink) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, P.aquaLight);
+  }
+
+  /** Marching aqua dots from (x0, y0) to (x1, y1) (screen px); only the ones on screen. */
+  private dots(x0: number, y0: number, x1: number, y1: number, bu: number, step: number, W: number, H: number): void {
+    const d = Math.hypot(x1 - x0, y1 - y0);
+    for (let a = (step * bu) % (4 * bu); a < d; a += 4 * bu) {
+      const x = Math.round(x0 + ((x1 - x0) * a) / d);
+      const y = Math.round(y0 + ((y1 - y0) * a) / d);
+      if (x > -bu && y > -bu && x < W && y < H) this.rect(x, y, bu, bu, P.aqua);
+    }
   }
 
   /** Blip centred on screen px (sx, sy), scaled by the integer `bu`. */

@@ -11,7 +11,7 @@ import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures } from './cameos';
 import type { HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, type SidebarLayout } from './layout';
-import { spcPowers, type PowerItem } from '../game/powers';
+import { powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtCredits, fmtRate, fmtShort, powerModel, tabItems, tickCounter, topMaterials, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE } from './panel';
 import { Radar } from './radar';
@@ -260,7 +260,7 @@ export class Sidebar {
         if (x.enabled) any = true;
         if (x.kind === 'unit' && x.queued > 0) busy = true;
       }
-      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powers[k].enabled) any = true;
+      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powerReady(powers[k])) any = true;
       b.muted = !any;
       b.setBadge(busy ? '\u2022' : '', INK.good);
     }

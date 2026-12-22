@@ -15,10 +15,10 @@ import { Container, Graphics, Sprite } from 'pixi.js';
 import { selectionActions, type SelAction } from '../game/actions';
 import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
-import { CameoGrid, cameoGestures, costText } from './cameos';
+import { CameoGrid, cameoGestures, costText, powerRowTexts } from './cameos';
 import { defName, type HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
-import { isPowerId, powerShortName, spcPowers, type PowerItem } from '../game/powers';
+import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE, drawPanel } from './panel';
 import { Radar } from './radar';
@@ -355,7 +355,7 @@ export class PhoneHud {
         if (x.enabled) any = true;
         if (x.kind === 'unit' && x.queued > 0) busy = true;
       }
-      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powers[k].enabled) any = true;
+      for (let k = 0; k < powers.length; k++) if (powers[k].tab === tab && powerReady(powers[k])) any = true;
       b.muted = !any;
       b.setBadge(busy ? '\u2022' : '', INK.good);
     }
@@ -453,13 +453,11 @@ export class PhoneHud {
     if (p) {
       // A power: its name, then its cost when ready, else why not, shortened to fit a portrait phone ('RELAUNCH  OPENS
       // AT 10:00'). The wait ticks, so this one is keyed on its text.
-      const status = p.enabled ? (p.cost.cash || p.cost.materials ? costText(p.cost) : 'READY') : p.reason;
-      const short = powerShortName(p.id);
-      const text = firstFit([`${p.name}  ${status}`, `${short}  ${status}`, `${short}  ${p.enabled ? status : p.brief}`], l.info.w - 6);
+      const text = firstFit(powerRowTexts(p), l.info.w - 6);
       if (this.infoId === text) return;
       this.infoId = text;
       this.infoFlags = -2;
-      this.info.setText(text, p.enabled ? INK.good : p.blocked ? INK.bad : INK.warn);
+      this.info.setText(text, p.blocked ? INK.bad : p.enabled && !p.stage ? INK.good : INK.warn);
       return;
     }
     // Keyed on the fields shown (rebuilt only on change; no per-frame strings when steady).

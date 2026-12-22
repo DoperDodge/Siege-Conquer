@@ -6,16 +6,21 @@ import type { Layout } from '../../game/settings';
 import {
   CAMEO_H,
   CAMEO_W,
+  FEED_LINE_H,
+  FEED_MIN_W,
   PHONE_BTN,
   SIDEBAR_W,
+  STATUS_W,
   cellAt,
   cellRect,
   clampScroll,
   computeLayout,
   contains,
+  feedAnchors,
   gridRect,
   gridRows,
   hudCanvas,
+  mapViewWidth,
   maxScroll,
   mirrorRect,
   orbitArea,
@@ -28,12 +33,14 @@ import {
   selectionPanelSize,
   staticRects,
   toHud,
+  viewFocus,
   type DesktopLayout,
   type GridSpec,
   type HudLayout,
   type PhoneLayout,
   type Rect,
 } from '../layout';
+import { statusHeight } from '../status';
 
 const SIZES: [string, number, number][] = [
   ['1280x720', 1280, 720],
@@ -306,6 +313,126 @@ describe('phone layout at real phone sizes', () => {
       });
     }
   }
+});
+
+/** Every in-match layout: desktop and tablet on every size, every phone in both hands. */
+const ALL: [string, () => DesktopLayout | PhoneLayout][] = [
+  ...SIZES.flatMap(([name, w, h]) => (['desktop', 'tablet'] as const).map((k): [string, () => DesktopLayout] => [`${k} ${name}`, () => layoutFor(w, h, k) as DesktopLayout])),
+  ...PHONES.flatMap(([name, w, h, dpr]) =>
+    [false, true].map((lh): [string, () => PhoneLayout] => [
+      `${name}${lh ? ' left-handed' : ''}`,
+      () => computeLayout({ screenW: w, screenH: h, hudScale: hudScaleFor('phone', w, h, dpr), layout: 'phone', leftHanded: lh }) as PhoneLayout,
+    ]),
+  ),
+];
+
+describe('view focus (D-CLIENT-34)', () => {
+  for (const [name, make] of ALL) {
+    it(`${name}: the camera's point has open map all around it, and banners keep off it`, () => {
+      const l = make();
+      const { x, y } = l.focus;
+      const a = l.clearArea;
+      // Room for the ship and its shadow, wherever the camera goes: no button or panel within 20 HUD px.
+      const ship: Rect = { x: x - 20, y: y - 20, w: 40, h: 40 };
+      expect(inside(a, ship)).toBe(true);
+      for (const r of staticRects(l)) expect(overlaps(ship, r)).toBe(false);
+      if (l.kind === 'phone') {
+        expect(x).toBe(Math.floor(l.canvas.W / 2));
+        expect(Math.abs(a.y + a.h / 2 - y)).toBeLessThanOrEqual(0.5);
+      } else {
+        expect(Math.abs(l.view.x + l.view.w / 2 - x)).toBeLessThanOrEqual(0.5);
+        expect(y).toBe(Math.floor(l.canvas.H / 2));
+      }
+      // A banner's two lines (22 px): clear of the ship itself, of the status strip's first row and of the panels.
+      const banner: Rect = { x: l.banner.cx - 60, y: l.banner.y, w: 120, h: 22 };
+      expect(overlaps(banner, { x: x - 8, y: y - 8, w: 16, h: 16 })).toBe(false);
+      expect(overlaps(banner, { x: l.status.x, y: l.status.y, w: l.status.w, h: statusHeight(1) })).toBe(false);
+      for (const r of staticRects(l)) expect(overlaps(banner, r)).toBe(false);
+    });
+  }
+
+  it('comes out in whole screen px, and the map ends at the sidebar', () => {
+    const o = { screenW: 1921, screenH: 1081, hudScale: 3, layout: 'desktop' as const, leftHanded: false };
+    const l = computeLayout(o) as DesktopLayout;
+    expect(viewFocus(o)).toEqual({ x: l.canvas.ox + l.focus.x * 3, y: l.canvas.oy + l.focus.y * 3 });
+    expect(mapViewWidth(1921, 3, 'desktop')).toBe(l.canvas.ox + l.view.w * 3);
+    expect(mapViewWidth(1921, 3, 'tablet')).toBe(1921 - SIDEBAR_W * 3);
+    expect(mapViewWidth(1170, 5, 'phone')).toBe(1170);
+  });
+});
+
+describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
+  for (const [name, make] of ALL) {
+    it(`${name}: a strip of one or two rows covers nothing, and the arrow has room`, () => {
+      const l = make();
+      const C = canvasRect(l);
+      const s = l.status;
+      expect(s.w).toBeGreaterThanOrEqual(Math.min(STATUS_W, C.w - 4));
+      for (const n of [1, 2]) {
+        const strip = { x: s.x, y: s.y, w: s.w, h: statusHeight(n) };
+        expect(inside(C, strip)).toBe(true);
+        for (const r of staticRects(l)) expect(overlaps(strip, r)).toBe(false);
+      }
+      const a = l.clearArea;
+      expect(inside(C, a)).toBe(true);
+      expect(Math.min(a.w, a.h)).toBeGreaterThanOrEqual(48);
+      for (const r of staticRects(l)) expect(overlaps(a, r)).toBe(false);
+    });
+
+    it(`${name}: strip, alerts, feed and chat never overlap, whatever is on screen`, () => {
+      const l = make();
+      const C = canvasRect(l);
+      const phone = l.kind === 'phone';
+      const portrait = phone && l.canvas.H > l.canvas.W;
+      const pitch = l.alerts.itemH + 1;
+      // Nothing on screen: the layout's own places.
+      const idle = feedAnchors(l, { strip: 0, alerts: 0, feed: 0 });
+      expect([idle.alerts, idle.chat]).toEqual([l.alerts, l.chat]);
+      expect([idle.feed.x, idle.feed.y]).toEqual([l.feed.x, l.feed.y]);
+      for (const rows of [0, 1, 2]) {
+        for (const alerts of [0, 1, 3]) {
+          for (const feed of [0, 1, l.feed.maxLines]) {
+            const strip = statusHeight(rows);
+            const p = feedAnchors(l, { strip, alerts, feed });
+            const at = `${rows} rows, ${alerts} alerts, ${feed} feed lines`;
+            const shown = Math.min(alerts, p.alerts.maxItems);
+            const boxes: Rect[] = [];
+            if (rows) boxes.push({ x: l.status.x, y: l.status.y, w: l.status.w, h: strip });
+            if (shown) boxes.push({ x: p.alerts.x, y: p.alerts.y, w: p.alerts.w, h: shown * pitch - 1 });
+            if (feed) boxes.push({ x: p.feed.align === 'right' ? p.feed.x - p.feed.w! : p.feed.x, y: p.feed.y, w: p.feed.w!, h: feed * FEED_LINE_H - 2 });
+            for (let a = 0; a < boxes.length; a++) {
+              expect(inside(C, boxes[a]), at).toBe(true);
+              for (let b = a + 1; b < boxes.length; b++) expect(overlaps(boxes[a], boxes[b]), at).toBe(false);
+            }
+            expect(p.feed.w!, at).toBeGreaterThanOrEqual(FEED_MIN_W);
+            expect(p.alerts.maxItems, at).toBeGreaterThanOrEqual(portrait ? 2 : 1);
+            // The chat's lines (oldest on top) stay under all of them on phones, and don't move while they fit.
+            if (phone) {
+              const top = p.chat.y - (p.chat.maxLines - 1) * FEED_LINE_H;
+              const above = portrait ? boxes : boxes.slice(0, (rows ? 1 : 0) + (shown ? 1 : 0));
+              for (const b of above) expect(top, at).toBeGreaterThanOrEqual(b.y + b.h);
+              expect(p.chat.maxLines, at).toBeGreaterThanOrEqual(1);
+              if (!rows && !(portrait && feed)) expect(p.chat, at).toEqual(l.chat);
+            } else {
+              expect(p.chat, at).toEqual(l.chat);
+              expect(p.alerts.maxItems, at).toBe(l.alerts.maxItems);
+              expect(p.feed.y, at).toBe(l.feed.y);
+            }
+          }
+        }
+      }
+    });
+  }
+
+  it('on phones portrait keeps two alerts under one or two rows, landscape one', () => {
+    for (const [name, w, h, dpr] of PHONES) {
+      const l = computeLayout({ screenW: w, screenH: h, hudScale: hudScaleFor('phone', w, h, dpr), layout: 'phone', leftHanded: false }) as PhoneLayout;
+      const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0 });
+      expect([1, 2].map((n) => at(n).alerts.maxItems), name).toEqual(h > w ? [2, 2] : [1, 1]);
+      // With one row the newest chat line still ends above the command card.
+      if (h > w) expect(at(1).chat.y + 7, name).toBeLessThanOrEqual(l.command.y);
+    }
+  });
 });
 
 describe('Orbital View layout (§4.1)', () => {

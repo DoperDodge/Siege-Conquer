@@ -10,14 +10,16 @@ import { P } from '@fallpoint/shared/data/palette';
 import { SUB_PER_PX } from '@fallpoint/shared';
 import { Container } from 'pixi.js';
 import { defName, type HudCtx } from './context';
-import type { AlertAnchor, FeedAnchor } from './layout';
-import { alertHasPos, alertText, killFeedSegments } from './model';
+import { FEED_LINE_H, type AlertAnchor, type FeedAnchor, type Rect } from './layout';
+import { alertHasPos, alertText, fitNames, killFeedSegments } from './model';
 import { INK } from './panel';
-import { PixelText, fitWidth, type TextSegment } from './text';
+import { FONT_METRICS, PixelText, fitWidth, textWidth, type TextSegment } from './text';
 import type { Button } from './widgets';
 
 export const FEED_TTL_MS = 10_000;
 const ALERT_FLASH_MS = 1500;
+/** Body font advance (HUD px): every glyph is 5 px wide with 1 between. */
+const CHAR_W = 6;
 /** Alerts leave the on-screen list after this long (§18.5). */
 export const ALERT_TTL_MS = 30_000;
 
@@ -45,11 +47,18 @@ export class KillFeed {
     this.shownCount = -1;
   }
 
+  /** Lines on screen now. */
+  count(now: number): number {
+    const feed = this.ctx.st.killFeed;
+    let n = 0;
+    for (let i = feed.length - 1; i >= 0 && n < this.anchor.maxLines; i--) if (now - feed[i].time < FEED_TTL_MS) n++;
+    return n;
+  }
+
   update(now: number): void {
     const feed = this.ctx.st.killFeed;
     const a = this.anchor;
-    let count = 0;
-    for (let i = feed.length - 1; i >= 0 && count < a.maxLines; i--) if (now - feed[i].time < FEED_TTL_MS) count++;
+    const count = this.count(now);
     const newest = feed.length ? feed[feed.length - 1].time : -1;
     if (count === this.shownCount && newest === this.shownNewest) return;
     this.shownCount = count;
@@ -59,13 +68,13 @@ export class KillFeed {
     for (let i = feed.length - 1; i >= 0 && line < count; i--) {
       const e = feed[i];
       if (now - e.time >= FEED_TTL_MS) continue;
-      const parts = killFeedSegments(e, (pid) => ctx.nameOf(pid), (d) => defName(d).toUpperCase());
+      const parts = fitNames(killFeedSegments(e, (pid) => ctx.nameOf(pid), (d) => defName(d).toUpperCase()), a.w ? Math.floor((a.w + 1) / CHAR_W) : Infinity);
       this.segs.length = 0;
       for (const p of parts) this.segs.push({ text: p.text, color: p.player >= 0 ? ctx.teamInk(p.player) : e.big ? INK.accent : INK.text });
       const t = this.lines[line];
       t.visible = true;
       t.setSegments(this.segs, `${e.time}|${e.killer}|${e.victim}|${e.what}`);
-      t.position.set(a.x, a.y + line * 9);
+      t.position.set(a.x, a.y + line * FEED_LINE_H);
       line++;
     }
     for (let i = line; i < this.lines.length; i++) this.lines[i].visible = false;
@@ -125,17 +134,22 @@ export class ChatFeed {
       const t = this.lines[i];
       t.visible = true;
       t.setSegments(this.segs, `${line.time}|${line.from}|${full}`);
-      t.position.set(a.x, a.y - (count - 1 - i) * 9);
+      t.position.set(a.x, a.y - (count - 1 - i) * FEED_LINE_H);
     }
     for (let i = count; i < this.lines.length; i++) this.lines[i].visible = false;
   }
 }
+
+/** A banner's second line, below the title's top (HUD px). */
+const BANNER_SUB_Y = 13;
 
 export class Banner {
   readonly view = new Container();
   private readonly title = new PixelText({ font: 'header', color: INK.accent, shadow: P.ink, align: 'center' });
   private readonly sub = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
   private shown: object | null = null;
+  private at = { cx: 0, y: 0 };
+  private readonly rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
 
   constructor(private readonly ctx: HudCtx) {
     this.view.eventMode = 'none';
@@ -144,8 +158,20 @@ export class Banner {
   }
 
   layout(b: { cx: number; y: number }): void {
+    this.at = b;
     this.title.position.set(b.cx, b.y);
-    this.sub.position.set(b.cx, b.y + 13);
+    this.sub.position.set(b.cx, b.y + BANNER_SUB_Y);
+  }
+
+  /** The text on screen now, or null. */
+  get box(): Rect | null {
+    if (!this.shown) return null;
+    const { title, sub, at, rect: r } = this;
+    r.w = Math.max(textWidth(title.text, 'header'), textWidth(sub.text));
+    r.h = sub.text ? BANNER_SUB_Y + FONT_METRICS.body.capH : FONT_METRICS.header.capH;
+    r.x = at.cx - (r.w >> 1);
+    r.y = at.y;
+    return r;
   }
 
   update(now: number): void {
@@ -196,6 +222,14 @@ export class AlertList {
     this.shownN = -1;
   }
 
+  /** Alerts on screen now: the newest, until they are ALERT_TTL_MS old (Backspace still cycles them all). */
+  count(now: number): number {
+    const list = this.ctx.st.alerts;
+    let n = 0;
+    while (n < this.anchor.maxItems && n < list.length && now - list[list.length - 1 - n].time <= ALERT_TTL_MS) n++;
+    return n;
+  }
+
   /** Alert shown in a slot (newest first). */
   private alertAt(slot: number) {
     const list = this.ctx.st.alerts;
@@ -209,9 +243,7 @@ export class AlertList {
 
   update(now: number): void {
     const list = this.ctx.st.alerts;
-    // Newest first; alerts older than ALERT_TTL_MS drop off the list (Backspace still cycles them all).
-    let n = 0;
-    for (let k = list.length - 1; k >= 0 && n < this.anchor.maxItems; k--, n++) if (now - list[k].time > ALERT_TTL_MS) break;
+    const n = this.count(now);
     const flash = !this.ctx.st.settings.reduceFlashing && (Math.floor(now / 250) & 1) === 0;
     const newest = list.length ? list[list.length - 1].time : 0;
     const relabel = n !== this.shownN || newest !== this.shownNewest || list.length !== this.shownLen;

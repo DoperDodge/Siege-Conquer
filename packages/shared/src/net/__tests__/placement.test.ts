@@ -89,6 +89,15 @@ describe('previewPlacement', () => {
     expect(previewPlacement(i, withNode, 'barracks', 14, 4, 0).grid).toBe(true);
   });
 
+  it('builds where your Core stood once it is in flight (§13.8)', () => {
+    const i = info();
+    const core = myCore();
+    expect(previewPlacement(i, view([core]), 'copper_wall', 5, 5, 0).ok).toBe(false);
+    core.state = 'packed';
+    core.flags |= SF.FLYING;
+    expect(previewPlacement(i, view([core]), 'copper_wall', 5, 5, 0).ok).toBe(true);
+  });
+
   it('red on overlap, blocked terrain, outside the Build Area and severed ground', () => {
     const i = info();
     const v = view([myCore()]);

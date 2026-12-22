@@ -30,6 +30,26 @@ export function ditherTexture(w: number, h: number, color: number, phase = 0): T
   });
 }
 
+// ------------------------------------------------------------------------------------------ 8-way arrows
+/** The two arrowheads the rest are turned from: pointing east and south-east. */
+const ARROW_E = ['#....', '##...', '###..', '####.', '#####', '####.', '###..', '##...', '#....'];
+const ARROW_SE = ['......#', '.....##', '....###', '...####', '..#####', '.######', '#######'];
+
+/** An arrowhead in `color` with an ink outline, pointing `dir` eighths of a turn clockwise from east (screen y down). */
+export function arrowImage(dir: number, color: number): IndexedImage {
+  const d = ((Math.round(dir) % 8) + 8) % 8;
+  let rows = d & 1 ? ARROW_SE : ARROW_E;
+  // Quarter turns clockwise: a column read bottom-up becomes a row.
+  for (let q = d >> 1; q > 0; q--) rows = [...rows[0]].map((_, x) => rows.map((r) => r[x]).reverse().join(''));
+  const img = createImage(rows[0].length + 2, rows.length + 2);
+  rows.forEach((r, y) => [...r].forEach((c, x) => c === '#' && setPx(img, x + 1, y + 1, color)));
+  return outline(img, P.ink);
+}
+
+export function arrowTexture(dir: number, color: number): Texture {
+  return cached(`arrow:${dir}:${color}`, () => arrowImage(dir, color));
+}
+
 /** Clock-wipe frames: steps per full turn (§18.3 producing cameos, §18.7 ability cooldowns). */
 export const WIPE_STEPS = 32;
 

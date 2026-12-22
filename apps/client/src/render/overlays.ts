@@ -323,12 +323,12 @@ export class OverlayLayer {
     const me = client.me;
     const offset = Math.floor(now / 90) % 6;
     for (const s of view.structures) {
-      if (!s.links.length) continue;
+      if (!s.links.length || s.state === 'packed') continue; // a Core in flight has left its links behind
       const ax = (s.tx + s.w / 2) * PX_PER_TILE;
       const ay = (s.ty + s.h / 2) * PX_PER_TILE;
       for (const id of s.links) {
         const t = client.structures.get(id);
-        if (!t) continue;
+        if (!t || t.state === 'packed') continue;
         if (t.links.includes(s.id) && t.id < s.id) continue; // each pair once
         const bx = (t.tx + t.w / 2) * PX_PER_TILE;
         const by = (t.ty + t.h / 2) * PX_PER_TILE;

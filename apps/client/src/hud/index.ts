@@ -10,6 +10,7 @@
 //     relic slots (selection.ts);
 //   phone → phone.ts (top row, minimap, build panel, button clusters, compact command card) + feeds;
 //   drop phase and landing (any device) → orbit.ts (the Orbital View panel, then the landing letterbox) + feeds;
+//   desktop, tablet and phone → the status strip and the Exile's arrow (status.ts);
 //   all → tooltip, info card, joystick, scoreboard (popups.ts); the aim strip / card and the Signal Scrambler's
 //     player picker (aim.ts).
 //
@@ -25,7 +26,7 @@ import type { Layout } from '../game/settings';
 import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
 import { AlertList, Banner, ChatFeed, KillFeed } from './feed';
-import { computeLayout, hudCanvas, orbitLayout, toHud, type DesktopLayout, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
+import { computeLayout, hudCanvas, orbitLayout, feedAnchors, toHud, type DesktopLayout, type FeedLoad, type HudLayout, type OrbitLayout, type PhoneLayout, type Rect } from './layout';
 import { OrbitHud } from './orbit';
 import { PhoneHud } from './phone';
 import { HudPointer } from './pointer';
@@ -33,6 +34,7 @@ import { InfoCard, Joystick, Scoreboard, Tooltip } from './popups';
 import { RegionSet } from './regions';
 import { CommanderBar, GroupStrip, SelectionPanel } from './selection';
 import { Sidebar } from './sidebar';
+import { ExileArrow, StatusStrip } from './status';
 import { TopBar } from './topbar';
 import type { UiPointerState } from './widgets';
 
@@ -48,6 +50,8 @@ interface DesktopParts {
 
 /** Components shared by every layout. */
 interface CommonParts {
+  arrow: ExileArrow;
+  status: StatusStrip;
   feed: KillFeed;
   chat: ChatFeed;
   banner: Banner;
@@ -79,6 +83,8 @@ export class HudImpl implements Hud {
   private kLayout: Layout | '' = '';
   private kLeft = false;
   private kOrbit = false;
+  /** Height of the status strip the feeds are laid out for. */
+  private load: FeedLoad = { strip: 0, alerts: 0, feed: 0 };
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
   private lastNow = performance.now();
 
@@ -155,16 +161,26 @@ export class HudImpl implements Hud {
     else if (l.kind === 'phone') this.layoutPhone(l);
     else this.layoutDesktop(l);
     const c = this.common!;
-    c.feed.layout(l.feed);
-    c.chat.layout(l.chat);
+    c.status.layout(l.kind === 'orbit' ? null : l.status);
+    c.arrow.layout(l.kind === 'orbit' ? null : l.clearArea);
+    this.layoutFeeds();
     c.banner.layout(l.banner);
-    c.alerts.layout(l.alerts);
     c.scoreboard.layout(l.popupArea);
     if (l.kind === 'orbit') c.aim.layout(null, 'mouse');
     else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
     else c.aim.layout(l.aim, l.kind === 'tablet' ? 'touch' : 'mouse');
     c.picker.layout(l.popupArea, st.layout !== 'desktop');
     this.pointer?.refreshHover();
+  }
+
+  /** The alerts, chat and kill feed: they make room for the status strip and for each other (D-CLIENT-33). */
+  private layoutFeeds(): void {
+    const l = this.layout!;
+    const c = this.common!;
+    const a = l.kind === 'orbit' ? l : feedAnchors(l, this.load);
+    c.feed.layout(a.feed);
+    c.chat.layout(a.chat);
+    c.alerts.layout(a.alerts);
   }
 
   private build(kind: 'desktop' | 'tablet' | 'phone' | 'orbit'): void {
@@ -183,6 +199,8 @@ export class HudImpl implements Hud {
       this.desktop = { kind, sidebar, top, selection, groups, cmdr };
     }
     this.common = {
+      arrow: new ExileArrow(ctx),
+      status: new StatusStrip(ctx),
       feed: new KillFeed(ctx),
       chat: new ChatFeed(ctx),
       banner: new Banner(ctx),
@@ -255,9 +273,18 @@ export class HudImpl implements Hud {
     this.phone?.update(now);
     this.orbit?.update(now);
     const c = this.common!;
+    c.status.update(now);
+    c.banner.update(now);
+    c.arrow.update(now, c.banner.box);
+    const load = this.load;
+    const alerts = c.alerts.count(now);
+    const feed = c.feed.count(now);
+    if (c.status.height !== load.strip || alerts !== load.alerts || feed !== load.feed) {
+      this.load = { strip: c.status.height, alerts, feed };
+      this.layoutFeeds();
+    }
     c.feed.update(now);
     c.chat.update(now);
-    c.banner.update(now);
     c.alerts.update(now);
     c.scoreboard.update(now);
     c.aim.update(now);

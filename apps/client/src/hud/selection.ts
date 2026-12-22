@@ -655,6 +655,7 @@ export class SelectionPanel {
       if (st.state === 'plan') [info, infoColor] = ['PLAN: WAITING FOR BUILDERS', INK.info];
       else if (st.state === 'building') [info, infoColor] = [`BUILDING ${Math.floor(st.progress / 10)}%`, INK.info];
       else if (st.state === 'selling') [info, infoColor] = ['SELLING', INK.warn];
+      else if (st.state === 'packed') [info, infoColor] = [`${info}  ${flags & SF.FLYING ? 'IN FLIGHT' : 'PACKED'}`, INK.info];
       else if (own && flags & SF.OFF) [info, infoColor] = [`${info}  OFF`, INK.dim];
       else if (own && flags & SF.LOW_POWER) [info, infoColor] = [`${info}  LOW POWER`, INK.warn];
       else if (own && flags & SF.ISOLATED) [info, infoColor] = [`${info}  ISOLATED`, INK.warn];

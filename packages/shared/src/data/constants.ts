@@ -408,9 +408,10 @@ export const RELIC_EFFECTS = {
   emergencyThrusters: { prepSec: 5 },
 };
 export const VAULT = { cashFrac: 0.5, materialFrac: 0.5, beaconSec: 30, claimSec: 5 };
-/** Derelict structures (§13.4): a commander within `rangeTiles` of the footprint salvages one in 4 s for 30% of its materials. */
+/** Derelict structures (§13.4): a commander within `rangeTiles` of the footprint salvages one in 4 s for 30% of its materials.
+ * The same reach holds at a Derelict Core, for an Exile's reboot and for its salvage (D-BR-17, D-BR-18). */
 export const DERELICT = { salvageSec: 4, salvageFrac: 0.3, rangeTiles: 1 };
-/** Exile Protocol (§13.5): available before `cutoffSec` by map class; channels happen within `rangeTiles` of a Derelict Core's center. */
+/** Exile Protocol (§13.5): available before `cutoffSec` by map class. */
 export const EXILE = {
   durationSec: 90,
   channelSec: 10,
@@ -419,7 +420,6 @@ export const EXILE = {
   salvageSec: 20,
   salvageReward: { steel: 300, circuits: 100 } as Partial<Record<MaterialId, number>>,
   cutoffSec: { S: 1800, M: 1800, L: 2700, XL: 3600 } as Record<SizeClass, number>,
-  rangeTiles: 3,
 };
 export const MOST_WANTED = { startSec: 720, intervalSec: 480, minAlive: 4, revealSec: 15, bountyMult: 1.5, bountyDurationSec: 180 };
 export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8, fuzzTiles: 5, markerSec: 20, checkEveryTicks: 10 };

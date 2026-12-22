@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { DERELICT, EXILE, STATS } from '../../data/constants';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { decodeTimelapse } from '../royale/stats';
+import { buildView, createViewerState } from '../../net/view';
+import { validatePlacement } from '../buildarea';
 import { placeBuilt, swapCommanderTier } from '../systems/construction';
+import { produceBlocked } from '../systems/production';
 import type { SimEvent, Structure, World } from '../types';
 import { NEUTRAL } from '../types';
 import { spawnUnit } from '../world';
@@ -68,6 +71,25 @@ describe('Exile Protocol (§13.5)', () => {
     run(sim, 15 * T);
     expect(w.units.get(grunt.id)?.owner).toBe(0); // no self-destruct
     expect(w.phase).toBe('live');
+  });
+
+  it('an Exile has no Core to build from: only field works stay open, and the buttons say why until the reboot', () => {
+    const { sim, w } = setup();
+    const lit = () => buildView(w, 0, createViewerState(w, 0)).you.buildables.filter((b) => b.enabled).map((b) => b.id);
+    const why = (id: string) => buildView(w, 0, createViewerState(w, 0)).you.buildables.find((b) => b.id === id)!.reason;
+    const { tx, ty } = core(sim, 0);
+    expect(lit()).toEqual(expect.arrayContaining(['constructor_drone', 'barracks', 'refinery', 'landmine']));
+    killCore(w, 0, 1);
+    run(sim, 1);
+    player(sim, 0).cash = 5_000 * MILLI;
+    expect(lit()).toEqual(['landmine']);
+    expect([why('constructor_drone'), why('barracks'), why('rifleman')]).toEqual(['Requires Core', 'Requires Core', 'Requires Barracks']);
+    expect(produceBlocked(w, player(sim, 0), 'constructor_drone')).toBe('Requires Core');
+    expect(validatePlacement(w, 0, 'barracks', tx + 6, ty, 0)).toMatchObject({ ok: false, reason: 'Requires Core' });
+    beside(commander(sim, 0), derelictCore(w));
+    run(sim, EXILE.channelSec * T + 2);
+    expect(player(sim, 0).exile).toBeNull();
+    expect(lit()).toEqual(expect.arrayContaining(['constructor_drone', 'barracks', 'refinery', 'landmine']));
   });
 
   it('reboot: 10 s at a Derelict Core → a T1 Core there with $1,500 + 30% of the old materials; damage restarts it', () => {
@@ -242,6 +264,20 @@ describe('Salvage (§13.4, §13.5)', () => {
     killCore(w, 0, 1);
     run(sim, 1);
     expect(player(sim, 0).alive).toBe(false);
+  });
+
+  it('Assist leaves a commander alone while it salvages, then sees to the damaged building nearby', () => {
+    const { sim, w } = setup();
+    player(sim, 0).cash = 5_000 * MILLI;
+    const site = derelictCore(w);
+    const bar = placeBuilt(w, 'barracks', 0, site.tx + 14, site.ty);
+    bar.hp = bar.maxHp - 200;
+    const u = commander(sim, 0);
+    beside(u, site);
+    run(sim, EXILE.salvageSec * T + 2);
+    expect(w.structures.has(site.id)).toBe(false);
+    run(sim, 6 * T);
+    expect(bar.hp).toBeGreaterThan(bar.maxHp - 200);
   });
 
   it('commanders salvage Derelict structures: 4 s → 30% of the materials spent on them', () => {

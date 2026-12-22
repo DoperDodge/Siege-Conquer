@@ -8,6 +8,9 @@
 // Tactical View (zoom 0): 1 tile = k screen px (k = 2..4, layout.tacticalScale); drawn straight at screen
 // resolution with the camera rounded to whole screen px, so every tile is an exact k×k block.
 //
+// The camera's point lands on the screen's centre unless the caller names another whole screen px (the HUD's focus:
+// the middle of the map no panel covers, D-CLIENT-34).
+//
 // screenToWorld / worldToScreen are exact inverses of what is drawn: world px wx lands on screen px
 // originX + wx × scale, where originX is an integer and scale = s (pixel zoom) or k / 16 (Tactical View).
 import { tacticalScale } from '../game/layout';
@@ -54,13 +57,14 @@ export function targetSize(screenW: number, screenH: number, s: number): { w: nu
 
 /**
  * Fill `g` for a screen size (physical px), camera (world px) and zoom (1..6, 0 = Tactical View). `tacticalPx` > 0
- * sets the Tactical View tile size instead of the HUD scale (the Orbital View's fit-to-screen, §4.1).
+ * sets the Tactical View tile size instead of the HUD scale (the Orbital View's fit-to-screen, §4.1). `at` = the whole
+ * screen px the camera's point shows at (null: the screen's centre).
  */
-export function computeView(g: ViewGeom, screenW: number, screenH: number, camX: number, camY: number, zoom: number, hudScale: number, tacticalPx = 0): ViewGeom {
+export function computeView(g: ViewGeom, screenW: number, screenH: number, camX: number, camY: number, zoom: number, hudScale: number, tacticalPx = 0, at: { x: number; y: number } | null = null): ViewGeom {
   const W = Math.max(1, Math.floor(screenW));
   const H = Math.max(1, Math.floor(screenH));
-  const halfW = Math.floor(W / 2);
-  const halfH = Math.floor(H / 2);
+  const atX = at ? Math.round(at.x) : Math.floor(W / 2);
+  const atY = at ? Math.round(at.y) : Math.floor(H / 2);
   g.screenW = W;
   g.screenH = H;
   if (zoom > 0) {
@@ -69,8 +73,8 @@ export function computeView(g: ViewGeom, screenW: number, screenH: number, camX:
     g.scale = s;
     g.pxPerWorld = s;
     // Camera rounded to whole native pixels (§19.1 rule 3).
-    g.originX = halfW - Math.round(camX) * s;
-    g.originY = halfH - Math.round(camY) * s;
+    g.originX = atX - Math.round(camX) * s;
+    g.originY = atY - Math.round(camY) * s;
     g.viewX = Math.floor(-g.originX / s);
     g.viewY = Math.floor(-g.originY / s);
     g.offX = g.originX + g.viewX * s;
@@ -84,8 +88,8 @@ export function computeView(g: ViewGeom, screenW: number, screenH: number, camX:
     g.scale = k;
     g.pxPerWorld = k / TILE_PX;
     // Camera rounded to whole screen pixels: tile tx starts at originX + tx·k (an integer for any k).
-    g.originX = halfW - Math.round((camX * k) / TILE_PX);
-    g.originY = halfH - Math.round((camY * k) / TILE_PX);
+    g.originX = atX - Math.round((camX * k) / TILE_PX);
+    g.originY = atY - Math.round((camY * k) / TILE_PX);
     g.viewX = Math.floor(-g.originX / k);
     g.viewY = Math.floor(-g.originY / k);
     g.offX = g.originX + g.viewX * k;

@@ -13,9 +13,12 @@
 //  - Battle Smoke (§13.7): dithered smoke puffs rising from the fuzzed spot, thinning over the marker's last 5 s.
 //  - Revealed Cores: red corner brackets on enemy Cores under Exposure (§13.1); gold brackets and a "$" bounty tag
 //    on the Most Wanted player's Core, or on its last-seen ghost once the 15 s reveal ends (§13.6).
+//  - Yours alone (rules in game/status.ts): while you are an Exile (§13.5), aqua brackets on every Derelict Core you
+//    can still reboot at, and a dotted box round the ground your commander has to be on; the reboot, or your
+//    commander's salvage of a derelict (§13.4), as a green frame filling clockwise from the top.
 // Big rings use cached textures up to RING_TEX_MAX_R and clipped runs / culled points beyond, so a 48-tile ring
 // costs only what is on screen.
-import { PX_PER_TILE, SUB_PER_PX } from '@fallpoint/shared';
+import { DERELICT, PX_PER_TILE, SUB_PER_PX } from '@fallpoint/shared';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import type { ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -38,8 +41,9 @@ import {
   smokeStage,
   type CoreReveal,
 } from '../game/br';
+import { commanderPos, exileSites, nearestSite, type ExileSite } from '../game/status';
 import { RING_TEX_MAX_R, type RenderCtx } from './context';
-import { annulusRunsClipped, circleOutline } from './shapes';
+import { annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns } from './shapes';
 import { SpriteLayer } from './sprites';
 
 // ------------------------------------------------------------------------------------------ pure images
@@ -114,9 +118,13 @@ export class BrMarks {
   private readonly run = (x: number, y: number, len: number): void => {
     this.layer.tex(this.ctx!.swatch.get(this.runColor), x, y, len, 1);
   };
+  private readonly box = (x: number, y: number, w: number, h: number): void => this.rect(x, y, w, h, this.runColor);
   private readonly columns: Texture[] = [];
   private readonly puffs = new Map<number, Texture>();
   private readonly chips = new Map<number, Texture>();
+  /** Dotted reach boxes by size (w · 4096 + h). */
+  private readonly boxes = new Map<number, Texture>();
+  private readonly sites: ExileSite[] = [];
 
   get count(): number {
     return this.layer.count;
@@ -131,6 +139,7 @@ export class BrMarks {
       const rt = ctx.client.renderTick(ctx.now);
       this.drawSmoke(ctx, v);
       this.drawCores(ctx, v);
+      this.drawChannels(ctx, v);
       this.drawBeacons(ctx, v, rt);
       this.drawPings(ctx, v, rt);
     }
@@ -316,7 +325,7 @@ export class BrMarks {
     const client = ctx.client;
     const b = Math.floor(ctx.now / 400) & 1;
     for (const s of v.structures) {
-      if (s.def !== 'core') continue;
+      if (s.def !== 'core' || s.state === 'packed') continue;
       const why = coreReveal(v, s.owner, client.relation(s.owner) === 'enemy');
       if (why) this.coreMark(ctx, s.tx, s.ty, s.w, s.h, why, b);
     }
@@ -338,8 +347,67 @@ export class BrMarks {
     if (why === 'wanted') this.layer.tex(this.chip(GLYPH_BOUNTY, P.yellow), ((x0 + x1) >> 1) - 3, y0 - 8 - 9);
   }
 
+  /** Your Exile's Derelict Core sites and reboot (§13.5), your commander's salvage (§13.4). */
+  private drawChannels(ctx: RenderCtx, v: ViewSnapshot): void {
+    const you = v.you;
+    if (you.exile && ctx.client.info) {
+      const sites = exileSites(v, ctx.client.info, this.sites);
+      const at = you.exile.channel >= 0 ? commanderPos(ctx.client) : null;
+      const channeling = at ? nearestSite(sites, at.x, at.y) : null;
+      const b = Math.floor(ctx.now / 400) & 1;
+      for (const s of sites) {
+        const x = s.tx * PX_PER_TILE;
+        const y = s.ty * PX_PER_TILE;
+        const w = s.w * PX_PER_TILE;
+        const h = s.h * PX_PER_TILE;
+        const reach = DERELICT.rangeTiles * PX_PER_TILE;
+        if (!this.boxOnScreen(ctx, x - reach, y - reach, w + 2 * reach, h + 2 * reach)) continue;
+        this.layer.tex(this.reachBox(w + 2 * reach, h + 2 * reach), x - reach, y - reach);
+        if (s === channeling) this.progressFrame(x, y, w, h, you.exile.channel);
+        else this.corners(x - 3 - b, y - 3 - b, x + w + 2 + b, y + h + 2 + b, 7, P.aquaLight);
+      }
+    }
+    const d = you.salvage ? ctx.client.structures.get(you.salvage.id) : undefined;
+    if (d) {
+      const x = d.tx * PX_PER_TILE;
+      const y = d.ty * PX_PER_TILE;
+      if (this.boxOnScreen(ctx, x - 8, y - 8, d.w * PX_PER_TILE + 16, d.h * PX_PER_TILE + 16)) this.progressFrame(x, y, d.w * PX_PER_TILE, d.h * PX_PER_TILE, you.salvage!.progress);
+    }
+  }
+
+  private boxOnScreen(ctx: RenderCtx, x: number, y: number, w: number, h: number): boolean {
+    const c = ctx.cull;
+    return x + w >= c.x0 && x <= c.x1 && y + h >= c.y0 && y <= c.y1;
+  }
+
+  private reachBox(w: number, h: number): Texture {
+    const k = w * 4096 + h;
+    let t = this.boxes.get(k);
+    if (!t) {
+      t = indexedTexture(dottedFrameImage(w, h, P.aqua));
+      this.boxes.set(k, t);
+    }
+    return t;
+  }
+
+  /** Progress 0..1000 as a 2-px green frame round a footprint, filling clockwise from the top over a slate one. */
+  private progressFrame(x: number, y: number, w: number, h: number, progress: number): void {
+    const share = Math.max(0, Math.min(1, progress / 1000));
+    for (let out = 4; out >= 3; out--) {
+      const W = w + 2 * out;
+      const H = h + 2 * out;
+      const n = framePerimeter(W, H);
+      this.runColor = P.slate;
+      frameRuns(x - out, y - out, W, H, n, this.box);
+      this.runColor = P.brightGreen;
+      frameRuns(x - out, y - out, W, H, n * share, this.box);
+    }
+  }
+
   destroy(): void {
     this.layer.destroy();
+    for (const t of this.boxes.values()) t.destroy(true);
+    this.boxes.clear();
     for (const t of this.columns) t.destroy(true);
     for (const t of this.puffs.values()) t.destroy(true);
     for (const t of this.chips.values()) t.destroy(true);

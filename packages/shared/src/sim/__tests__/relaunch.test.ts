@@ -1,12 +1,14 @@
 // Core Relaunch (§13.8): clock, cost, prep, flight, landing, cooldown, faction rules.
 import { describe, expect, it } from 'vitest';
-import { RELAUNCH } from '../../data/constants';
+import { POD_DESCENT_TICKS, RELAUNCH } from '../../data/constants';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { inBuildArea } from '../buildarea';
+import { onMainGrid } from '../grid';
 import { placeBuilt } from '../systems/construction';
 import type { World } from '../types';
 import { teamSeesStructure } from '../vision/query';
 import { spawnUnit } from '../world';
+import { relaunchDescending } from '../royale/relaunch';
 import { core, placeUnit, player, rich, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
 
 const SUB = SUB_PER_TILE;
@@ -114,12 +116,82 @@ describe('Core Relaunch (§13.8)', () => {
     expect(p0.relaunch).toMatchObject({ tx: 110, ty: 100 });
   });
 
+  it('the spot moves until the pod starts down, 2.5 s before touchdown; whoever sees it then sees the pod coming', () => {
+    const { sim, w } = setup();
+    const p0 = player(sim, 0);
+    relaunch(sim, 110, 60);
+    run(sim, RELAUNCH.prepSec * T);
+    expect(p0.relaunch!.stage).toBe('flight');
+    const falls: { x: number; y: number; owner?: number }[] = [];
+    const step = (n: number) => {
+      for (let i = 0; i < n; i++) for (const e of sim.step()) if (e.t === 'fx' && e.id === 'core_fall') falls.push(e);
+    };
+    // Still in the air: it can be moved, as often as you like.
+    step(p0.relaunch!.untilTick - POD_DESCENT_TICKS - w.tick - 2);
+    expect(relaunchDescending(p0.relaunch!, w.tick)).toBe(false);
+    sim.command(0, { t: 'relaunch', ...centre(110, 100) });
+    step(1);
+    expect(p0.relaunch).toMatchObject({ tx: 110, ty: 100 });
+    expect(falls).toEqual([]);
+    // Coming down: announced at the spot, which is final now.
+    step(1);
+    expect(relaunchDescending(p0.relaunch!, w.tick)).toBe(true);
+    expect(falls).toEqual([expect.objectContaining({ ...centre(110, 100), owner: 0 })]);
+    sim.command(0, { t: 'relaunch', ...centre(110, 60) });
+    step(1);
+    expect(p0.relaunch).toMatchObject({ tx: 110, ty: 100 });
+    step(POD_DESCENT_TICKS);
+    expect(p0.relaunch).toBeNull();
+    expect([core(sim, 0).tx, core(sim, 0).ty]).toEqual([110, 100]);
+    expect(falls).toHaveLength(1);
+  });
+
+  it('a spot taken before the descent: the pod comes down on the nearest valid ground, announced there', () => {
+    const { sim, w } = setup();
+    const p0 = player(sim, 0);
+    relaunch(sim, 110, 60);
+    run(sim, RELAUNCH.prepSec * T);
+    placeBuilt(w, 'barracks', 1, 111, 61);
+    let fall: { x: number; y: number } | null = null;
+    while (!fall && p0.relaunch) for (const e of sim.step()) if (e.t === 'fx' && e.id === 'core_fall') fall = e;
+    const r = p0.relaunch!;
+    expect([r.tx, r.ty]).not.toEqual([110, 60]);
+    expect(fall).toMatchObject(centre(r.tx, r.ty));
+    const spot = [r.tx, r.ty];
+    run(sim, POD_DESCENT_TICKS + 1);
+    expect([core(sim, 0).tx, core(sim, 0).ty]).toEqual(spot);
+  });
+
+  it('the Grid is wired from where the Core lands (§9.1): links out of node range are cut, a node in reach takes it', () => {
+    const { sim, w } = setup();
+    const c0 = core(sim, 0);
+    const home = placeBuilt(w, 'power_node', 0, c0.tx + 6, c0.ty);
+    const outpost = placeBuilt(w, 'power_node', 0, 116, 60);
+    expect(c0.links).toEqual([home.id]);
+    expect([onMainGrid(w, home), onMainGrid(w, outpost)]).toEqual([true, false]);
+    relaunch(sim, 110, 60);
+    run(sim, (RELAUNCH.prepSec + RELAUNCH.flightSec) * T);
+    expect([c0.tx, c0.ty]).toEqual([110, 60]);
+    expect([c0.links, home.links, outpost.links]).toEqual([[outpost.id], [], [c0.id]]);
+    expect([onMainGrid(w, home), onMainGrid(w, outpost)]).toEqual([false, true]);
+    // A short hop keeps every link still in reach, as it was.
+    const second = placeBuilt(w, 'power_node', 0, 110, 66);
+    expect(c0.links).toEqual([outpost.id, second.id]);
+    w.tick = player(sim, 0).relaunchReadyTick;
+    relaunch(sim, 114, 64);
+    run(sim, (RELAUNCH.prepSec + RELAUNCH.flightSec) * T);
+    expect([c0.tx, c0.ty]).toEqual([114, 64]);
+    expect(c0.links).toEqual([outpost.id, second.id]);
+  });
+
   it('production and the Core upgrade hold from the prep to the landing', () => {
     const { sim, w } = setup();
     const p0 = player(sim, 0);
     rich(w, 0);
     const c0 = core(sim, 0);
-    wire(w, placeBuilt(w, 'barracks', 0, c0.tx + 6, c0.ty));
+    const bar = placeBuilt(w, 'barracks', 0, c0.tx + 6, c0.ty);
+    wire(w, bar);
+    placeBuilt(w, 'wind_turbine', 0, c0.tx + 8, c0.ty); // its own power, for when the Core has left
     sim.command(0, { t: 'produce', def: 'rifleman', count: 1 });
     run(sim, 20);
     const q = Object.values(p0.queues).find((k) => k.items.length)!;
@@ -129,7 +201,9 @@ describe('Core Relaunch (§13.8)', () => {
     run(sim, (RELAUNCH.prepSec + 5) * T);
     expect(q.items[0].progress).toBe(before);
     run(sim, (RELAUNCH.flightSec + 1) * T);
+    // Landed: the barracks left behind goes on, on a Grid of its own.
     expect(p0.relaunch).toBeNull();
+    expect(onMainGrid(w, bar)).toBe(false);
     expect(q.items.length === 0 || q.items[0].progress > before).toBe(true);
   });
 

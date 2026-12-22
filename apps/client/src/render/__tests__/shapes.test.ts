@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { annulusRuns, annulusRunsClipped, circleOutline, lineRuns, ringImage, stringImage } from '../shapes';
+import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, ringImage, stringImage } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -52,6 +52,72 @@ describe('lineRuns', () => {
     expect(d.size).toBe(8);
     expect([...d].every((k) => full.has(k))).toBe(true);
     expect(pixels(0, 0, 15, 0, 2, 1)).not.toEqual(d);
+  });
+});
+
+describe('frameRuns (progress frames)', () => {
+  /** Pixels of the first k px of a box outline, in drawing order. */
+  const frame = (w: number, h: number, k: number): string[] => {
+    const out: string[] = [];
+    frameRuns(10, 20, w, h, k, (x, y, rw, rh) => {
+      expect(rw > 0 && rh > 0 && (rw === 1 || rh === 1)).toBe(true);
+      for (let v = 0; v < rh; v++) for (let u = 0; u < rw; u++) out.push(`${x + u},${y + v}`);
+    });
+    return out;
+  };
+
+  it('covers the outline exactly once when full, and nothing when empty', () => {
+    for (const [w, h] of [
+      [64, 64],
+      [33, 48],
+      [7, 4],
+      [2, 2],
+    ]) {
+      const all = frame(w, h, framePerimeter(w, h));
+      expect(all).toHaveLength(framePerimeter(w, h));
+      const want = new Set<string>();
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (x === 0 || y === 0 || x === w - 1 || y === h - 1) want.add(`${10 + x},${20 + y}`);
+      expect(new Set(all)).toEqual(want);
+      expect(frame(w, h, 9999)).toHaveLength(want.size);
+      expect(frame(w, h, 0)).toEqual([]);
+      expect(frame(w, h, -5)).toEqual([]);
+    }
+  });
+
+  it('fills clockwise from the middle of the top edge, one px per step', () => {
+    const [w, h] = [12, 8];
+    let last = new Set<string>();
+    const order: string[] = [];
+    for (let k = 1; k <= framePerimeter(w, h); k++) {
+      const now = new Set(frame(w, h, k));
+      expect(now.size).toBe(k);
+      const added = [...now].filter((p) => !last.has(p));
+      expect(added).toHaveLength(1); // it only ever grows
+      order.push(added[0]);
+      last = now;
+    }
+    expect(order[0]).toBe('16,20'); // middle of the top
+    expect(order[5]).toBe('21,20'); // top right corner
+    expect(order[12]).toBe('21,27'); // bottom right
+    expect(order[23]).toBe('10,27'); // bottom left
+    expect(order[order.length - 1]).toBe('15,20'); // back at the middle
+  });
+});
+
+describe('dottedFrameImage', () => {
+  it('keeps every other pixel of the outline and nothing inside', () => {
+    const img = dottedFrameImage(96, 96, 9);
+    expect([img.w, img.h]).toEqual([96, 96]);
+    let n = 0;
+    for (let y = 0; y < 96; y++) {
+      for (let x = 0; x < 96; x++) {
+        const lit = img.px[y * 96 + x] !== TRANSPARENT;
+        const edge = x === 0 || y === 0 || x === 95 || y === 95;
+        if (lit) expect(edge && ((x + y) & 1) === 0).toBe(true);
+        if (lit) n++;
+      }
+    }
+    expect(n).toBe(framePerimeter(96, 96) / 2);
   });
 });
 

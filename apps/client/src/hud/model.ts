@@ -394,9 +394,34 @@ export function killFeedSegments(
     out.push({ text: nameOf(e.killer), player: e.killer });
     out.push({ text: ' \u2192 ', player: -1 });
   }
-  out.push({ text: `${nameOf(e.victim)}'S`, player: e.victim });
+  out.push({ text: nameOf(e.victim), player: e.victim });
+  out.push({ text: "'S", player: e.victim });
   out.push({ text: ` ${thing(e.what)}`, player: -1 });
   return out;
+}
+
+/** The fewest characters a feed line leaves of a player's name (the last one a '.'). */
+const NAME_MIN = 5;
+
+/**
+ * Makes a feed line at most `maxChars` long by shortening the names in it, always the longest one, down to NAME_MIN
+ * characters each: what happened stays readable on a phone (D-CLIENT-34). Changes `segs` in place and returns it.
+ */
+export function fitNames(segs: FeedSegment[], maxChars: number): FeedSegment[] {
+  const len = segs.map((s) => s.text.length);
+  let over = len.reduce((a, b) => a + b, 0) - maxChars;
+  for (; over > 0; over--) {
+    let k = -1;
+    for (let i = 0; i < segs.length; i++) if (segs[i].player >= 0 && len[i] > NAME_MIN && (k < 0 || len[i] > len[k])) k = i;
+    if (k < 0) break;
+    len[k]--;
+  }
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    // No dangling space or bracket before the '.': "HALCYON (AI)" becomes "HALCYON.".
+    if (len[i] < s.text.length) s.text = `${s.text.slice(0, len[i] - 1).replace(/[\s(]+$/, '')}.`;
+  }
+  return segs;
 }
 
 // ------------------------------------------------------------------------------------------ selection

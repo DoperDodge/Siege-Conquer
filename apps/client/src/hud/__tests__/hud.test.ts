@@ -1,186 +1,21 @@
 // HUD integration in node (no rendering): createHud on a fake Application/canvas + a GameClient fed
-// synthetic snapshots. Checks the contract (hitTest true over panels, false over the game view, layout
+// synthetic snapshots (helpers.ts). Checks the contract (hitTest true over panels, false over the game view, layout
 // switches), and that pointer gestures on HUD buttons emit the right intents.
 import '@fallpoint/shared';
-import { MATERIALS, defaultSettings, type Command, type MaterialId } from '@fallpoint/shared';
-import { FOG_VISIBLE, SF, UF, type BuildableView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
-import { Container, type Application } from 'pixi.js';
+import { CAMEO_NAME } from '@fallpoint/shared/art/index';
+import { rampById } from '@fallpoint/shared/data/palette';
+import { SF, UF, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
-import { GameClient } from '../../game/client';
-import { GameController } from '../../game/controller';
-import type { Intent } from '../../game/intents';
-import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
+import type { GameClient } from '../../game/client';
 import { hudScaleFor } from '../../game/layout';
-import { createClientState } from '../../game/state';
-import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { fitWords, pickPlan } from '../actions';
-import { buildableTooltip, type CameoGrid } from '../cameos';
+import { CameoCell, buildableTooltip, type CameoGrid } from '../cameos';
+import { emptyCameo, type CameoModel } from '../model';
+import { INK } from '../panel';
 import { textWidth } from '../text';
-import { HudImpl, createHud } from '../index';
-import { overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
-
-const W = 64;
-const H = 64;
-const PX = 256;
-
-class FakeTransport implements MatchTransport {
-  readonly kind = 'local' as const;
-  sent: Command[] = [];
-  inits = new Listeners<MatchInfo>(true);
-  views = new Listeners<ViewSnapshot>(false);
-  statuses = new Listeners<TransportStatus>(true);
-  send(cmd: Command) {
-    this.sent.push(cmd);
-  }
-  onInit(cb: (i: MatchInfo) => void) {
-    return this.inits.add(cb);
-  }
-  onView(cb: (v: ViewSnapshot) => void) {
-    return this.views.add(cb);
-  }
-  onStatus(cb: (s: TransportStatus) => void) {
-    return this.statuses.add(cb);
-  }
-  setPaused() {}
-  setSpeed() {}
-  close() {}
-}
-
-type Listener = (e: unknown) => void;
-
-/** Enough of an HTMLCanvasElement for the HUD pointer router. */
-class FakeCanvas {
-  private readonly ls = new Map<string, Listener[]>();
-  constructor(
-    public cssW: number,
-    public cssH: number,
-  ) {}
-  addEventListener(t: string, fn: Listener) {
-    this.ls.set(t, [...(this.ls.get(t) ?? []), fn]);
-  }
-  removeEventListener(t: string, fn: Listener) {
-    this.ls.set(
-      t,
-      (this.ls.get(t) ?? []).filter((f) => f !== fn),
-    );
-  }
-  getBoundingClientRect() {
-    return { left: 0, top: 0, width: this.cssW, height: this.cssH };
-  }
-  setPointerCapture() {}
-  releasePointerCapture() {}
-  get listenerCount(): number {
-    let n = 0;
-    for (const l of this.ls.values()) n += l.length;
-    return n;
-  }
-  fire(type: string, x: number, y: number, o: Record<string, unknown> = {}) {
-    const e = { clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse', button: 0, shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {}, ...o };
-    for (const fn of this.ls.get(type) ?? []) fn(e);
-  }
-}
-
-function info(): MatchInfo {
-  const n = W * H;
-  return {
-    version: 1, mapId: 't', mapName: 'T', seed: 1, settings: defaultSettings(),
-    players: [
-      { id: 0, name: 'Me', faction: 'plunder', team: 0, color: 0, isBot: false },
-      { id: 1, name: 'Foe', faction: 'bulwark', team: 1, color: 1, isBot: true },
-    ],
-    you: 0, team: 0, mapW: W, mapH: H,
-    terrain: new Uint8Array(n), elevation: new Uint8Array(n), ore: new Uint8Array(n), oreAmount: new Uint8Array(n), coreRadius: 18, tick: 0,
-  } as MatchInfo;
-}
-
-function unit(id: number, owner: number, def: string, tx: number, ty: number, flags = 0): UnitView {
-  const rel = owner === 0 ? UF.OWN | UF.SELECTABLE : UF.HOSTILE;
-  return { id, owner, def, x: (tx * 16 + 8) * PX, y: (ty * 16 + 8) * PX, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: flags | rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0 } as UnitView;
-}
-
-function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o } as StructureView;
-}
-
-function b(id: string, kind: 'unit' | 'structure', tab: string, o: Partial<BuildableView> = {}): BuildableView {
-  return { id, kind, tab, cat: kind === 'unit' ? 'infantry' : null, cost: { cash: 100 }, enabled: true, reason: null, afford: true, hotkey: id[0].toUpperCase(), queued: 0, progress: 0, ...o } as BuildableView;
-}
-
-function zeros(): Record<MaterialId, number> {
-  const o = {} as Record<MaterialId, number>;
-  for (const m of MATERIALS) o[m] = 0;
-  return o;
-}
-
-function view(tick: number): ViewSnapshot {
-  const n = W * H;
-  const materials = zeros();
-  materials.copper = 300_000;
-  const you = {
-    pid: 0, alive: true, placement: 0, cash: 4_350_000, cashRate: 42_000, materials, materialRates: zeros(), storageCap: 0, waterCap: 0,
-    power: { gen: 100_000, demand: 50_000, stored: 0, cap: 0, satisfaction: 1000 }, supply: { used: 4, cap: 20 }, harvesters: 0,
-    coreTier: 1, coreId: 50, coreUpgrade: null, commanderId: 1, commanderRespawnTick: -1, commanderDeaths: 0,
-    abilities: { boost: 0, flare: 100, signature: 0, payload: 0 }, signature: 'x', cmdr: { assist: true, priority: 0, mineTile: -1 },
-    queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
-    buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
-    buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
-    relics: [], pings: [], locatorNextTick: -1, locatorPaused: false, sweepReadyTick: 0, smoke: [], superweapon: null,
-    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, exileUsed: false, salvage: null, chronoUntil: 0, naniteUntil: 0,
-    stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 }, drop: null, summary: null,
-  } as unknown as PrivateState;
-  return {
-    tick, phase: 'grace', matchSec: 12, touchdownTick: 0, graceEndTick: 20 * 300, night: false, winnerTeam: -1, exposure: false,
-    players: [
-      { id: 0, alive: true, placement: 0, connected: true, wanted: false },
-      { id: 1, alive: true, placement: 0, connected: true, wanted: false },
-    ],
-    units: [unit(1, 0, 'commander_t1', 10, 10, UF.COMMANDER | UF.AIR), unit(2, 0, 'rifleman', 12, 10), unit(3, 0, 'rifleman', 13, 10), unit(9, 1, 'rifleman', 30, 30)],
-    structures: [struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 0, 'barracks', 20, 4, 2, 3)],
-    ghosts: [], projectiles: [], pickups: [], fogVersion: tick, fog: new Uint8Array(n).fill(FOG_VISIBLE), tilePatches: null, events: [], you,
-  } as unknown as ViewSnapshot;
-}
-
-function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hudScale?: number) {
-  const t = new FakeTransport();
-  const scale = hudScale ?? Math.max(1, Math.floor(Math.min(w / 640, h / 360)));
-  const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr }, scale, scale);
-  let now = 1000;
-  const client = new GameClient({ transport: t, state, now: () => now });
-  new GameController(client);
-  t.inits.emit(info());
-  t.views.emit(view(1));
-  now += 50;
-  t.views.emit(view(2));
-  client.beginFrame(now);
-  const history: Intent[] = [];
-  client.intents.history = history;
-  const canvas = new FakeCanvas(w / dpr, h / dpr);
-  const app = { stage: new Container(), canvas } as unknown as Application;
-  const hud = createHud(app, client) as HudImpl;
-  const frame = (dt = 16) => {
-    now += dt;
-    client.beginFrame(now);
-    hud.update(now);
-  };
-  frame();
-  /** Centre of a HUD rect in CSS px (for pointer events). */
-  const at = (r: Rect) => {
-    const g = hud.layout!.canvas;
-    return { x: (g.ox + (r.x + r.w / 2) * g.scale) / dpr, y: (g.oy + (r.y + r.h / 2) * g.scale) / dpr };
-  };
-  /** Centre of a HUD rect in physical px (hitTest). */
-  const phys = (r: Rect) => {
-    const g = hud.layout!.canvas;
-    return { x: g.ox + (r.x + r.w / 2) * g.scale, y: g.oy + (r.y + r.h / 2) * g.scale };
-  };
-  const click = (r: Rect, o: Record<string, unknown> = {}) => {
-    const p = at(r);
-    canvas.fire('pointerdown', p.x, p.y, o);
-    canvas.fire('pointerup', p.x, p.y, o);
-    frame();
-  };
-  return { t, client, state, hud, canvas, app, history, frame, at, phys, click, advance: (ms: number) => (now += ms) };
-}
+import { HudImpl } from '../index';
+import { CAMEO_W, overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
+import { PX, setup, struct, unit, view } from './helpers';
 
 describe('HUD contract', () => {
   it('builds the desktop HUD on the stage at the integer hudScale', () => {
@@ -322,6 +157,33 @@ describe('HUD interactions → intents', () => {
     frame(0);
     expect(history).toContainEqual({ t: 'ControlGroup', index: 3, op: 'assign' });
     canvas.fire('pointerup', p.x, p.y, { pointerType: 'touch' });
+  });
+
+  it('a disabled cameo is dithered but its name stays readable, in grey, as under the clock wipe, in white', () => {
+    const { hud } = setup();
+    const cells = hud['desktop']!.sidebar.grid['cells'];
+    const names = cells.slice(0, 2).map((c) => ({ dim: c['dim'].visible, name: c['name'].visible, strip: c['nameBg'].visible, text: c['name'].text }));
+    expect(names).toEqual([
+      { dim: false, name: false, strip: false, text: 'Barracks' },
+      { dim: true, name: true, strip: true, text: 'Refinery' },
+    ]);
+    // Over the cameo's own strip, in the same place as the baked name.
+    const [bg, name] = [cells[1]['nameBg'], cells[1]['name']];
+    expect([bg.x, bg.y, bg.width, bg.height]).toEqual([CAMEO_NAME.x, CAMEO_NAME.y, CAMEO_NAME.w, CAMEO_NAME.h]);
+    expect(name.textW).toBeLessThanOrEqual(CAMEO_W - 4);
+    expect([name.x, name.y]).toEqual([CAMEO_W >> 1, CAMEO_NAME.y + 1]);
+    // While it is being made the clock wipe covers the cameo: the name shows over it, in white.
+    const cell = new CameoCell();
+    cell.setDef('rifleman', 'Rifleman', rampById(0));
+    const m = emptyCameo();
+    const look = (o: Partial<CameoModel>) => {
+      cell.apply({ ...m, ...o }, false, false);
+      return { shown: cell['name'].visible, color: cell['name']['color'] };
+    };
+    expect(look({}).shown).toBe(false);
+    expect(look({ producing: true, progress: 400 })).toEqual({ shown: true, color: INK.white });
+    expect(look({ disabled: true })).toEqual({ shown: true, color: INK.dim });
+    expect(look({ producing: true, progress: 400, disabled: true })).toEqual({ shown: true, color: INK.dim });
   });
 
   it('touch long-press on a disabled cameo opens the info card; any press dismisses it', () => {
@@ -906,17 +768,21 @@ describe('SPC powers in the HUD (D-CLIENT-32)', () => {
     });
     expect(shown(grid, 1).dim).toBe(true);
     expect(grid.items[1]).toMatchObject({ enabled: false, reason: 'NEEDS 150 STEEL' });
-    // Under way: the stage, its clock, and taps do nothing (the prep can't be cancelled).
+    // Under way: the stage and its clock; a click aims a new landing spot (D-BR-16), again stops.
     push(f, (v) => {
       live(v);
-      v.you.relaunch = { stage: 'prep', untilTick: v.tick + 20 * 15, tx: 30, ty: 30 } as PrivateState['relaunch'];
+      v.you.relaunch = { stage: 'prep', untilTick: v.tick + 20 * 15, ticks: 20 * 20, tx: 30, ty: 30 };
     });
     expect(shown(grid, 1)).toEqual({ pct: '0:15', label: 'LAUNCH', dim: false });
     push(f, (v) => {
       live(v);
-      v.you.relaunch = { stage: 'flight', untilTick: v.tick + 20 * 4, tx: 30, ty: 30 } as PrivateState['relaunch'];
+      v.you.relaunch = { stage: 'flight', untilTick: v.tick + 20 * 4, ticks: 20 * 10, tx: 30, ty: 30 };
     });
     expect(shown(grid, 1)).toEqual({ pct: '0:04', label: 'IN FLIGHT', dim: false });
+    f.click(cellRect(l.sidebar.grid, 1));
+    f.frame();
+    expect(f.state.aim).toMatchObject({ kind: 'relaunch', moving: true });
+    expect(f.hud['common']!.aim['title'].text).toBe('MOVE THE LANDING');
     f.click(cellRect(l.sidebar.grid, 1));
     expect(f.state.mode).toBe('normal');
   });

@@ -1,7 +1,8 @@
 // buildView: shape + the no-leak fog test (§21.5 "Never sent", §26 M2 "The no-leak fog test passes").
 import { describe, expect, it } from 'vitest';
 import '../../index';
-import { SUB_PER_TILE } from '../../math/fixed';
+import { RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
+import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
 import { spawnCache } from '../../sim/pickups';
@@ -186,7 +187,13 @@ describe('buildView', () => {
     const me = buildView(w, 0, createViewerState(w, 0));
     expect(me.structures.find((s) => s.id === core0.id)!.flags & SF.FLYING).toBeTruthy();
     expect(me.structures.find((s) => s.id === bar.id)!.flags & SF.CLOAKED).toBeTruthy();
-    expect(me.you.relaunch).toEqual({ stage: 'flight', untilTick: p0.relaunch.untilTick, tx: 110, ty: 60 });
+    expect(me.you.relaunch).toEqual({ stage: 'flight', untilTick: p0.relaunch.untilTick, ticks: RELAUNCH.flightSec * TICK_RATE, tx: 110, ty: 60 });
+    // How long the prep lasts depends on what started it: Emergency Thrusters cut it short.
+    const prepTicks = (emergency: boolean) => {
+      p0.relaunch = { stage: 'prep', untilTick: w.tick + 40, tx: 110, ty: 60, free: true, emergency };
+      return buildView(w, 0, createViewerState(w, 0)).you.relaunch!.ticks;
+    };
+    expect([prepTicks(false), prepTicks(true)]).toEqual([RELAUNCH.prepSec * TICK_RATE, RELIC_EFFECTS.emergencyThrusters.prepSec * TICK_RATE]);
     expect(me.you.exile).toBeNull();
   });
 

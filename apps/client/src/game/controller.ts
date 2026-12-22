@@ -5,7 +5,7 @@
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
 import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
-import { orbitArea, orbitFit } from '../hud/layout';
+import { mapViewWidth, orbitArea, orbitFit, viewFocus } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
 import { spcPowers } from './powers';
@@ -16,7 +16,8 @@ import { entitiesInRect } from './hittest';
 import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
-import { ALERT_TTL_MS, MARKER_TTL_MS, flightMode, setSelection, type ClientState, type MarkerEntry } from './state';
+import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
+import { exileTarget, landingSpotOf } from './status';
 
 const FLY_MAX = 1024;
 /** Follow-camera flight: dead zone and full-speed distance in world px. */
@@ -29,6 +30,8 @@ const toSub = (px: number) => Math.round(px * SUB_PER_PX);
 const ORBIT_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>(['DropPick', 'DropLock', 'DropRandom', 'Menu', 'Chat', 'OpenChat', 'Cancel', 'Pause', 'Speed', 'Surrender', 'ToggleOverlay']);
 /** Rerouted drop (§4.3 rule 4): the camera pans from your pin to the new spot over this long. */
 export const REROUTE_PAN_MS = 900;
+/** After the landing the view glides from the screen's centre to the HUD's focus (D-CLIENT-34) over this long. */
+export const FOCUS_GLIDE_MS = 400;
 
 export class GameController {
   private readonly unsub: () => void;
@@ -47,6 +50,11 @@ export class GameController {
   private orbit: OrbitPhase | null = null;
   /** Rerouted landing: the camera pans from the pin to the new spot (world px, start time in ms). */
   private landPan: { x0: number; y0: number; x1: number; y1: number; t0: number } | null = null;
+  /** When the HUD came in after the landing (ms): the view glides to its focus from there. */
+  private glideT0 = -Infinity;
+  /** The focus of the layout in `focusOf` (recomputed when the screen, HUD scale or layout changes). */
+  private focusAt: { x: number; y: number } | null = null;
+  private focusOf = '';
   /** Scratch for checking a fire point (the shown preview stays untouched). */
   private readonly fireOut: AimPreview = emptyPreview();
 
@@ -76,6 +84,7 @@ export class GameController {
     if (!c.ready) return;
     const orbit = orbitPhase(c.view);
     if (orbit !== this.orbit) this.enterOrbit(orbit, now);
+    this.updateFocus(orbit, now);
     if (orbit) {
       this.updateOrbit(orbit, now);
       prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
@@ -258,6 +267,35 @@ export class GameController {
   }
 
   // ------------------------------------------------------------------------------------------ camera
+  /**
+   * The camera's point shows in the middle of the map the HUD leaves clear (D-CLIENT-34). The Orbital View and the
+   * landing have the whole screen, so they use its centre; when the HUD comes in, the view glides over.
+   */
+  private updateFocus(orbit: OrbitPhase | null, now: number): void {
+    const st = this.st;
+    if (orbit) {
+      st.focus = null;
+      this.glideT0 = now;
+      return;
+    }
+    const { w, h } = st.screen;
+    const leftHanded = st.settings.leftHanded;
+    const key = `${w},${h},${st.hudScale},${st.layout},${leftHanded}`;
+    if (!this.focusAt || key !== this.focusOf) {
+      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded });
+      this.focusOf = key;
+    }
+    const to = this.focusAt;
+    const left = 1 - Math.max(0, now - this.glideT0) / FOCUS_GLIDE_MS;
+    if (left <= 0) {
+      st.focus = to;
+      return;
+    }
+    const from = screenCentre(st.screen);
+    const e = 1 - left * left * left;
+    st.focus = { x: Math.round(from.x + (to.x - from.x) * e), y: Math.round(from.y + (to.y - from.y) * e) };
+  }
+
   private setCamera(x: number, y: number): void {
     this.camFx = x;
     this.camFy = y;
@@ -291,18 +329,19 @@ export class GameController {
     this.clampCamera();
   }
 
-  /** World-px rectangle currently on screen. */
+  /** World-px rectangle of the map currently on screen (nothing under the sidebar). */
   visibleRect(): { x0: number; y0: number; x1: number; y1: number } {
     const st = this.st;
+    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout);
     if (this.renderer) {
       const a = this.renderer.screenToWorld(0, 0);
-      const b = this.renderer.screenToWorld(st.screen.w, st.screen.h);
+      const b = this.renderer.screenToWorld(right, st.screen.h);
       return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
     }
     const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
-    const hw = st.screen.w / s / 2;
-    const hh = st.screen.h / s / 2;
-    return { x0: st.camera.x - hw, y0: st.camera.y - hh, x1: st.camera.x + hw, y1: st.camera.y + hh };
+    const at = cameraAnchor(st);
+    const { x, y } = st.camera;
+    return { x0: x - at.x / s, y0: y - at.y / s, x1: x + (right - at.x) / s, y1: y + (st.screen.h - at.y) / s };
   }
 
   private zoom(delta: number, ax?: number, ay?: number): void {
@@ -317,9 +356,9 @@ export class GameController {
     if (ax !== undefined && ay !== undefined && z !== ZOOM_TACTICAL && before !== ZOOM_TACTICAL) {
       const s0 = effectiveScale(before, st.hudScale);
       const s1 = effectiveScale(z, st.hudScale);
-      // The renderer centres the camera on floor(W / 2) (render/view.ts): same anchor, or odd sizes drift by ½ px.
-      const ox = ax - Math.floor(Math.max(1, Math.floor(st.screen.w)) / 2);
-      const oy = ay - Math.floor(Math.max(1, Math.floor(st.screen.h)) / 2);
+      const at = cameraAnchor(st);
+      const ox = ax - at.x;
+      const oy = ay - at.y;
       const wx = cam.x + ox / s0;
       const wy = cam.y + oy / s0;
       if (!cam.follow) this.setCamera(wx - ox / s1, wy - oy / s1);
@@ -668,8 +707,11 @@ export class GameController {
         return;
       }
       case 'JumpCore': {
+        // A Core in flight: where it comes down. An Exile: the nearest Derelict Core it could reboot at.
+        const to = c.view?.you.relaunch?.stage === 'flight' ? landingSpotOf(c.view) : exileTarget(c)?.site;
         const core = c.core();
-        if (core) this.panTo((core.tx + core.w / 2) * PX_PER_TILE, (core.ty + core.h / 2) * PX_PER_TILE);
+        if (to) this.panTo(to.x, to.y);
+        else if (core) this.panTo((core.tx + core.w / 2) * PX_PER_TILE, (core.ty + core.h / 2) * PX_PER_TILE);
         return;
       }
       case 'ToggleOverlay': {
@@ -1009,10 +1051,13 @@ export class GameController {
       if (st.mode === 'aim') st.mode = 'normal';
       return;
     }
-    if (!v || !v.you.alive || (a.kind === 'relic' && !v.you.relics.includes(a.relic))) {
+    // A Relaunch under way: the aim moves its landing spot, and ends when the Core lands.
+    const landed = a.moving && !v?.you.relaunch;
+    if (!v || !v.you.alive || landed || (a.kind === 'relic' && !v.you.relics.includes(a.relic))) {
       this.setMode('normal');
       return;
     }
+    a.moving = a.kind === 'relaunch' && !!v.you.relaunch;
     const h = st.hover;
     const x = a.at ? a.at.x : h.overHud ? NaN : h.wx;
     const y = a.at ? a.at.y : h.overHud ? NaN : h.wy;

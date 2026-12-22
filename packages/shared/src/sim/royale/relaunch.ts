@@ -6,14 +6,17 @@
 //
 // While airborne the Core is `packed` (no footprint, can't be hit) with fx.flying: nobody else can see it and it
 // gives no vision. The Build Area keeps its old center until touchdown; then Core Towers that no longer chain to
-// the new position become Severed (§9.1).
-import { CORE_SIZE, RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
+// the new position become Severed (§9.1), and the Core is wired to the nodes in reach of where it stands now. The
+// landing spot can move until the pod starts down, 2.5 s before touchdown (the §4.4 descent); from then on whoever
+// sees the spot sees it coming.
+import { CORE_SIZE, POD_DESCENT_TICKS, RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { TERRAIN } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE, secToTicks } from '../../math/fixed';
 import { moveClassOf, nearestPassable } from '../nav';
 import { damageEntity } from '../damage';
 import { forUnitsInRadius } from '../spatial';
 import { defineCommand } from '../systems/apply';
+import { relink } from '../systems/construction';
 import { isLandable } from '../systems/matchflow';
 import type { Player, Structure, World } from '../types';
 import { tileExplored } from '../visibility';
@@ -24,6 +27,17 @@ const SUB = SUB_PER_TILE;
 export interface RelaunchOpts {
   /** No cost, no clock or cooldown check (Emergency Thrusters). */
   emergency?: boolean;
+}
+
+/** How long a stage lasts in all, in ticks: the prep (shorter with Emergency Thrusters), then the flight. */
+export function relaunchStageTicks(stage: 'prep' | 'flight', emergency = false): number {
+  if (stage === 'flight') return secToTicks(RELAUNCH.flightSec);
+  return secToTicks(emergency ? RELIC_EFFECTS.emergencyThrusters.prepSec : RELAUNCH.prepSec);
+}
+
+/** The pod is on its way down (the last POD_DESCENT_TICKS of the flight): its landing spot can't move any more. */
+export function relaunchDescending(r: { stage: 'prep' | 'flight'; untilTick: number }, tick: number): boolean {
+  return r.stage === 'flight' && tick >= r.untilTick - POD_DESCENT_TICKS;
 }
 
 /** Relaunch costs nothing: Emergency Thrusters, or Starfall's first one (§13.8). */
@@ -87,8 +101,7 @@ export function startRelaunch(world: World, p: Player, x: number, y: number, o: 
     p.cash -= RELAUNCH.cost.cash * MILLI;
     p.materials.steel -= RELAUNCH.cost.materials.steel * MILLI;
   }
-  const prepSec = o.emergency ? RELIC_EFFECTS.emergencyThrusters.prepSec : RELAUNCH.prepSec;
-  p.relaunch = { stage: 'prep', untilTick: world.tick + secToTicks(prepSec), tx, ty, free };
+  p.relaunch = { stage: 'prep', untilTick: world.tick + relaunchStageTicks('prep', o.emergency), tx, ty, free };
   if (o.emergency) p.relaunch.emergency = true;
   vox(world, p.id, 'Core relaunch initiated.');
   emit(world, { t: 'fx', id: 'thrusters', x: core.x, y: core.y, owner: p.id, r: core.w });
@@ -100,7 +113,7 @@ function liftOff(world: World, p: Player, core: Structure): void {
   core.fx.flying = true;
   core.targetId = 0;
   p.relaunch!.stage = 'flight';
-  p.relaunch!.untilTick = world.tick + secToTicks(RELAUNCH.flightSec);
+  p.relaunch!.untilTick = world.tick + relaunchStageTicks('flight');
   emit(world, { t: 'fx', id: 'core_launch', x: core.x, y: core.y, owner: p.id, r: core.w });
   emit(world, { t: 'sound', id: 'core_launch', x: core.x, y: core.y, big: true });
   vox(world, p.id, 'Core launched.');
@@ -119,14 +132,28 @@ function nearestSpot(world: World, p: Player, tx: number, ty: number): [number, 
   return null;
 }
 
+/**
+ * Where the Core comes down. The chosen spot may have been built on, or come within 30 tiles of an enemy Core, since
+ * it was picked: then the nearest valid ground, else the spot it left.
+ */
+function landingSpot(world: World, p: Player, core: Structure): [number, number] {
+  const r = p.relaunch!;
+  if (relaunchSpotOk(world, p, r.tx, r.ty)) return [r.tx, r.ty];
+  return nearestSpot(world, p, r.tx, r.ty) ?? [core.tx, core.ty];
+}
+
+/** The pod starts down: the spot is settled, and whoever sees it sees the pod coming (§4.4 landing animation). */
+function descend(world: World, p: Player, core: Structure): void {
+  const [tx, ty] = landingSpot(world, p, core);
+  p.relaunch!.tx = tx;
+  p.relaunch!.ty = ty;
+  emit(world, { t: 'fx', id: 'core_fall', x: (tx + CORE_SIZE / 2) * SUB, y: (ty + CORE_SIZE / 2) * SUB, owner: p.id, r: CORE_SIZE });
+}
+
 /** Touchdown: plans under the footprint are scrapped, everything standing there takes 500 and is shoved out. */
 function touchdown(world: World, p: Player, core: Structure): void {
-  const r = p.relaunch!;
   const W = world.map.width;
-  // The chosen spot may have been built on or come within 30 tiles of an enemy since: land next to it instead.
-  let spot: [number, number] | null = relaunchSpotOk(world, p, r.tx, r.ty) ? [r.tx, r.ty] : nearestSpot(world, p, r.tx, r.ty);
-  if (!spot) spot = [core.tx, core.ty];
-  const [tx, ty] = spot;
+  const [tx, ty] = landingSpot(world, p, core);
   for (const s of [...world.structures.values()]) {
     if (s.state === 'plan' && s.tx < tx + CORE_SIZE && tx < s.tx + s.w && s.ty < ty + CORE_SIZE && ty < s.ty + s.h) removeStructure(world, s);
   }
@@ -172,6 +199,7 @@ function touchdown(world: World, p: Player, core: Structure): void {
     }
   }
   occupy(world, core, true); // re-mark after units moved (nav dirty rect)
+  relink(world, core);
   markStructuresChanged(world, p.id);
   p.relaunch = null;
   p.fx.relaunched = 1;
@@ -181,7 +209,7 @@ function touchdown(world: World, p: Player, core: Structure): void {
   vox(world, p.id, 'Core landed.');
 }
 
-/** Per tick: prep → lift-off → touchdown. A Core destroyed during the prep cancels it. */
+/** Per tick: prep → lift-off → descent → touchdown. A Core destroyed during the prep cancels it. */
 export function relaunchTick(world: World): void {
   for (const p of world.players) {
     const r = p.relaunch;
@@ -191,16 +219,18 @@ export function relaunchTick(world: World): void {
       p.relaunch = null;
       continue;
     }
+    if (r.stage === 'flight' && world.tick === r.untilTick - POD_DESCENT_TICKS) descend(world, p, core);
     if (world.tick < r.untilTick) continue;
     if (r.stage === 'prep') liftOff(world, p, core);
     else touchdown(world, p, core);
   }
 }
 
-// RELAUNCH {x, y}: start (or, while one is under way, retarget) a Relaunch to the Core centered on (x, y).
+// RELAUNCH {x, y}: start (or, until its pod starts down, retarget) a Relaunch to the Core centered on (x, y).
 defineCommand('relaunch', (world, pid, cmd) => {
   const p = world.players[pid];
   if (p.relaunch) {
+    if (relaunchDescending(p.relaunch, world.tick)) return;
     const [tx, ty] = topLeft(cmd.x, cmd.y);
     if (relaunchSpotOk(world, p, tx, ty)) {
       p.relaunch.tx = tx;

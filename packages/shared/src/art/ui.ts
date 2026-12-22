@@ -177,6 +177,8 @@ export function iconSheets(): SpriteSheet[] {
 
 export const CAMEO_W = 56;
 export const CAMEO_H = 40;
+/** The cameo's name strip under the picture: one line of 5×7 text on ink (the HUD greys it when the cameo is disabled). */
+export const CAMEO_NAME = { x: 1, y: 30, w: CAMEO_W - 2, h: 9 } as const;
 
 /** Majority-vote integer downsample (keeps the palette; used for structures too big for the cameo). */
 function downsample(img: IndexedImage, m: number): IndexedImage {
@@ -269,7 +271,7 @@ export function cameoImage(name: string, portrait: IndexedImage | null, decorate
     setPx(img, 0, y, P.plumGrey);
     setPx(img, CAMEO_W - 1, y, P.ink);
   }
-  fillRect(img, 1, 30, CAMEO_W - 2, 9, P.ink);
+  fillRect(img, CAMEO_NAME.x, CAMEO_NAME.y, CAMEO_NAME.w, CAMEO_NAME.h, P.ink);
   if (portrait) {
     const aw = CAMEO_W - 4;
     const ah = 27;
@@ -281,7 +283,7 @@ export function cameoImage(name: string, portrait: IndexedImage | null, decorate
     blit(img, art, box.x, box.y);
     decorate?.(img, box);
   }
-  renderText(img, fitText(name, CAMEO_W - 4, FONT_5x7), CAMEO_W >> 1, 31, P.white, { align: 'center' });
+  renderText(img, fitText(name, CAMEO_W - 4, FONT_5x7), CAMEO_W >> 1, CAMEO_NAME.y + 1, P.white, { align: 'center' });
   return img;
 }
 
@@ -317,11 +319,14 @@ function chevronUp(img: IndexedImage, cx: number, cy: number, c: number): void {
   artPx(img, cx + 2, cy + 2, c);
 }
 
+/** What the powers' cameos call them. */
+export const POWER_CAMEO_NAME = { sweep: 'Sweep', relaunch: 'Relaunch' } as const;
+
 /**
  * Cameos for the SPC tab's powers (D-CLIENT-32), from the structures that grant them: Sweep is the Comms Array inside
  * dotted scan rings; Core Relaunch is the Core on thruster flames between lift-off chevrons.
  */
-export function powerCameoSheet(id: 'sweep' | 'relaunch', name: string, sheets: readonly SpriteSheet[]): SpriteSheet {
+export function powerCameoSheet(id: keyof typeof POWER_CAMEO_NAME, sheets: readonly SpriteSheet[]): SpriteSheet {
   const portrait = portraitOf(sheets);
   const decorate = (img: IndexedImage, b: CameoArtBox): void => {
     const cx = b.x + (b.w >> 1);
@@ -342,7 +347,7 @@ export function powerCameoSheet(id: 'sweep' | 'relaunch', name: string, sheets: 
     }
     for (const x of [b.x - 5, b.x + b.w + 4]) for (const y of [cy - 7, cy - 2, cy + 3]) chevronUp(img, x, y, P.aquaLight);
   };
-  return buildSheet({ key: cameoKey(id), kind: 'cameo', w: CAMEO_W, h: CAMEO_H, dirs: 1, mirror: false, anims: { idle: 1 }, anchor: { x: 0, y: 0 } }, () => cameoImage(name, portrait, decorate));
+  return buildSheet({ key: cameoKey(id), kind: 'cameo', w: CAMEO_W, h: CAMEO_H, dirs: 1, mirror: false, anims: { idle: 1 }, anchor: { x: 0, y: 0 } }, () => cameoImage(POWER_CAMEO_NAME[id], portrait, decorate));
 }
 
 export function cameoSheet(defId: string, name: string, sheets: readonly SpriteSheet[]): SpriteSheet {

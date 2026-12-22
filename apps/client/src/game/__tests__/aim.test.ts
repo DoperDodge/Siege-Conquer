@@ -21,6 +21,7 @@ import {
   landingReason,
   landingSpot,
   relaunchBlockedView,
+  relaunchLandsIn,
   scramblerTargets,
   sweepBlocked,
   type AimTarget,
@@ -90,6 +91,10 @@ const relic = (id: string, slot: 0 | 1 = 0): AimTarget => ({ kind: 'relic', slot
 const SWEEP: AimTarget = { kind: 'sweep', slot: 0, relic: '' };
 const RELAUNCH_T: AimTarget = { kind: 'relaunch', slot: 0, relic: '' };
 const px = (t: number) => t * TILE + 8;
+/** A Relaunch under way with `sec` seconds left of its stage (world() starts at tick 20,000). */
+const under = (stage: 'prep' | 'flight', sec: number) => ({
+  relaunch: { stage, untilTick: 20_000 + sec * TICK_RATE, ticks: (stage === 'prep' ? RELAUNCH.prepSec : RELAUNCH.flightSec) * TICK_RATE, tx: 30, ty: 30 },
+});
 
 describe('aim shapes and words', () => {
   it('lands a Core for Relaunch and Emergency Thrusters, else hits a point with the power radius', () => {
@@ -103,6 +108,7 @@ describe('aim shapes and words', () => {
     expect(aimTitle(relic('orbital_strike'))).toBe('ORBITAL STRIKE BEACON');
     expect(aimTitle(SWEEP)).toBe('SWEEP');
     expect(aimTitle(RELAUNCH_T)).toBe('CORE RELAUNCH');
+    expect(aimTitle(RELAUNCH_T, true)).toBe('MOVE THE LANDING');
   });
 
   it('says why not in red, what a valid pick does in green, and what to pick with nothing under the reticle', () => {
@@ -119,7 +125,11 @@ describe('aim shapes and words', () => {
     const r = aimState(RELAUNCH_T);
     aimCheck(w, r, px(40), px(40), r.preview);
     expect(aimStatus(r).text).toBe(`LANDS IN ${RELAUNCH.prepSec + RELAUNCH.flightSec}S, $${RELAUNCH.cost.cash} + ${RELAUNCH.cost.materials.steel} STEEL`);
-    expect(aimStatus(r, true).text).toBe(`LANDS IN ${RELAUNCH.prepSec + RELAUNCH.flightSec}S, FREE`);
+    expect(aimStatus(r, world({ you: { relaunchFree: true } }).view).text).toBe(`LANDS IN ${RELAUNCH.prepSec + RELAUNCH.flightSec}S, FREE`);
+    // One under way: the spot is where it lands now, in what is left of the prep plus the flight, at no cost.
+    expect(aimStatus(r, world({ you: under('prep', 12) }).view)).toEqual({ text: 'LANDS HERE IN 0:22', tone: 'good' });
+    expect(aimStatus(r, world({ you: under('flight', 3) }).view).text).toBe('LANDS HERE IN 0:03');
+    expect([relaunchLandsIn(world().view), relaunchLandsIn(world({ you: under('flight', 0) }).view)]).toEqual([-1, 0]);
     expect(aimEffect({ kind: 'relic', relic: 'cloak_field', preview: { ...r.preview, hits: [1] } })).toMatch(/^HIDES 1 STRUCTURE FOR/);
     // Blocked wins over everything.
     const s = aimState(SWEEP);
@@ -196,7 +206,6 @@ describe('Core Relaunch (§13.8)', () => {
     expect(relaunchBlockedView(v({ you: { exile: { untilTick: 1, channel: 0 } } }).view, null)).toBe('NO CORE');
     expect(relaunchBlockedView(v({ phase: 'grace' }).view, null)).toBe('WEAPONS FREE FIRST');
     expect(relaunchBlockedView(v({ structures: [] }).view, null)).toBe('NO CORE');
-    expect(relaunchBlockedView(v({ you: { relaunch: { stage: 'prep', untilTick: 1, tx: 1, ty: 1 } } }).view, null)).toBe('ALREADY RELAUNCHING');
     const caravan = v({ faction: 'iron_caravan' });
     expect(relaunchBlockedView(caravan.view, caravan.info)).toBe('THE CARAVAN DRIVES INSTEAD');
     expect(relaunchBlockedView(v({ matchSec: RELAUNCH.availableSec - 1 }).view, null)).toBe('AVAILABLE FROM 10:00');
@@ -209,6 +218,19 @@ describe('Core Relaunch (§13.8)', () => {
     expect(relaunchBlockedView(early.view, early.info, true)).toBe('');
     expect(aimBlocked(early, relic('emergency_thrusters'))).toBe('');
     expect(aimBlocked(early, RELAUNCH_T)).toBe('AVAILABLE FROM 10:00');
+  });
+
+  it('under way, the same command moves the landing for free; Emergency Thrusters can\'t start a second one (D-BR-16)', () => {
+    const packed = [struct(50, 0, 'core', 4, 4, 4, 4, { state: 'packed' })];
+    for (const w of [world({ you: { ...under('prep', 5), cash: 0 } }), world({ you: { ...under('flight', 5), cash: 0 }, structures: packed })]) {
+      expect(aimBlocked(w, RELAUNCH_T)).toBe('');
+      expect(aimCheck(w, RELAUNCH_T, px(40), px(40)).ok).toBe(true);
+      expect(aimBlocked(w, relic('emergency_thrusters'))).toBe('ALREADY RELAUNCHING');
+    }
+    // The pod is on its way down (its last 2.5 s): too late.
+    expect(aimBlocked(world({ you: under('flight', 2) }), RELAUNCH_T)).toBe('ALREADY COMING DOWN');
+    // The match ended mid-air: nothing to move any more.
+    expect(aimBlocked(world({ you: under('flight', 5), phase: 'ended' }), RELAUNCH_T)).not.toBe('');
   });
 
   it('lands on explored, landable, open ground 30+ tiles from known enemy Cores', () => {
@@ -419,6 +441,23 @@ describe('controller: relics, Sweep and Relaunch (D-CLIENT-29)', () => {
     client.intents.emit({ t: 'AimFire', x: 40 * TILE + 5, y: 30 * TILE - 6 });
     expect(sent(f).at(-1)).toEqual({ t: 'relaunch', x: 40 * TILE * 256, y: 30 * TILE * 256 });
     expect(st.markers.at(-1)).toMatchObject({ kind: 'rally' });
+    // Under way: the same power moves the landing, and the aim ends by itself when the Core lands.
+    const r = under('flight', 8).relaunch;
+    v.you.relaunch = { ...r, untilTick: v.tick + 8 * TICK_RATE };
+    v.you.cash = 0;
+    client.intents.emit({ t: 'Relaunch' });
+    expect(st.aim).toMatchObject({ kind: 'relaunch', moving: true });
+    client.intents.emit({ t: 'AimFire', x: 34 * TILE, y: 26 * TILE });
+    expect(sent(f).at(-1)).toEqual({ t: 'relaunch', x: 34 * TILE * 256, y: 26 * TILE * 256 });
+    expect(st.mode).toBe('normal');
+    client.intents.emit({ t: 'Relaunch' });
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.mode).toBe('aim');
+    v.you.relaunch = null;
+    v.you.relaunchReadyTick = v.tick + RELAUNCH.cooldownSec * TICK_RATE;
+    f.ctl!.update(f.clock.t, 16);
+    expect(st.mode).toBe('normal');
+    expect(st.aim).toBeNull();
     // Sweep with coordinates fires straight away (no aim mode).
     client.intents.emit({ t: 'Sweep', x: px(31), y: px(31) });
     expect(sent(f).at(-1)).toEqual({ t: 'sweep', x: px(31) * 256, y: px(31) * 256 });

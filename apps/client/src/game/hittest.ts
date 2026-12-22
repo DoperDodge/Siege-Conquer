@@ -83,7 +83,7 @@ export function pickEntityAt(client: GameClient, wx: number, wy: number, opts: P
   const s = slop / PX_PER_TILE;
   if (opts.structures !== false) {
     for (const st of view.structures) {
-      if (!relationOk(client.relation(st.owner), filter)) continue;
+      if (st.state === 'packed' || !relationOk(client.relation(st.owner), filter)) continue; // packed: off the ground (a Core in flight)
       if (tx >= st.tx - s && tx < st.tx + st.w + s && ty >= st.ty - s && ty < st.ty + st.h + s) return st.id;
     }
   }

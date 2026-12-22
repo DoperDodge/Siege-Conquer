@@ -306,12 +306,17 @@ export interface ControlRects {
   menu: Rect;
 }
 
+/** Kill feed and chat lines are this far apart (HUD px). */
+export const FEED_LINE_H = 9;
+/** Room a kill feed line needs with both names at their shortest: "ABCD. ELIMINATED #5 BY ABCD." (HUD px). */
+export const FEED_MIN_W = 28 * 6 - 1;
+
 export interface FeedAnchor {
   x: number;
   y: number;
   align: 'left' | 'right';
   maxLines: number;
-  /** Widest line (HUD px); longer lines are cut. */
+  /** Widest line (HUD px): longer chat lines are cut, a longer feed line gets shorter names. */
   w?: number;
 }
 
@@ -322,6 +327,16 @@ export interface AlertAnchor {
   itemH: number;
   maxItems: number;
   align: 'left' | 'right';
+}
+
+/**
+ * Status strip (D-CLIENT-33): your Exile, Core Relaunch and salvage rows, `w` wide, stacked down from (x, y) under the
+ * top bar, in the row §18.2 gives timers. While it shows, the alerts move under it (feedAnchors).
+ */
+export interface StatusAnchor {
+  x: number;
+  y: number;
+  w: number;
 }
 
 export interface DesktopLayout {
@@ -339,6 +354,11 @@ export interface DesktopLayout {
   chat: FeedAnchor;
   alerts: AlertAnchor;
   banner: { cx: number; y: number };
+  status: StatusAnchor;
+  /** The game view clear of the HUD: the Exile arrow stays in it and hides once its Derelict Core reaches into it (D-CLIENT-33). */
+  clearArea: Rect;
+  /** Where the camera's point shows: the middle of the map you can see (D-CLIENT-34). */
+  focus: { x: number; y: number };
   selection: Rect;
   sel: SelectionLayout;
   /** Control-group strip 1–9 (§17.3). */
@@ -396,6 +416,11 @@ export interface PhoneLayout {
   chat: FeedAnchor;
   alerts: AlertAnchor;
   banner: { cx: number; y: number };
+  status: StatusAnchor;
+  /** The game view clear of the HUD: the Exile arrow stays in it and hides once its Derelict Core reaches into it (D-CLIENT-33). */
+  clearArea: Rect;
+  /** Where the camera's point shows: the middle of the map you can see (D-CLIENT-34). */
+  focus: { x: number; y: number };
   popupArea: Rect;
 }
 
@@ -476,6 +501,9 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     chat: { x: 3, y: groups[0].y - 4 - 7, align: 'left', maxLines: 6, w: Math.min(300, viewW - 8) },
     alerts: { x: 2, y: 19, w: 132, itemH: touch ? 16 : 12, maxItems: 4, align: 'left' },
     banner: { cx: Math.floor(viewW / 2), y: Math.floor(H * 0.24) },
+    status: { x: 2, y: 19, w: Math.min(STATUS_W, viewW - 4) },
+    clearArea: rect(8, 19, viewW - 16, groups[0].y - 6 - 19),
+    focus: { x: Math.floor(viewW / 2), y: Math.floor(H / 2) },
     selection,
     sel: selectionLayout(touch),
     groups,
@@ -485,6 +513,54 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     materialsList: rect(sidebar.rect.x - 2 - 112, Math.min(sidebar.materials.y - 2, H - 2 - listH), 112, listH),
     popupArea: rect(8, 20, viewW - 16, H - 40),
   };
+}
+
+/** Status strip width (D-CLIENT-33): its longest line, "REACH A DERELICT CORE: 142 TILES", with the panel's padding. */
+export const STATUS_W = 200;
+
+/** What is on screen where the alerts, chat and kill feed go: the status strip's height (HUD px), alerts, feed lines. */
+export interface FeedLoad {
+  strip: number;
+  alerts: number;
+  feed: number;
+}
+
+/**
+ * Where the alerts, chat and kill feed go right now (D-CLIENT-33, D-CLIENT-34). The alerts start under the status strip.
+ * Phones keep their column's bottom: the alerts give up slots (landscape keeps one, portrait two), then the chat under
+ * them gives up its oldest lines, then it moves down. The kill feed is beside the strip and the alerts, as wide as they
+ * leave it; in portrait it needs the whole width, so it goes under those on screen.
+ */
+export function feedAnchors(l: DesktopLayout | PhoneLayout, load: FeedLoad): { alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
+  const { status: s, alerts: a, canvas } = l;
+  const phone = l.kind === 'phone';
+  const portrait = phone && canvas.H > canvas.W;
+  const pitch = a.itemH + 1;
+  const end = a.y + a.maxItems * pitch;
+  const top = load.strip > 0 ? Math.max(a.y, s.y + load.strip + 3) : a.y;
+  const n = phone ? Math.max(portrait ? 2 : 1, Math.min(a.maxItems, Math.floor((end - top) / pitch))) : a.maxItems;
+  const alerts = { ...a, y: top, maxItems: n };
+  const shown = Math.min(load.alerts, n);
+  if (portrait) {
+    const feed = { ...l.feed, y: Math.max(l.feed.y, load.strip > 0 || shown > 0 ? top + shown * pitch : 0), w: canvas.W - 6 };
+    const bottom = Math.max(top + n * pitch, load.feed > 0 ? feed.y + load.feed * FEED_LINE_H + 2 : 0);
+    return { alerts, chat: chatUnder(l.chat, bottom - end), feed };
+  }
+  // The strip and the alerts share the left (or mirrored: right) edge; keep 4 px off whichever shows. A small phone has
+  // no room for a line beside the strip: the feed goes under it.
+  const room = phone && l.mirrored ? canvas.W - l.feed.x : l.feed.x;
+  const strip = load.strip > 0 ? s.w : 0;
+  const beside = room - strip - 6 >= FEED_MIN_W;
+  const taken = Math.max(beside ? strip : 0, shown > 0 ? a.w : 0) + 6;
+  const feed = { ...l.feed, y: beside ? l.feed.y : Math.max(l.feed.y, top), w: room - taken };
+  return { alerts, chat: phone ? chatUnder(l.chat, top + n * pitch - end) : l.chat, feed };
+}
+
+/** The chat once what is above it runs `over` px past its usual end: fewer lines first, then lower. */
+function chatUnder(c: FeedAnchor, over: number): FeedAnchor {
+  if (over <= 0) return c;
+  const cut = Math.min(c.maxLines - 1, Math.ceil(over / FEED_LINE_H));
+  return { ...c, maxLines: c.maxLines - cut, y: c.y + Math.max(0, over - cut * FEED_LINE_H) };
 }
 
 /** Phone button size (§18.4 clusters): 28 HUD px ≈ 48 CSS px at the phone scale (game/layout.ts phoneHudScale). */
@@ -634,6 +710,8 @@ function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     feed: mirrored ? { x: minimap.w + 6, y: 24, align: 'left', maxLines: 4 } : { x: minimap.x - 4, y: 24, align: 'right', maxLines: 4 },
     // Alerts under the top row, chat under them (3 alerts × 16 px from y 24), newest line lowest.
     listY: 24,
+    // Under the top row, left of the minimap, above the clusters and the build panel.
+    clearArea: rect(8, 24, minimap.x - 6 - 8, Math.min(panel.y, clusters.q.y) - 6 - 24),
   });
 }
 
@@ -675,8 +753,10 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     topText: mirrored ? { x: W - 3, y: textY, align: 'right' } : { x: 3, y: textY, align: 'left' },
     topW: Math.max(60, minimap.x - 7),
     topLines: 3,
-    feed: mirrored ? { x: 3, y: minimap.y + mm + 4, align: 'left', maxLines: 4 } : { x: W - 3, y: minimap.y + mm + 4, align: 'right', maxLines: 4 },
+    feed: mirrored ? { x: 3, y: minimap.y + mm + 4, align: 'left', maxLines: 3 } : { x: W - 3, y: minimap.y + mm + 4, align: 'right', maxLines: 3 },
     listY,
+    // Under the clock controls and the minimap, above the clusters.
+    clearArea: rect(8, Math.max(listY, minimap.y + mm + 4), W - 16, clusters.q.y - 6 - Math.max(listY, minimap.y + mm + 4)),
   });
 }
 
@@ -698,6 +778,7 @@ interface PhoneParts {
   feed: FeedAnchor;
   /** Top of the alerts list (chat goes under it). */
   listY: number;
+  clearArea: Rect;
 }
 
 /**
@@ -740,6 +821,15 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
   }
   const cardArea = rect(cmd.x, cardTop, Math.max(cmd.w, cardRight - cmd.x), Math.max(cmd.h, cardBottom - cardTop));
   const chatW = Math.min(220, Math.max(120, Math.floor(W / 2)));
+  // Status strip: the alerts column's place; in portrait the canvas width (its lines don't fit the column), so it also
+  // starts under the minimap.
+  const portrait = H > W;
+  const statusW = portrait ? W - 4 : Math.min(STATUS_W, W - 4);
+  const statusY = portrait ? Math.max(p.listY, p.minimap.y + p.minimap.h + 3) : p.listY;
+  // The camera's point (your ship, a place you jump to) sits in the middle of the clear part: the canvas' own centre is
+  // under the build panel's edge in landscape. Banners go right under it: the strip and the feed come down from above.
+  const clear = p.clearArea;
+  const focus = { x: Math.floor(W / 2), y: clear.y + Math.floor(clear.h / 2) };
   return {
     kind: 'phone',
     canvas,
@@ -769,7 +859,10 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     feed: p.feed,
     chat: mirrored ? { x: W - 3, y: chatY, align: 'right', maxLines: 4, w: chatW } : { x: 3, y: chatY, align: 'left', maxLines: 4, w: chatW },
     alerts: mirrored ? { x: W - 2 - alertsW, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: 'right' } : { x: 2, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: 'left' },
-    banner: { cx: Math.floor(W / 2), y: Math.floor(H * 0.3) },
+    banner: { cx: Math.floor(W / 2), y: focus.y + 10 },
+    status: { x: mirrored ? W - 2 - statusW : 2, y: statusY, w: statusW },
+    clearArea: m(clear),
+    focus,
     popupArea: rect(8, 24, W - 16, H - 48),
   };
 }
@@ -919,6 +1012,17 @@ export function orbitArea(screenW: number, screenH: number, hudScale: number, to
   const c = hudCanvas(screenW, screenH, hudScale);
   const a = orbitLayout(c, touch).map;
   return rect(c.ox + a.x * c.scale, c.oy + a.y * c.scale, a.w * c.scale, a.h * c.scale);
+}
+
+/** Width of the part of the screen that shows the map, in screen px: left of the sidebar (§18.2), all of it on phones. */
+export function mapViewWidth(screenW: number, hudScale: number, layout: Layout): number {
+  return layout === 'phone' ? screenW : Math.max(1, screenW - SIDEBAR_W * Math.max(1, Math.floor(hudScale)));
+}
+
+/** The layout's focus (D-CLIENT-34) in whole screen px. */
+export function viewFocus(o: LayoutOptions): { x: number; y: number } {
+  const { canvas, focus } = computeLayout(o);
+  return { x: Math.floor(canvas.ox + focus.x * canvas.scale), y: Math.floor(canvas.oy + focus.y * canvas.scale) };
 }
 
 /** Every opaque panel / button rect of a layout that is always present (static hit areas). */

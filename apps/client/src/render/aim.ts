@@ -6,15 +6,20 @@
 //  - landings (Core Relaunch, Emergency Thrusters): the Core as a dithered ghost on its 4×4 footprint with closing
 //    corner brackets, a dashed flight path from the Core, and the 30-tile no-landing rings around the enemy Cores
 //    you know of.
+// A Relaunch under way keeps its landing spot marked the same way in aqua, fainter while a new spot is aimed.
 import { CORE_SIZE, PX_PER_TILE, RELAUNCH } from '@fallpoint/shared';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius, deniedFlash, knownEnemyCores, type AimState } from '../game/aim';
+import { landingSpotOf } from '../game/status';
 import { RING_TEX_MAX_R, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
 import { circleOutline, lineRuns } from './shapes';
 import { SpriteLayer } from './sprites';
+
+/** Bayer coverage (0..16) of the current landing mark while a new spot is aimed. */
+const FAINT_COVERAGE = 5;
 
 /** Reticle colours: [main, accent] for a valid and an invalid target. */
 export function reticleColors(ok: boolean, flash: boolean, accentOk: number): [number, number] {
@@ -60,6 +65,8 @@ export class AimLayer {
   private ctx: RenderCtx | null = null;
   private runColor = 0;
   private readonly run = (x: number, y: number, len: number): void => {
+    const c = this.ctx!.cull;
+    if (y < c.y0 || y > c.y1 || x > c.x1 || x + len < c.x0) return;
     this.layer.tex(this.ctx!.swatch.get(this.runColor), x, y, len, 1);
   };
   private readonly discs = new Map<number, Texture>();
@@ -73,12 +80,22 @@ export class AimLayer {
     this.ctx = ctx;
     const layer = this.layer;
     layer.begin();
-    const a = ctx.st.aim;
-    if (a && ctx.st.mode === 'aim' && a.preview.has && ctx.client.view && ctx.client.info) {
-      const flash = deniedFlash(a, ctx.now);
-      const [main, accent] = reticleColors(a.preview.ok, flash, aimAccent(a));
-      if (aimFootprint(a)) this.drawLanding(ctx, a, main, accent);
-      else this.drawPoint(ctx, a, main, accent);
+    const v = ctx.client.view;
+    if (v && ctx.client.info) {
+      const st = ctx.st;
+      const a = st.mode === 'aim' && st.aim?.preview.has ? st.aim : null;
+      const landing = !!a && aimFootprint(a);
+      const spot = landingSpotOf(v);
+      if (spot) {
+        // Where the Core comes down (§13.8), and its flight path while it is still on the ground.
+        if (!landing) this.flightPath(ctx, spot.x, spot.y, P.aqua);
+        this.coreMark(ctx, spot.tx, spot.ty, P.aqua, P.aquaLight, landing ? FAINT_COVERAGE : PLAN_COVERAGE, !landing);
+      }
+      if (a) {
+        const [main, accent] = reticleColors(a.preview.ok, deniedFlash(a, ctx.now), aimAccent(a));
+        if (landing) this.drawLanding(ctx, a, main, accent);
+        else this.drawPoint(ctx, a, main, accent);
+      }
     }
     layer.end();
   }
@@ -185,33 +202,37 @@ export class AimLayer {
 
   private drawLanding(ctx: RenderCtx, a: AimState, main: number, accent: number): void {
     const p = a.preview;
-    const { client, art, dither } = ctx;
-    const S = CORE_SIZE * PX_PER_TILE;
-    const x = p.tx * PX_PER_TILE;
-    const y = p.ty * PX_PER_TILE;
     // No-landing rings around the enemy Cores you know of (§13.8: 30 tiles).
-    for (const c of knownEnemyCores(client, this.cores)) this.ring(Math.round(c.x), Math.round(c.y), RELAUNCH.minDistFromEnemyCore * PX_PER_TILE, P.red, true);
-    // Flight path from the Core (Relaunch and Emergency Thrusters both move it).
-    const core = client.view!.you.coreId ? client.structures.get(client.view!.you.coreId) : undefined;
-    if (core && core.state !== 'packed') {
-      const fx = (core.tx + core.w / 2) * PX_PER_TILE;
-      const fy = (core.ty + core.h / 2) * PX_PER_TILE;
-      this.runColor = P.mist;
-      lineRuns(Math.round(fx), Math.round(fy), p.x, p.y, this.run, 3, -Math.floor(ctx.now / 90));
-    }
-    // The Core as a dithered ghost on its footprint.
-    const sa = art.struct('core');
-    const f = sa ? dither.frame(sa.keys[0], 'idle', 0, 0, ctx.ramp(client.me), PLAN_COVERAGE) : null;
+    for (const c of knownEnemyCores(ctx.client, this.cores)) this.ring(Math.round(c.x), Math.round(c.y), RELAUNCH.minDistFromEnemyCore * PX_PER_TILE, P.red, true);
+    this.flightPath(ctx, p.x, p.y, P.mist); // Relaunch and Emergency Thrusters both move the Core
+    this.coreMark(ctx, p.tx, p.ty, main, accent, PLAN_COVERAGE, true);
+    this.rect(p.x - 2, p.y, 5, 1, main);
+    this.rect(p.x, p.y - 2, 1, 5, main);
+  }
+
+  /** Marching dashes from your Core to (x, y), as long as it stands. */
+  private flightPath(ctx: RenderCtx, x: number, y: number, color: number): void {
+    const core = ctx.client.core();
+    if (!core || core.state === 'packed') return;
+    this.runColor = color;
+    lineRuns((core.tx + core.w / 2) * PX_PER_TILE, (core.ty + core.h / 2) * PX_PER_TILE, x, y, this.run, 3, -Math.floor(ctx.now / 90));
+  }
+
+  /** The Core as a dithered ghost on a footprint, with its outline and corner brackets (`closing` in, or still). */
+  private coreMark(ctx: RenderCtx, tx: number, ty: number, main: number, accent: number, cover: number, closing: boolean): void {
+    const S = CORE_SIZE * PX_PER_TILE;
+    const x = tx * PX_PER_TILE;
+    const y = ty * PX_PER_TILE;
+    const c = ctx.cull;
+    if (x + S + 8 < c.x0 || x - 8 > c.x1 || y + S + 8 < c.y0 || y - 16 > c.y1) return;
+    const sa = ctx.art.struct('core');
+    const f = sa ? ctx.dither.frame(sa.keys[0], 'idle', 0, 0, ctx.ramp(ctx.client.me), cover) : null;
     if (f) this.layer.frame(f, x, y);
     this.outline(x, y, S, S, main);
     for (let i = 1; i < CORE_SIZE; i++) {
       for (let j = 1; j < CORE_SIZE; j++) this.rect(x + i * PX_PER_TILE, y + j * PX_PER_TILE, 1, 1, accent);
     }
-    // Corner brackets closing in.
-    const k = (ctx.now % 900) / 900;
-    const o = 2 + Math.round((1 - k) * 6);
+    const o = 2 + (closing ? Math.round((1 - (ctx.now % 900) / 900) * 6) : 0);
     this.corners(x - o, y - o, x + S - 1 + o, y + S - 1 + o, 5, accent);
-    this.rect(p.x - 2, p.y, 5, 1, main);
-    this.rect(p.x, p.y - 2, 1, 5, main);
   }
 }

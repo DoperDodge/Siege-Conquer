@@ -191,6 +191,46 @@ export function ringImage(r: number, color: number, dotted: boolean): IndexedIma
   return { w, h: w, px };
 }
 
+/**
+ * The first `k` px of a w × h box outline (w, h ≥ 2; top-left (x, y)), clockwise from the middle of its top edge, as at
+ * most five rectangles: a progress frame. The whole outline is `framePerimeter(w, h)` px.
+ */
+export function frameRuns(x: number, y: number, w: number, h: number, k: number, emit: (x: number, y: number, w: number, h: number) => void): void {
+  const mid = w >> 1;
+  let left = Math.max(0, Math.round(k));
+  const take = (max: number): number => {
+    const n = Math.min(left, max);
+    left -= n;
+    return n;
+  };
+  let n = take(w - mid); // top edge, middle → right corner
+  if (n) emit(x + mid, y, n, 1);
+  n = take(h - 1); // right edge, down
+  if (n) emit(x + w - 1, y + 1, 1, n);
+  n = take(w - 1); // bottom edge, right to left
+  if (n) emit(x + w - 1 - n, y + h - 1, n, 1);
+  n = take(h - 2); // left edge, up
+  if (n) emit(x, y + h - 1 - n, 1, n);
+  n = take(mid); // top edge, left corner → middle
+  if (n) emit(x, y, n, 1);
+}
+
+/** Pixels in a w × h box outline. */
+export function framePerimeter(w: number, h: number): number {
+  return 2 * (w + h) - 4;
+}
+
+/** A w × h box outline keeping every other pixel (the box a commander has to be in, §13.5). */
+export function dottedFrameImage(w: number, h: number, color: number): IndexedImage {
+  const px = new Uint8Array(w * h).fill(TRANSPARENT);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if ((x === 0 || y === 0 || x === w - 1 || y === h - 1) && ((x + y) & 1) === 0) px[y * w + x] = color;
+    }
+  }
+  return { w, h, px };
+}
+
 /** Indexed image from string art: '.' transparent, any other character mapped through `colors`. */
 export function stringImage(rows: readonly string[], colors: Readonly<Record<string, number>>): IndexedImage {
   const h = rows.length;

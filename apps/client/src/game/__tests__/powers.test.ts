@@ -1,16 +1,17 @@
 // SPC tab powers (D-CLIENT-32): the pure rules (game/powers.ts) on plain view data, the cameo model they give
 // (hud/model.ts powerCameo) and quick build's letters through the real controller.
 import '@fallpoint/shared';
-import { RELAUNCH, TICK_RATE, UPGRADES } from '@fallpoint/shared';
+import { RELAUNCH, RELIC_EFFECTS, TICK_RATE, UPGRADES } from '@fallpoint/shared';
 import { SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { firstFit } from '../../hud/actions';
+import { powerRowTexts, powerTooltip } from '../../hud/cameos';
 import { hudCanvas, phoneLayout } from '../../hud/layout';
 import { powerCameo } from '../../hud/model';
 import { textWidth } from '../../hud/text';
 import { hudScaleFor } from '../layout';
 import { setup as inputSetup } from '../../input/__tests__/helpers';
-import { isPowerId, powerShortName, spcPowers, type PowerItem, type PowerWorld } from '../powers';
+import { isPowerId, spcPowers, type PowerItem, type PowerWorld } from '../powers';
 
 function struct(id: number, def: string, o: Partial<StructureView> = {}): StructureView {
   return { id, owner: 0, def, tx: 10, ty: 10, w: 2, h: 2, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: SF.OWN, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o };
@@ -43,6 +44,10 @@ function world(o: { you?: Partial<PrivateState>; matchSec?: number; phase?: stri
   return { view, info, me: 0 };
 }
 
+/** A Relaunch under way with `sec` seconds left of a `span`-second stage. */
+const stage = (s: 'prep' | 'flight', sec: number, span: number = s === 'prep' ? RELAUNCH.prepSec : RELAUNCH.flightSec) => ({
+  relaunch: { stage: s, untilTick: TICK + sec * TICK_RATE, ticks: span * TICK_RATE, tx: 0, ty: 0 },
+});
 const sweep = (w: PowerWorld) => spcPowers(w).find((p) => p.id === 'sweep')!;
 const relaunch = (w: PowerWorld) => spcPowers(w).find((p) => p.id === 'relaunch');
 
@@ -103,12 +108,29 @@ describe('SPC powers: Core Relaunch (§13.8)', () => {
   });
 
   it('shows the launch under way: the stage, its clock and wipe, framed and labelled', () => {
-    const prep = relaunch(world({ you: { relaunch: { stage: 'prep', untilTick: TICK + 5 * TICK_RATE, tx: 0, ty: 0 } } }))!;
-    expect(prep).toMatchObject({ stage: 'prep', enabled: false, blocked: false, secs: 5, stageDone: 0.75, reason: 'LAUNCHING IN 0:05' });
+    const prep = relaunch(world({ you: stage('prep', 5) }))!;
+    expect(prep).toMatchObject({ stage: 'prep', blocked: false, secs: 5, stageDone: 0.75, reason: 'LAUNCHING IN 0:05' });
     expect(powerCameo(prep)).toMatchObject({ placing: true, producing: true, progress: 750, secs: 5, label: 'LAUNCH', disabled: false });
-    const flight = relaunch(world({ you: { relaunch: { stage: 'flight', untilTick: TICK + 10 * TICK_RATE, tx: 0, ty: 0 } } }))!;
+    const flight = relaunch(world({ you: stage('flight', 10) }))!;
     expect(flight).toMatchObject({ stage: 'flight', stageDone: 0, reason: 'LANDING IN 0:10' });
     expect(powerCameo(flight).label).toBe('IN FLIGHT');
+    // Emergency Thrusters prep for 5 s, not 20: their wipe starts empty too.
+    const short = RELIC_EFFECTS.emergencyThrusters.prepSec;
+    expect(short).toBeLessThan(RELAUNCH.prepSec);
+    expect(relaunch(world({ you: stage('prep', short, short) }))!.stageDone).toBe(0);
+  });
+
+  it('under way, a tap moves the landing for free, whatever you can afford (D-BR-16)', () => {
+    const p = relaunch(world({ you: { ...stage('prep', 5), cash: 0 } }))!;
+    expect(p).toMatchObject({ enabled: true, afford: true, cost: {}, intent: { t: 'Relaunch' } });
+    expect(powerTooltip(p).lines!.map((l) => l.text).slice(0, 3)).toEqual(['LAUNCHING IN 0:05', 'HOTKEY L', 'MOVE THE LANDING: FREE']);
+    expect(powerTooltip({ ...p, aiming: true }).lines!.map((l) => l.text)).toContain('PICK A SPOT (RMB / ESC: CANCEL)');
+    // The pod is on its way down (its last 2.5 s): the spot is final.
+    const down = relaunch(world({ you: stage('flight', 2) }))!;
+    expect(down).toMatchObject({ enabled: false, blocked: false, reason: 'LANDING IN 0:02' });
+    expect(powerTooltip(down).lines!.map((l) => l.text).slice(0, 2)).toEqual(['LANDING IN 0:02', 'HOTKEY L']);
+    expect(powerTooltip(down).lines).toHaveLength(3); // no "move the landing" any more, only what it does
+    expect(relaunch(world({ you: stage('flight', 5), phase: 'ended' }))!.enabled).toBe(false);
   });
 
   it('greys out with no Core (Exile, eliminated) and is not offered to the Iron Caravan', () => {
@@ -122,7 +144,6 @@ describe('SPC powers: Core Relaunch (§13.8)', () => {
 describe('SPC powers: the phone info row', () => {
   it('every state reads in full on a portrait phone: the name shortens, then the reason (never cut mid-word)', () => {
     const w = phoneLayout(hudCanvas(1170, 2532, hudScaleFor('phone', 1170, 2532, 3)), false).info.w - 6;
-    const stage = (s: 'prep' | 'flight', sec: number) => ({ relaunch: { stage: s, untilTick: TICK + sec * TICK_RATE, tx: 0, ty: 0 } });
     const items: PowerItem[] = [
       sweep(world()),
       sweep(world({ you: { upgrades: [] } })),
@@ -142,10 +163,7 @@ describe('SPC powers: the phone info row', () => {
         world({ you: { cash: 0, relaunchFree: true } }),
       ].map((x) => relaunch(x)!),
     ];
-    const lines = items.map((p) => {
-      const status = p.enabled ? (p.cost.cash ? '$2,500 St150' : 'READY') : p.reason;
-      return firstFit([`${p.name}  ${status}`, `${powerShortName(p.id)}  ${status}`, `${powerShortName(p.id)}  ${p.enabled ? status : p.brief}`], w);
-    });
+    const lines = items.map((p) => firstFit(powerRowTexts(p), w));
     for (const l of lines) {
       expect(textWidth(l)).toBeLessThanOrEqual(w);
       expect(l.endsWith('.')).toBe(false);

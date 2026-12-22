@@ -9,7 +9,7 @@ import { rampOf } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { Intent } from '../game/intents';
 import { effectiveScale } from '../game/layout';
-import type { ClientState } from '../game/state';
+import { cameraAnchor, type ClientState } from '../game/state';
 import type { HudCanvas } from './layout';
 import type { RegionSet } from './regions';
 import { Button, type ButtonOptions, type UiPointerState } from './widgets';
@@ -61,7 +61,7 @@ export class HudCtx {
   }
 
   /**
-   * HUD px → world px, mirroring Renderer.screenToWorld (camera centre + offset / effective scale).
+   * HUD px → world px, mirroring Renderer.screenToWorld (the camera's point + offset / effective scale).
    * The HUD factory doesn't receive the renderer (contracts.ts), so this duplicates its convention;
    * null in Tactical View, where the far zoom maps differently.
    */
@@ -70,7 +70,26 @@ export class HudCtx {
     if (st.camera.zoom <= 0) return null;
     const p = this.toScreen(hx, hy);
     const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
-    return { x: st.camera.x + (p.sx - st.screen.w / 2) / s, y: st.camera.y + (p.sy - st.screen.h / 2) / s };
+    const at = cameraAnchor(st);
+    return { x: st.camera.x + (p.sx - at.x) / s, y: st.camera.y + (p.sy - at.y) / s };
+  }
+
+  /** HUD px per world px at the current zoom; 0 in Tactical View. */
+  worldScale(): number {
+    const st = this.st;
+    return st.camera.zoom <= 0 ? 0 : effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx) / this.geom.scale;
+  }
+
+  /** World px → HUD px (the inverse of hudToWorld), into `out`; null in Tactical View. */
+  worldToHud(wx: number, wy: number, out: { x: number; y: number } = { x: 0, y: 0 }): { x: number; y: number } | null {
+    const k = this.worldScale();
+    if (!k) return null;
+    const st = this.st;
+    const g = this.geom;
+    const at = cameraAnchor(st);
+    out.x = (at.x - g.ox) / g.scale + (wx - st.camera.x) * k;
+    out.y = (at.y - g.oy) / g.scale + (wy - st.camera.y) * k;
+    return out;
   }
 
   /** Show the long-press info card for a buildable def at a HUD point (§17.3 "long-press = info"). */

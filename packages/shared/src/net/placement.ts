@@ -133,7 +133,7 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   }
 
   // ---- overlap with known structures, plans and ghosts ----------------------------------------
-  for (const s of view.structures) overlapRect(out, s.tx, s.ty, s.w, s.h, 'Blocked by a structure');
+  for (const s of view.structures) if (s.state !== 'packed') overlapRect(out, s.tx, s.ty, s.w, s.h, 'Blocked by a structure'); // packed: off the ground
   for (const g of view.ghosts) overlapRect(out, g.tx, g.ty, g.w, g.h, 'Blocked by a structure');
   if (opts.pending) {
     for (const p of opts.pending) {

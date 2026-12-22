@@ -11,7 +11,7 @@ import { GameController } from '../../game/controller';
 import type { Intent } from '../../game/intents';
 import { effectiveScale } from '../../game/layout';
 import { DEFAULT_SETTINGS, type Layout, type Settings } from '../../game/settings';
-import { createClientState, type ClientState } from '../../game/state';
+import { cameraAnchor, createClientState, type ClientState } from '../../game/state';
 import { createContext, type InputContext, type PointerIn, type PointerKind } from '../context';
 
 export const MAP = 64;
@@ -93,6 +93,7 @@ function view(tick: number): ViewSnapshot {
   const you = {
     pid: 0, alive: true, coreId: CORE, coreTier: 1, commanderId: COMMANDER, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null,
     cash: 0, materials: {}, upgrades: [], relics: [], pings: [], sweepReadyTick: 0, relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null,
+    salvage: null, smoke: [], superweapon: null, chronoUntil: 0, naniteUntil: 0, drop: null, rebuildGhosts: [], queues: [],
     buildables: [
       { id: 'rifleman', kind: 'unit', tab: 'INF', cat: 'infantry', cost: {}, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0 },
       { id: 'barracks', kind: 'structure', tab: 'CMD', cat: null, cost: {}, enabled: true, reason: null, afford: true, hotkey: 'B', queued: 0, progress: 0 },
@@ -168,8 +169,8 @@ export function setup(o: FixtureOptions = {}): Fixture {
   const renderer: Renderer = {
     update() {},
     resize() {},
-    screenToWorld: (sx, sy) => ({ x: st.camera.x + (sx - st.screen.w / 2) / scale(), y: st.camera.y + (sy - st.screen.h / 2) / scale() }),
-    worldToScreen: (wx, wy) => ({ x: (wx - st.camera.x) * scale() + st.screen.w / 2, y: (wy - st.camera.y) * scale() + st.screen.h / 2 }),
+    screenToWorld: (sx, sy) => ({ x: st.camera.x + (sx - cameraAnchor(st).x) / scale(), y: st.camera.y + (sy - cameraAnchor(st).y) / scale() }),
+    worldToScreen: (wx, wy) => ({ x: (wx - st.camera.x) * scale() + cameraAnchor(st).x, y: (wy - st.camera.y) * scale() + cameraAnchor(st).y }),
     nativeSize: () => ({ w: st.screen.w / scale(), h: st.screen.h / scale(), scale: scale() }),
     destroy() {},
   };
