@@ -42,14 +42,14 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
       <div className="fp-rwho">
         <Swatch color={m.hex[i]} />
         <PixelText text={fitName(r.name, w - 10 - 18)} color={r.you ? C.accent : C.white} nowrap />
-        <PixelText text={place} color={C.steel} className="fp-rend" nowrap />
+        <PixelText text={place} color={C.dim} className="fp-rend" nowrap />
       </div>
-      <PixelText text={from} color={C.steel} maxW={w} />
+      <PixelText text={from} color={C.dim} maxW={w} />
       {s.mvp && (
         <div className="fp-rmvp">
           {cameo && <PixelImage img={cameo} ramp={m.ramps[r.id]} />}
           <div className="fp-rstack">
-            <PixelText text="Best unit" color={C.steel} />
+            <PixelText text="Best unit" color={C.dim} />
             <PixelText text={defName(s.mvp.def)} color={C.white} maxW={w - CAMEO_W - 4} />
             <PixelText text={`${fmtInt(s.mvp.kills)} ${s.mvp.kills === 1 ? 'kill' : 'kills'}`} color={C.text} />
           </div>
@@ -72,7 +72,7 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
           <tr>
             {['Losses', 'Enemy', 'Own'].map((h) => (
               <th key={h} scope="col">
-                <PixelText text={h} color={C.steel} nowrap />
+                <PixelText text={h} color={C.dim} nowrap />
               </th>
             ))}
           </tr>
@@ -109,7 +109,7 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
           </div>
         ))}
       </dl>
-      {rival && <PixelText text={`Landed ${fmtDistance(rival.dist)} from ${m.info.players[rival.id]?.name ?? '?'}`} color={C.steel} maxW={w} />}
+      {rival && <PixelText text={`Landed ${fmtDistance(rival.dist)} from ${m.info.players[rival.id]?.name ?? '?'}`} color={C.dim} maxW={w} />}
     </div>
   );
 }

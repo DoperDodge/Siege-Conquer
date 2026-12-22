@@ -8,7 +8,7 @@ import { GameClient } from '../client';
 import { viewFocus } from '../../hud/layout';
 import { FOCUS_GLIDE_MS, GameController, REROUTE_PAN_MS } from '../controller';
 import { pickValid } from '../drop';
-import { ZOOM_TACTICAL } from '../layout';
+import { NO_INSETS, ZOOM_TACTICAL } from '../layout';
 import { entitiesInRect, pickEntityAt } from '../hittest';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
 import { cameraAnchor, createClientState } from '../state';
@@ -85,7 +85,7 @@ function view(tick: number): ViewSnapshot {
 
 function setup() {
   const t = new FakeTransport();
-  const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1920, h: 1080, cssW: 1920, cssH: 1080, dpr: 1 }, 3, 3);
+  const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1920, h: 1080, cssW: 1920, cssH: 1080, dpr: 1, safe: NO_INSETS }, 3, 3);
   let now = 1000;
   const client = new GameClient({ transport: t, state, now: () => now });
   const ctl = new GameController(client);
@@ -100,14 +100,15 @@ function setup() {
 describe('view focus (D-CLIENT-34)', () => {
   it('is the layout’s from the first frame, and follows the screen, the HUD scale and the hand', () => {
     const { ctl, state } = setup();
-    const of = () => viewFocus({ screenW: state.screen.w, screenH: state.screen.h, hudScale: state.hudScale, layout: state.layout, leftHanded: state.settings.leftHanded });
+    const of = () => viewFocus({ screenW: state.screen.w, screenH: state.screen.h, hudScale: state.hudScale, layout: state.layout, leftHanded: state.settings.leftHanded, safe: state.screen.safe });
     ctl.update(2000, 16);
     expect(state.focus).toEqual(of());
     expect(state.focus!.x).toBe(768); // 1920 px, the sidebar takes 384 on the right
     for (const change of [
       () => (state.hudScale = 2),
-      () => (state.screen = { w: 2250, h: 1026, cssW: 750, cssH: 342, dpr: 3 }),
+      () => (state.screen = { w: 2250, h: 1026, cssW: 750, cssH: 342, dpr: 3, safe: NO_INSETS }),
       () => ((state.layout = 'phone'), (state.hudScale = 5)),
+      () => (state.screen = { ...state.screen, w: 2532, cssW: 844, safe: { l: 141, t: 0, r: 141, b: 39 } }),
       () => (state.settings = { ...state.settings, leftHanded: true }),
     ]) {
       const before = state.focus;
@@ -118,6 +119,7 @@ describe('view focus (D-CLIENT-34)', () => {
     }
     // iPhone 13 in landscape: above the build panel (its top edge is at 495 px), which covers the screen's own centre (513).
     expect(state.focus!.y).toBeLessThan(400);
+    expect(state.focus!.x).toBe(141 + 225 * 5);
   });
 
   it('zooming keeps the point under the pinch or the wheel in place around it', () => {
@@ -314,7 +316,7 @@ describe('drop phase and landing', () => {
   function dropSetup() {
     const info = bowlInfo();
     const t = new FakeTransport();
-    const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1280, h: 720, cssW: 1280, cssH: 720, dpr: 1 }, 2, 3);
+    const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1280, h: 720, cssW: 1280, cssH: 720, dpr: 1, safe: NO_INSETS }, 2, 3);
     let now = 1000;
     const client = new GameClient({ transport: t, state, now: () => now });
     const ctl = new GameController(client);

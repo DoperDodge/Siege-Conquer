@@ -93,7 +93,7 @@ export function Scoreboard({ m, clock, w, rowH, metric, focus, onPick }: Scorebo
             const h = c.id === 'metric' ? { text: metricHead(metric!, clock, stop), title: METRIC_TEXT[metric!].title } : HEADS[c.id];
             return (
               <th key={c.id} scope="col" title={h.title} className={c.id === 'name' ? 'fp-rleft' : undefined}>
-                <PixelText text={h.text} color={c.id === 'metric' ? C.accent : C.steel} nowrap />
+                <PixelText text={h.text} color={c.id === 'metric' ? C.accent : C.dim} nowrap />
               </th>
             );
           })}
@@ -117,7 +117,7 @@ export function Scoreboard({ m, clock, w, rowH, metric, focus, onPick }: Scorebo
                 const v = text(r, i, c.id);
                 return (
                   <td key={c.id}>
-                    <PixelText text={v} color={v === '-' ? C.dim : ink} nowrap />
+                    <PixelText text={v} color={v === '-' ? C.off : ink} nowrap />
                   </td>
                 );
               })}

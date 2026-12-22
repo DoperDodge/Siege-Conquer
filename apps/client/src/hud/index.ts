@@ -23,6 +23,7 @@ import { Container, type Application } from 'pixi.js';
 import type { GameClient } from '../game/client';
 import type { Hud } from '../game/contracts';
 import { orbitPhase } from '../game/drop';
+import type { Insets } from '../game/layout';
 import type { Layout } from '../game/settings';
 import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
@@ -85,6 +86,7 @@ export class HudImpl implements Hud {
   // Layout key (numbers / strings compared each frame, no allocation).
   private kW = -1;
   private kH = -1;
+  private kSafe: Insets | null = null;
   private kScale = -1;
   private kLayout: Layout | '' = '';
   private kLeft = false;
@@ -140,6 +142,7 @@ export class HudImpl implements Hud {
     return (
       st.screen.w !== this.kW ||
       st.screen.h !== this.kH ||
+      st.screen.safe !== this.kSafe ||
       st.hudScale !== this.kScale ||
       st.layout !== this.kLayout ||
       st.settings.leftHanded !== this.kLeft ||
@@ -152,14 +155,15 @@ export class HudImpl implements Hud {
     const st = this.client.state;
     this.kW = st.screen.w;
     this.kH = st.screen.h;
+    this.kSafe = st.screen.safe;
     this.kScale = st.hudScale;
     this.kLayout = st.layout;
     this.kLeft = st.settings.leftHanded;
     const phase = (this.kPhase = this.phase());
     // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so does the end (§3.3).
-    const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale);
+    const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale, st.screen.safe);
     const l: HudLayout | OrbitLayout | FinaleLayout = !whole
-      ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded })
+      ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded, safe: st.screen.safe })
       : phase === 'orbit'
         ? orbitLayout(whole, st.layout !== 'desktop')
         : finaleLayout(whole, st.layout !== 'desktop');
@@ -179,7 +183,7 @@ export class HudImpl implements Hud {
     c.status.layout(playing && playing.status);
     c.arrow.layout(playing && playing.clearArea);
     this.layoutFeeds();
-    c.banner.layout(l.banner);
+    c.banner.layout(l.banner, playing && playing.clearArea);
     c.scoreboard.layout(l.popupArea);
     if (l.kind === 'orbit' || l.kind === 'finale') c.aim.layout(null, 'mouse');
     else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
@@ -294,7 +298,7 @@ export class HudImpl implements Hud {
     this.finale?.update(now);
     const c = this.common!;
     c.status.update(now);
-    c.banner.update(now);
+    c.banner.update(now, this.phone?.card ?? null);
     c.arrow.update(now, c.banner.box);
     const load = this.load;
     const alerts = c.alerts.count(now);

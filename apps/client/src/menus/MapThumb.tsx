@@ -64,7 +64,7 @@ export function MapThumb({ mapId, size = 48 }: { mapId: string; size?: number })
   if (!img) {
     return (
       <span className="fp-thumb fp-thumb-empty" style={{ width: size * scale, height: size * scale }} aria-label="Random map">
-        <PixelText text="?" font="header" mul={2} color={C.dim} />
+        <PixelText text="?" font="header" mul={2} color={C.off} />
       </span>
     );
   }

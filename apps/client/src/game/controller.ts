@@ -236,7 +236,7 @@ export class GameController {
     if (orbit === 'drop') {
       if (!info) return;
       // The whole map, as big as fits between the HUD panels, centred in the free area (recomputed on resize).
-      const area = orbitArea(st.screen.w, st.screen.h, st.hudScale, st.layout !== 'desktop');
+      const area = orbitArea(st.screen.w, st.screen.h, st.hudScale, st.layout !== 'desktop', st.screen.safe);
       const f = orbitFit(area, st.screen.w, st.screen.h, info.mapW, info.mapH);
       cam.zoom = ZOOM_TACTICAL;
       cam.tacticalPx = f.k;
@@ -366,11 +366,11 @@ export class GameController {
       this.glideT0 = now;
       return;
     }
-    const { w, h } = st.screen;
+    const { w, h, safe } = st.screen;
     const leftHanded = st.settings.leftHanded;
-    const key = `${w},${h},${st.hudScale},${st.layout},${leftHanded}`;
+    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded}`;
     if (!this.focusAt || key !== this.focusOf) {
-      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded });
+      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe });
       this.focusOf = key;
     }
     const to = this.focusAt;
@@ -420,7 +420,7 @@ export class GameController {
   /** World-px rectangle of the map currently on screen (nothing under the sidebar). */
   visibleRect(): { x0: number; y0: number; x1: number; y1: number } {
     const st = this.st;
-    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout);
+    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
     if (this.renderer) {
       const a = this.renderer.screenToWorld(0, 0);
       const b = this.renderer.screenToWorld(right, st.screen.h);

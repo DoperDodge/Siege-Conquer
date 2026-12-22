@@ -68,7 +68,7 @@ export function PostMatch({ info, sum, title, sub, won, placement, shown, flash,
   const layout = resultsLayout({ view, players: info.players.length, cols: m?.ground.w || 1, rows: m?.ground.h || 1, dpx: s * dpr });
   const head = { title, sub, won, placement, info, sec: m?.sec ?? null, L: layout };
   return (
-    <div ref={root} className={`fp-results fp-r-${mode}`} tabIndex={-1} hidden={!shown} role="region" aria-label="Match results" style={{ padding: layout.margin * s, gap: layout.gap * s }}>
+    <div ref={root} className={`fp-results fp-r-${mode}`} tabIndex={-1} hidden={!shown} role="region" aria-label="Match results" style={{ ['--pad' as string]: `${layout.margin * s}px`, gap: layout.gap * s }}>
       {m ? (
         <Results m={m} L={layout} shown={shown} flash={flash} head={head} actions={guarded} />
       ) : (
@@ -306,7 +306,7 @@ function Title({ title, sub, won, placement, info, sec, L, tabs }: TitleProps) {
   const lines = (a: string, b: string) => (
     <div className="fp-rmeta">
       {a && <PixelText text={a} color={C.white} nowrap />}
-      {b && <PixelText text={b} color={C.steel} nowrap />}
+      {b && <PixelText text={b} color={C.dim} nowrap />}
     </div>
   );
   const place = placement > 0 ? `#${placement} of ${info.players.length}` : '';
@@ -317,7 +317,7 @@ function Title({ title, sub, won, placement, info, sec, L, tabs }: TitleProps) {
       <header className="fp-rhead" style={{ width: L.main.w * s, height: L.titleH * s }}>
         <div className="fp-rstack">
           {el}
-          {h + 9 <= L.titleH && <PixelText text={[place, time].filter(Boolean).join(', ')} color={C.steel} nowrap />}
+          {h + 9 <= L.titleH && <PixelText text={[place, time].filter(Boolean).join(', ')} color={C.dim} nowrap />}
         </div>
         {tabs}
       </header>

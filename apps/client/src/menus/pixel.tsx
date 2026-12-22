@@ -6,20 +6,23 @@ import { toRGBA, type IndexedImage } from '@fallpoint/shared/art/index';
 import type { RampDef } from '@fallpoint/shared/data/palette';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { menuScale } from '../game/layout';
+import { onSafeArea, safeArea } from '../game/safearea';
 
 /** Palette hexes used by the menus (Resurrect 64 indices noted). */
 export const C = {
   bg: '#2e222f', // 0
   panel: '#3e3546', // 1
   edge: '#625565', // 2
-  dim: '#7f708a', // 6
-  /** Secondary text that has to be read at a glance: twice the contrast of `dim` on a panel. */
-  steel: '#9babb2', // 7
+  /** Labels of disabled buttons, empty table cells. */
+  off: '#7f708a', // 6
+  /** Secondary text: labels, hints. */
+  dim: '#9babb2', // 7
   text: '#c7dcd0', // 8
   white: '#ffffff', // 9
   accent: '#f9c22b', // 18
   orange: '#fb6b1d', // 16
-  red: '#e83b3b', // 15
+  /** Errors. */
+  bad: '#f68181', // 61
   green: '#1ebc73', // 31
   blue: '#4d9be6', // 47
 } as const;
@@ -28,7 +31,7 @@ export const C = {
 export const ScaleContext = createContext(2);
 export const useScale = () => useContext(ScaleContext);
 
-/** The menu viewport in art pixels (CSS px ÷ menu scale), for layouts that change on small screens. */
+/** The part of the screen menus may use, in art pixels (CSS px ÷ menu scale), for layouts that change on small screens. */
 export interface ArtView {
   w: number;
   h: number;
@@ -36,11 +39,12 @@ export interface ArtView {
 export const ViewContext = createContext<ArtView>({ w: 480, h: 300 });
 export const useArtView = () => useContext(ViewContext);
 
-/** Menu scale plus the viewport in art pixels, kept up to date on resize and rotation. */
+/** Menu scale plus that view, kept up to date on resize and rotation. */
 export function useMenuView(): { scale: number; view: ArtView } {
   const get = () => {
-    const w = typeof window === 'undefined' ? 960 : window.innerWidth;
-    const h = typeof window === 'undefined' ? 600 : window.innerHeight;
+    const safe = safeArea();
+    const w = (typeof window === 'undefined' ? 960 : window.innerWidth) - safe.l - safe.r;
+    const h = (typeof window === 'undefined' ? 600 : window.innerHeight) - safe.t - safe.b;
     const scale = menuScale(w, h);
     return { scale, view: { w: Math.floor(w / scale), h: Math.floor(h / scale) } };
   };
@@ -51,7 +55,11 @@ export function useMenuView(): { scale: number; view: ArtView } {
       setM((o) => (o.scale === n.scale && o.view.w === n.view.w && o.view.h === n.view.h ? o : n));
     };
     window.addEventListener('resize', on);
-    return () => window.removeEventListener('resize', on);
+    const off = onSafeArea(on);
+    return () => {
+      window.removeEventListener('resize', on);
+      off();
+    };
   }, []);
   return m;
 }
@@ -155,11 +163,16 @@ export interface ButtonProps {
 }
 
 export function Button({ label, onClick, disabled, note, primary, danger, wide, autoFocus }: ButtonProps) {
-  const color = disabled ? C.dim : primary ? C.bg : danger ? C.white : C.text;
+  const color = disabled ? C.off : primary ? C.bg : danger ? C.white : C.text;
+  const ref = useRef<HTMLButtonElement>(null);
+  // Not the autoFocus attribute: that scrolls a long page down to the button.
+  useLayoutEffect(() => {
+    if (autoFocus) ref.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
   return (
-    <button type="button" className={`fp-btn${primary ? ' fp-primary' : ''}${danger ? ' fp-danger' : ''}${wide ? ' fp-wide' : ''}`} onClick={onClick} disabled={disabled} aria-label={note ? `${label} (${note})` : label} autoFocus={autoFocus}>
+    <button ref={ref} type="button" className={`fp-btn${primary ? ' fp-primary' : ''}${danger ? ' fp-danger' : ''}${wide ? ' fp-wide' : ''}`} onClick={onClick} disabled={disabled} aria-label={note ? `${label} (${note})` : label}>
       <PixelText text={label} color={color} />
-      {note ? <PixelText text={note} color={C.dim} className="fp-note" /> : null}
+      {note ? <PixelText text={note} color={disabled ? C.off : primary ? C.edge : C.dim} className="fp-note" /> : null}
     </button>
   );
 }

@@ -10,9 +10,9 @@ import { P } from '@fallpoint/shared/data/palette';
 import { SUB_PER_PX } from '@fallpoint/shared';
 import { Container } from 'pixi.js';
 import { defName, type HudCtx } from './context';
-import { FEED_LINE_H, type AlertAnchor, type FeedAnchor, type Rect } from './layout';
+import { FEED_LINE_H, overlaps, type AlertAnchor, type FeedAnchor, type Rect } from './layout';
 import { alertHasPos, alertText, fitNames, killFeedSegments } from './model';
-import { INK } from './panel';
+import { INK, Solid } from './panel';
 import { FONT_METRICS, PixelText, fitWidth, textWidth, type TextSegment } from './text';
 import type { Button } from './widgets';
 
@@ -143,38 +143,66 @@ export class ChatFeed {
 /** A banner's second line, below the title's top (HUD px). */
 const BANNER_SUB_Y = 13;
 
+/**
+ * Big short messages in the middle of the view. A phone's structure card may be open there: they go beside it or above
+ * it, or over it on a plate where there is no room.
+ */
 export class Banner {
   readonly view = new Container();
+  private readonly plate = new Solid(P.ink);
   private readonly title = new PixelText({ font: 'header', color: INK.accent, shadow: P.ink, align: 'center' });
   private readonly sub = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
   private shown: object | null = null;
   private at = { cx: 0, y: 0 };
+  private area: Rect | null = null;
   private readonly rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
 
   constructor(private readonly ctx: HudCtx) {
     this.view.eventMode = 'none';
-    this.view.addChild(this.title, this.sub);
+    this.view.addChild(this.plate, this.title, this.sub);
     ctx.layers.base.addChild(this.view);
   }
 
-  layout(b: { cx: number; y: number }): void {
+  /** Its usual place, and the part of the view it may move in. */
+  layout(b: { cx: number; y: number }, area: Rect | null = null): void {
     this.at = b;
-    this.title.position.set(b.cx, b.y);
-    this.sub.position.set(b.cx, b.y + BANNER_SUB_Y);
+    this.area = area;
+    this.place(null);
   }
 
   /** The text on screen now, or null. */
   get box(): Rect | null {
-    if (!this.shown) return null;
-    const { title, sub, at, rect: r } = this;
+    return this.shown ? this.rect : null;
+  }
+
+  private place(card: Rect | null): void {
+    const { title, sub, at, area, rect: r } = this;
     r.w = Math.max(textWidth(title.text, 'header'), textWidth(sub.text));
     r.h = sub.text ? BANNER_SUB_Y + FONT_METRICS.body.capH : FONT_METRICS.header.capH;
     r.x = at.cx - (r.w >> 1);
     r.y = at.y;
-    return r;
+    let over = !!card && overlaps(r, card);
+    if (over && area) {
+      const from = card!.x + card!.w + 6;
+      const right = area.x + area.w - from;
+      const left = card!.x - 6 - area.x;
+      const above = card!.y - 6 - r.h;
+      if (Math.max(left, right) >= r.w) {
+        r.x = right >= left ? from + ((right - r.w) >> 1) : area.x + ((left - r.w) >> 1);
+        over = false;
+      } else if (above >= area.y) {
+        r.y = above;
+        over = false;
+      }
+    }
+    const cx = r.x + (r.w >> 1);
+    title.position.set(cx, r.y);
+    sub.position.set(cx, r.y + BANNER_SUB_Y);
+    this.plate.place(r.x - 4, r.y - 3, over ? r.w + 8 : 0, r.h + 6);
   }
 
-  update(now: number): void {
+  /** `card`: the panel open over the view now, if any. */
+  update(now: number, card: Rect | null = null): void {
     const list = this.ctx.st.banners;
     let cur = null;
     for (let i = list.length - 1; i >= 0; i--) {
@@ -183,12 +211,15 @@ export class Banner {
         break;
       }
     }
-    if (cur === this.shown) return;
-    this.shown = cur;
-    this.view.visible = !!cur;
-    if (!cur) return;
-    this.title.setText(cur.text.toUpperCase());
-    this.sub.setText((cur.sub ?? '').toUpperCase());
+    if (cur !== this.shown) {
+      this.shown = cur;
+      this.view.visible = !!cur;
+      if (cur) {
+        this.title.setText(cur.text.toUpperCase());
+        this.sub.setText((cur.sub ?? '').toUpperCase());
+      }
+    }
+    if (cur) this.place(card);
   }
 }
 

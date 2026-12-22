@@ -30,7 +30,7 @@ export function MainMenu({ svc, st, onPlayOnline, onSkirmish, onSettings }: Main
         <Button label="Profile" note="Coming soon" disabled wide />
         <Button label="Settings" onClick={onSettings} wide />
       </Panel>
-      <PixelText text="Alpha" color={C.edge} className="fp-footer" />
+      <PixelText text="Alpha" color={C.off} className="fp-footer" />
     </div>
   );
 }

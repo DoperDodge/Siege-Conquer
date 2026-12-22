@@ -6,7 +6,7 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { GameClient } from '../game/client';
 import { finaleTitle, type FinaleState } from '../game/finale';
-import { hudScaleFor, resolveLayout } from '../game/layout';
+import { NO_INSETS, resolveLayout, screenHudScale } from '../game/layout';
 import { mountMatch, type MatchHandle } from '../game/match';
 import type { Settings } from '../game/settings';
 import { createClientState } from '../game/state';
@@ -67,7 +67,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
     let handle: MatchHandle | null = null;
     let cancelled = false;
     const transport = createTransport(source);
-    const screen = { w: 1, h: 1, cssW: 1, cssH: 1, dpr: window.devicePixelRatio || 1 };
+    const screen = { w: 1, h: 1, cssW: 1, cssH: 1, dpr: window.devicePixelRatio || 1, safe: NO_INSETS };
     const state = createClientState(settings, resolveLayout(settings), screen, 1, 1);
     state.bench = source.kind === 'local' ? (source.bench ?? 0) : 0;
     const client = new GameClient({ transport, state });
@@ -104,7 +104,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
     st.settings = settings;
     st.preset = settings.preset;
     st.layout = resolveLayout(settings);
-    st.hudScale = hudScaleFor(st.layout, st.screen.w, st.screen.h, st.screen.dpr, settings.hudScaleStep);
+    st.hudScale = screenHudScale(st.layout, st.screen, settings.hudScaleStep);
   }, [settings]);
 
   const client = clientRef.current;
@@ -166,7 +166,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
       {error && (
         <div className="fp-overlay fp-center">
           <Panel className="fp-menu">
-            <PixelText text="Match error" font="header" color={C.red} />
+            <PixelText text="Match error" font="header" color={C.bad} />
             <PixelText text={error.split('\n')[0].slice(0, 80)} color={C.text} />
             <Button label="Quit to menu" onClick={remote ? leave : onQuit} wide />
           </Panel>
@@ -282,7 +282,7 @@ function NetOverlay({ net, svc, onMenu, onLeave }: { net: NetStatus; svc: Online
     return (
       <div className="fp-overlay fp-center">
         <Panel className="fp-menu">
-          <PixelText text="Disconnected" font="header" color={C.red} className="fp-heading" />
+          <PixelText text="Disconnected" font="header" color={C.bad} className="fp-heading" />
           <Button label="Reconnect" onClick={() => svc.connect()} primary wide />
           <Button label="Leave match" onClick={onLeave} wide />
         </Panel>

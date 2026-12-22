@@ -1,7 +1,7 @@
 // Radar / minimap (§18.3 desktop sidebar, §17.4 phone minimap + full map).
 //
-// The map image is one texel per k×k tiles (or m×m texels per tile on small maps, see radarGeom), always
-// at an integer scale (§19.1 rule 5). Pixels are written on the CPU straight from palette LUTs, so the
+// The map image is one texel per HUD px, each showing the tile under its middle; small maps get m×m px per
+// tile (see radarGeom; §19.1 rule 5). Pixels are written on the CPU straight from palette LUTs, so the
 // radar is on-palette by construction:
 //  - base layer (terrain/ore colours, fog: explored = FOG_LUT darkening, shroud = ink) rebuilt when the
 //    fog or terrain version changes (throttled);
@@ -193,11 +193,10 @@ export class Radar {
     const info = c.info!;
     const fog = c.fog;
     const { k, tw, th } = this.geom;
-    const half = k >> 1;
     for (let py = 0; py < th; py++) {
-      const ty = Math.min(info.mapH - 1, py * k + half);
+      const ty = Math.min(info.mapH - 1, Math.floor((py + 0.5) * k));
       for (let px = 0; px < tw; px++) {
-        const tx = Math.min(info.mapW - 1, px * k + half);
+        const tx = Math.min(info.mapW - 1, Math.floor((px + 0.5) * k));
         const i = ty * info.mapW + tx;
         const f = fog ? fog[i] : FOG_SHROUD;
         let idx: number;
@@ -358,7 +357,7 @@ export class Radar {
     const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
     const at = cameraAnchor(st);
     const { x, y } = st.camera;
-    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout);
+    const right = mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
     const a = worldToRadar(this.geom, x - at.x / s, y - at.y / s);
     const b = worldToRadar(this.geom, x + (right - at.x) / s, y + (st.screen.h - at.y) / s);
     const g = this.geom;

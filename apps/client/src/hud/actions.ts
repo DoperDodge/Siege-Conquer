@@ -30,8 +30,11 @@ export function actionTooltip(a: SelAction, hotkey = ''): TooltipSpec {
   return { title: hotkey ? `${a.title} (${hotkey})` : a.title, lines };
 }
 
-/** The action's state in one short line: cost or why not, progress, who's inside, on / off. */
-export function actionLine(a: SelAction): { text: string; color: number } {
+/**
+ * The action's state in one short line: cost or why not, progress, who's inside, on / off. A setting's line starts with
+ * its name; `short` is the state alone, for a narrow place beside a button with that name.
+ */
+export function actionLine(a: SelAction): { text: string; color: number; short?: string } {
   switch (a.kind) {
     case 'core':
       return a.reason ? { text: `T${a.tier}: ${a.reason}`, color: INK.bad } : { text: `T${a.tier}: ${costText(a.cost!)}`, color: INK.accent };
@@ -46,15 +49,15 @@ export function actionLine(a: SelAction): { text: string; color: number } {
     case 'coolant':
     case 'water': {
       const name = a.kind === 'coolant' ? 'COOLANT' : 'WATER BOOST';
-      if (!a.on) return { text: `${name} OFF`, color: INK.dim };
-      return a.note ? { text: `${name} ON: ${a.note}`, color: INK.warn } : { text: `${name} ON: ${a.effect}`, color: INK.good };
+      const short = a.on ? `ON: ${a.note || a.effect}` : 'OFF';
+      return { text: `${name} ${short}`, color: !a.on ? INK.dim : a.note ? INK.warn : INK.good, short };
     }
     case 'power':
-      return a.on ? { text: 'POWER ON', color: INK.good } : { text: 'SHUT DOWN', color: INK.warn };
+      return a.on ? { text: 'POWER ON', color: INK.good, short: 'ON' } : { text: 'SHUT DOWN', color: INK.warn, short: 'OFF' };
     case 'priority':
-      return { text: `PRIORITY: ${a.value}`, color: a.value === 'HIGH' ? INK.good : a.value === 'LOW' ? INK.dim : INK.text };
+      return { text: `PRIORITY: ${a.value}`, color: a.value === 'HIGH' ? INK.good : a.value === 'LOW' ? INK.dim : INK.text, short: a.value };
     case 'targeting':
-      return { text: `TARGET: ${a.value}`, color: INK.text };
+      return { text: `TARGET: ${a.value}`, color: INK.text, short: a.value };
   }
 }
 
@@ -95,7 +98,7 @@ const LINE = 9;
 const COL_GAP = 6;
 
 /** The phone card's first line: actionLine without the prefixes its title and button already give (T2:, SWEEP:). */
-export function cardLine(a: SelAction): { text: string; color: number } {
+export function cardLine(a: SelAction): { text: string; color: number; short?: string } {
   if (a.kind === 'core' || a.kind === 'research') return a.reason ? { text: a.reason, color: INK.bad } : { text: costText(a.cost!), color: INK.accent };
   return actionLine(a);
 }
@@ -120,8 +123,15 @@ const CARD_MODES: readonly CardMode[] = [
   { cols: 2, title: false, pad: 3, maxLines: 2 },
 ];
 
+/** A row's text: its state, that again without the name on its button (settings), and what a press does. */
+export interface CardText {
+  line: string;
+  short?: string;
+  brief: string;
+}
+
 /** The card plan for these rows: the first mode that shows them all and fits, else the one showing the most. */
-export function pickPlan(texts: readonly { line: string; brief: string }[], need: number, area: Rect, rows: number, titleW: number): CardPlan {
+export function pickPlan(texts: readonly CardText[], need: number, area: Rect, rows: number, titleW: number): CardPlan {
   let best: CardPlan | null = null;
   for (const m of CARD_MODES) {
     const p = planCard(m, texts, need, area, rows, titleW);
@@ -144,7 +154,7 @@ export interface CardPlan {
 }
 
 /** One mode's layout: column width from the longest text (within the area), row heights from their lines. */
-function planCard(mode: CardMode, texts: readonly { line: string; brief: string }[], need: number, area: Rect, rows: number, titleW: number): CardPlan {
+function planCard(mode: CardMode, texts: readonly CardText[], need: number, area: Rect, rows: number, titleW: number): CardPlan {
   const cols = Math.min(mode.cols, rows);
   const colMax = Math.floor((area.w - 2 * mode.pad - (cols - 1) * COL_GAP) / cols);
   const colW = Math.max(BTN_W + 4 + 24, Math.min(colMax, BTN_W + 4 + need));
@@ -156,7 +166,7 @@ function planCard(mode: CardMode, texts: readonly { line: string; brief: string 
   const colH = [0, 0];
   for (let i = 0; i < shown; i++) {
     const col = Math.floor(i / perCol);
-    const lines = cardLines(texts[i].line, texts[i].brief, textW, mode.maxLines);
+    const lines = cardLines(texts[i], textW, mode.maxLines);
     const h = Math.max(ROW_H, lines.length * LINE + 2);
     cells.push({ col, y: colH[col], h, lines });
     colH[col] += h + 2;
@@ -165,9 +175,12 @@ function planCard(mode: CardMode, texts: readonly { line: string; brief: string 
   return { mode, colW, w, h: header + Math.max(colH[0], colH[1]) - 2 + mode.pad, shown, cells };
 }
 
-/** Up to `max` lines: the state line (wrapped only when there's room for three), then the brief; a cut ends in '.'. */
-function cardLines(line: string, brief: string, w: number, max: number): string[] {
-  const head = textWidth(line) <= w ? [line] : max >= 3 ? wrapWidth(line, w).slice(0, 2) : [fitWords(line, w)];
+/**
+ * Up to `max` lines: the state line (its short form where it doesn't fit; without one, wrapped when there's room for
+ * three lines), then the brief; a cut ends in '.'.
+ */
+function cardLines({ line, short, brief }: CardText, w: number, max: number): string[] {
+  const head = textWidth(line) <= w ? [line] : short ? [short] : max >= 3 ? wrapWidth(line, w).slice(0, 2) : [line];
   const out = head.map((l) => fitWords(l, w));
   const room = max - out.length;
   if (!brief || room <= 0) return out;
@@ -305,13 +318,13 @@ export class StructCard {
     const an = this.anchor;
     const area = this.area;
     const rows = Math.min(MAX_ROWS, acts.length);
-    const texts: { line: string; color: number; brief: string }[] = [];
+    const texts: (CardText & { color: number })[] = [];
     let need = 0;
     for (let i = 0; i < rows; i++) {
       const a = acts[i];
       const l = cardLine(a);
       const brief = a.progress >= 0 ? '' : a.brief;
-      texts.push({ line: l.text, color: l.color, brief });
+      texts.push({ line: l.text, short: l.short, color: l.color, brief });
       need = Math.max(need, textWidth(l.text), textWidth(brief));
     }
     const p = pickPlan(texts, need, area, rows, textWidth(title));

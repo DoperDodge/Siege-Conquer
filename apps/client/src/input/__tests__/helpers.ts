@@ -9,7 +9,7 @@ import { GameClient } from '../../game/client';
 import type { Hud, Renderer } from '../../game/contracts';
 import { GameController } from '../../game/controller';
 import type { Intent } from '../../game/intents';
-import { effectiveScale } from '../../game/layout';
+import { NO_INSETS, effectiveScale } from '../../game/layout';
 import { DEFAULT_SETTINGS, type Layout, type Settings } from '../../game/settings';
 import { cameraAnchor, createClientState, type ClientState } from '../../game/state';
 import { createContext, type InputContext, type PointerIn, type PointerKind } from '../context';
@@ -153,7 +153,7 @@ export function setup(o: FixtureOptions = {}): Fixture {
   const dpr = o.dpr ?? 1;
   const transport = new FakeTransport();
   const settings: Settings = { ...DEFAULT_SETTINGS, ...o.settings };
-  const st = createClientState(settings, o.layout ?? 'desktop', { w: SCREEN_W, h: SCREEN_H, cssW: SCREEN_W / dpr, cssH: SCREEN_H / dpr, dpr }, 2, o.zoom ?? 2);
+  const st = createClientState(settings, o.layout ?? 'desktop', { w: SCREEN_W, h: SCREEN_H, cssW: SCREEN_W / dpr, cssH: SCREEN_H / dpr, dpr, safe: NO_INSETS }, 2, o.zoom ?? 2);
   const clock = { t: 1000 };
   const client = new GameClient({ transport, state: st, now: () => clock.t });
   transport.inits.emit(info());

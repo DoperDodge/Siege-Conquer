@@ -17,10 +17,10 @@ import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText, powerRowTexts } from './cameos';
 import { defName, type HudCtx } from './context';
-import { TABS, clampScroll, maxScroll, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
+import { TABS, clampScroll, maxScroll, phoneClockRect, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
 import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
-import { INK, STYLE, drawPanel } from './panel';
+import { INK, STYLE, Solid, drawPanel } from './panel';
 import { Radar } from './radar';
 import { Region, Z_POPUP, Z_POPUP_BUTTON } from './regions';
 import { CommanderBar, ownUnitsSelected, useRelic } from './selection';
@@ -42,6 +42,7 @@ export class PhoneHud {
   // ---- top row ----
   private readonly menu: Button;
   private readonly top: TopText;
+  private readonly topBg: PanelBox;
   private readonly relic: Button;
   private readonly clock: ClockControls;
   private readonly minimap: Radar;
@@ -55,6 +56,9 @@ export class PhoneHud {
   private readonly relicSlots: Button[];
   // ---- build panel ----
   private readonly panel: PanelBox;
+  private readonly tabsBg: PanelBox;
+  private readonly tabsJoin = new Solid(STYLE.panel.fill);
+  private tabsShown: boolean | null = null;
   private readonly cats: Button[];
   readonly grid: CameoGrid;
   private readonly infoBg = new Graphics();
@@ -114,7 +118,8 @@ export class PhoneHud {
     // ---- top row ----
     this.menu = ctx.button(v, { name: 'menu', label: 'MENU', tap: () => ctx.emit({ t: 'Menu' }) });
     this.top = new TopText(ctx, { shadow: true, align: 'left', twoLines: true });
-    v.addChild(this.top.text);
+    this.topBg = new PanelBox(ctx.regions, 'clock', STYLE.panel);
+    v.addChild(this.topBg.view, this.top.text);
     this.relic = ctx.button(v, {
       name: 'relic',
       icon: hudIcon('relic'),
@@ -129,8 +134,9 @@ export class PhoneHud {
     v.addChild(this.minimap.view);
 
     // ---- build panel ----
+    this.tabsBg = new PanelBox(ctx.regions, 'category-tabs', STYLE.panel);
     this.panel = new PanelBox(ctx.regions, 'build-panel', STYLE.panel);
-    v.addChild(this.panel.view);
+    v.addChild(this.tabsBg.view, this.panel.view, this.tabsJoin);
     this.cats = TABS.map((tab) =>
       ctx.button(v, {
         name: `cat-${tab}`,
@@ -241,7 +247,8 @@ export class PhoneHud {
     this.popup = this.popup === p ? 'none' : p;
     const l = this.l;
     const open = this.popup !== 'none';
-    if (l) this.scrim.set(0, 0, l.canvas.W, l.canvas.H, open);
+    const f = l?.canvas.full;
+    if (f) this.scrim.set(f.x, f.y, f.w, f.h, open);
     else this.scrim.active = false;
     const map = this.popup === 'map';
     this.shade.visible = map;
@@ -253,10 +260,24 @@ export class PhoneHud {
     this.relic.active = relic;
   }
 
+  /** The category tabs, with the part of their column above the build panel. The aim card covers only the panel. */
+  private showTabs(on: boolean): void {
+    if (on === this.tabsShown) return;
+    this.tabsShown = on;
+    for (const b of this.cats) b.setVisible(on);
+    // One L-shaped panel: the column runs in under the build panel, whose border is painted over between them.
+    const t = on ? (this.l?.tabsTop ?? null) : null;
+    this.tabsBg.set(t && { ...t, h: t.h + 4 });
+    this.tabsJoin.place(t ? t.x + 2 : 0, t ? t.y + t.h : 0, t ? t.w - 4 : 0, 2);
+  }
+
+  /** The structure card, while it is open. */
+  get card(): Rect | null {
+    return this.structCard.rect;
+  }
+
   layout(l: PhoneLayout): void {
     this.l = l;
-    const W = l.canvas.W;
-    const H = l.canvas.H;
     this.menu.setRect(l.menu);
     this.top.setLines(l.topLines);
     this.top.setMaxWidth(l.topW);
@@ -268,6 +289,7 @@ export class PhoneHud {
     // Build panel.
     this.panel.set(l.buildPanel);
     this.cats.forEach((b, i) => b.setRect(l.cats[i]));
+    this.tabsShown = null;
     this.grid.layout(l.grid);
     this.infoBg.clear();
     drawPanel(this.infoBg, l.info.x, l.info.y, l.info.w, l.info.h, STYLE.inset);
@@ -294,9 +316,11 @@ export class PhoneHud {
     this.cardSlots = -1;
     this.structCard.layout(l.command, l.cardArea, l.mirrored);
     // Popups.
-    this.shade.texture = ditherTexture(W, H, P.ink);
+    const { full } = l.canvas;
+    this.shade.texture = ditherTexture(full.w, full.h, P.ink);
+    this.shade.position.set(full.x, full.y);
     this.fullMap.layout(l.fullMap);
-    this.fullClose.setRect({ x: l.fullMap.x + l.fullMap.w - 16, y: l.fullMap.y + 2, w: 14, h: 14 });
+    this.fullClose.setRect(l.fullClose);
     const rm = l.relicMenu;
     rowRects(rm.x + 3, rm.y + 3, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[0].setRect(r));
     rowRects(rm.x + 3, rm.y + 25, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[1].setRect(r));
@@ -321,6 +345,8 @@ export class PhoneHud {
     if (!l || !v) return;
     const you = v.you;
     this.top.update();
+    const { textW, textH } = this.top.text;
+    this.topBg.set(textW ? phoneClockRect(l, textW, textH) : null);
     this.clock.update();
     this.minimap.update(now);
     if (this.popup === 'map') this.fullMap.update(now);
@@ -341,6 +367,7 @@ export class PhoneHud {
     }
 
     // ---- build panel ----
+    this.showTabs(st.mode !== 'aim' || !st.aim);
     const all = you.buildables;
     const powers = spcPowers(c, st.aim?.kind ?? null, this.powers);
     for (let i = 0; i < TABS.length; i++) {

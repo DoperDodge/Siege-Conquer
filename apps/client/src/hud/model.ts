@@ -242,11 +242,12 @@ export function alertHasPos(a: { x: number; y: number }): boolean {
 
 // ------------------------------------------------------------------------------------------ radar
 /**
- * Integer mapping between map tiles and radar pixels (§18.3, §19.1 rule 5: no fractional scaling).
- * Small maps get `m` radar pixels per tile; big maps `k` tiles per radar pixel. The image is centred.
+ * Mapping between map tiles and radar pixels (§18.3). A map that fits the box gets a whole number `m` of radar pixels
+ * per tile (§19.1 rule 5: pixels are never scaled by a fraction). A bigger one is sampled, one tile per radar pixel, so
+ * it always fills the box: every `k`-th tile, where `k` needn't be whole. The image is centred.
  */
 export interface RadarGeom {
-  /** Tiles per radar pixel (≥ 1). */
+  /** Tiles per radar pixel (≥ 1, not always whole). */
   k: number;
   /** Radar pixels per tile (≥ 1; > 1 only when k = 1). */
   m: number;
@@ -264,9 +265,10 @@ export function radarGeom(mapW: number, mapH: number, boxW: number, boxH: number
   let k = 1;
   let m = 1;
   if (mapW <= boxW && mapH <= boxH) m = Math.max(1, Math.floor(Math.min(boxW / mapW, boxH / mapH)));
-  else k = Math.ceil(Math.max(mapW / boxW, mapH / boxH));
-  const tw = Math.ceil(mapW / k);
-  const th = Math.ceil(mapH / k);
+  else k = Math.max(mapW / Math.max(1, boxW), mapH / Math.max(1, boxH));
+  // Rounded, so that a map as wide as the box is exactly that wide whatever the division leaves behind the point.
+  const tw = Math.max(1, Math.round(mapW / k));
+  const th = Math.max(1, Math.round(mapH / k));
   const w = tw * m;
   const h = th * m;
   return { k, m, tw, th, w, h, ox: Math.floor((boxW - w) / 2), oy: Math.floor((boxH - h) / 2) };

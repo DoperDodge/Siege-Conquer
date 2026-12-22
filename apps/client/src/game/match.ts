@@ -14,7 +14,9 @@ import { createRenderer } from '../render/index';
 import type { GameClient } from './client';
 import type { Hud, InputSystem, Renderer } from './contracts';
 import { GameController } from './controller';
-import { defaultZoom, hudScaleFor, resolveLayout } from './layout';
+import { defaultZoom, resolveLayout, screenHudScale, usableSize } from './layout';
+import { onSafeArea, safeArea } from './safearea';
+import type { Screen } from './state';
 
 export interface MatchHandle {
   readonly app: Application;
@@ -25,8 +27,8 @@ export interface MatchHandle {
   destroy(): void;
 }
 
-/** Physical backing-store size for a host element (exact device pixels when the browser reports them). */
-function measure(host: HTMLElement, entry?: ResizeObserverEntry): { w: number; h: number; cssW: number; cssH: number; dpr: number } {
+/** Physical backing-store size for a host element (exact device pixels when the browser reports them), and its strips. */
+function measure(host: HTMLElement, entry?: ResizeObserverEntry): Screen {
   const dpr = window.devicePixelRatio || 1;
   const cssW = Math.max(1, host.clientWidth);
   const cssH = Math.max(1, host.clientHeight);
@@ -35,18 +37,27 @@ function measure(host: HTMLElement, entry?: ResizeObserverEntry): { w: number; h
   if (dp && (Math.abs(dp.inlineSize - cssW * dpr) > dpr + 1 || Math.abs(dp.blockSize - cssH * dpr) > dpr + 1)) dp = undefined;
   const w = dp ? dp.inlineSize : Math.round(cssW * dpr);
   const h = dp ? dp.blockSize : Math.round(cssH * dpr);
-  return { w: Math.max(1, w), h: Math.max(1, h), cssW, cssH, dpr };
+  const a = safeArea();
+  const px = (css: number) => Math.ceil(css * dpr);
+  return { w: Math.max(1, w), h: Math.max(1, h), cssW, cssH, dpr, safe: { l: px(a.l), t: px(a.t), r: px(a.r), b: px(a.b) } };
+}
+
+function sameScreen(a: Screen, b: Screen): boolean {
+  const { safe: p } = a;
+  const { safe: q } = b;
+  return a.w === b.w && a.h === b.h && a.dpr === b.dpr && a.cssW === b.cssW && a.cssH === b.cssH && p.l === q.l && p.t === q.t && p.r === q.r && p.b === q.b;
 }
 
 export async function mountMatch(host: HTMLElement, client: GameClient): Promise<MatchHandle> {
   TextureSource.defaultOptions.scaleMode = 'nearest';
   const st = client.state;
   const m = measure(host);
-  st.screen = { w: m.w, h: m.h, cssW: m.cssW, cssH: m.cssH, dpr: m.dpr };
+  st.screen = m;
   st.layout = resolveLayout(st.settings);
   st.preset = st.settings.preset;
-  st.hudScale = hudScaleFor(st.layout, m.w, m.h, m.dpr, st.settings.hudScaleStep);
-  st.camera.zoom = st.camera.lastZoom = defaultZoom(m.w, m.h, st.layout, m.dpr);
+  st.hudScale = screenHudScale(st.layout, m, st.settings.hudScaleStep);
+  const free = usableSize(m);
+  st.camera.zoom = st.camera.lastZoom = defaultZoom(free.w, free.h, st.layout, m.dpr);
   // Touch follow-camera flight: the ship follows the camera, so the camera must not follow the ship.
   if (st.layout !== 'desktop') st.camera.follow = false;
 
@@ -114,10 +125,10 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   // ---- resize ----
   const applySize = (entry?: ResizeObserverEntry) => {
     const s = measure(host, entry);
-    if (s.w === st.screen.w && s.h === st.screen.h && s.dpr === st.screen.dpr && s.cssW === st.screen.cssW && s.cssH === st.screen.cssH) return;
-    st.screen = { w: s.w, h: s.h, cssW: s.cssW, cssH: s.cssH, dpr: s.dpr };
+    if (sameScreen(s, st.screen)) return;
+    st.screen = s;
     st.layout = resolveLayout(st.settings);
-    st.hudScale = hudScaleFor(st.layout, s.w, s.h, s.dpr, st.settings.hudScaleStep);
+    st.hudScale = screenHudScale(st.layout, s, st.settings.hudScaleStep);
     canvas.style.width = `${s.cssW}px`;
     canvas.style.height = `${s.cssH}px`;
     app.renderer.resize(s.w, s.h);
@@ -135,6 +146,7 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   }
   const onWinResize = () => applySize();
   window.addEventListener('resize', onWinResize);
+  const offSafe = onSafeArea(onWinResize);
 
   // ---- pause offline matches while the tab is hidden (D-CLIENT-9) ----
   const onVisibility = () => {
@@ -196,6 +208,7 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
       cancelAnimationFrame(raf);
       ro?.disconnect();
       window.removeEventListener('resize', onWinResize);
+      offSafe();
       document.removeEventListener('visibilitychange', onVisibility);
       offView();
       if (debug) delete g.__fp;

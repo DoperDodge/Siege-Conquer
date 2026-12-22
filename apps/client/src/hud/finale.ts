@@ -8,16 +8,17 @@
 //  - all of them: "confetti of pixel gold coins" for the winners. Coins burst from the bottom corners, then rain for a
 //    while, on behind the results.
 import { FONT_7x9, createImage, dither, forEachTextPixel, measureLine, outline, setPx, type IndexedImage } from '@fallpoint/shared/art/index';
-import { P, paletteRGB } from '@fallpoint/shared/data/palette';
-import { Container, Graphics, Sprite, type Texture } from 'pixi.js';
+import { P } from '@fallpoint/shared/data/palette';
+import { Container, Sprite, type Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { FINALE, finaleTitle, type FinaleState } from '../game/finale';
 import { tileHash } from '../render/tiles';
 import type { HudCtx } from './context';
 import type { FinaleLayout } from './layout';
+import { Letterbox } from './letterbox';
 import { INK } from './panel';
 import { FONT_METRICS, PixelText, textWidth } from './text';
-import { COIN_FRAMES, coinTexture, ditherTexture } from './textures';
+import { COIN_FRAMES, coinTexture } from './textures';
 
 // ------------------------------------------------------------------------------------------ the title
 /** Biggest whole scale of the title's 7×9 letters. */
@@ -135,9 +136,7 @@ export function coinAt(i: number, t: number, W: number, H: number, out: { x: num
 // ------------------------------------------------------------------------------------------ the overlay
 export class FinaleHud {
   readonly view = new Container();
-  private readonly bars = new Graphics();
-  private readonly edgeTop = new Sprite();
-  private readonly edgeBottom = new Sprite();
+  private readonly bars = new Letterbox();
   private readonly coins = new Container();
   private readonly coinSprites: Sprite[] = [];
   private readonly title = new Sprite();
@@ -147,7 +146,6 @@ export class FinaleHud {
   private readonly subSmall = new PixelText({ color: P.white, shadow: P.ink });
   private readonly hint = new PixelText({ color: INK.dim, align: 'center' });
   private l: FinaleLayout | null = null;
-  private barKey = -1;
   /** The finale the title was drawn for, and its place. */
   private shown: FinaleState | null = null;
   private titleAt = 0;
@@ -155,14 +153,13 @@ export class FinaleHud {
   private readonly pos = { x: 0, y: 0, frame: 0 };
 
   constructor(private readonly ctx: HudCtx) {
-    for (const c of [this.view, this.edgeTop, this.edgeBottom, this.coins, this.title]) c.eventMode = 'none';
-    this.view.addChild(this.bars, this.edgeTop, this.edgeBottom, this.coins, this.title, this.sub, this.subSmall, this.hint);
+    for (const c of [this.view, this.coins, this.title]) c.eventMode = 'none';
+    this.view.addChild(this.bars.view, this.coins, this.title, this.sub, this.subSmall, this.hint);
     ctx.layers.base.addChild(this.view);
   }
 
   layout(l: FinaleLayout): void {
     this.l = l;
-    this.barKey = -1;
     this.shown = null;
     this.hint.setText(l.touch ? 'TAP TO CONTINUE' : 'PRESS ANY KEY');
     this.hint.position.set(l.canvas.W >> 1, l.canvas.H - l.barH + ((l.barH - FONT_METRICS.body.capH) >> 1));
@@ -174,7 +171,7 @@ export class FinaleHud {
     if (!f || !l) return;
     const age = now - f.t0;
     const cut = f.stage === 'cut';
-    this.setBars(cut ? Math.round(l.barH * easeOut(age / BARS_IN_MS)) : 0);
+    this.bars.set(l.canvas, cut ? Math.round(l.barH * easeOut(age / BARS_IN_MS)) : 0, l.barH);
     this.title.visible = this.sub.visible = this.subSmall.visible = cut;
     this.hint.visible = cut && age >= HINT_AT_MS;
     if (cut) this.updateTitle(f, l, age);
@@ -208,8 +205,9 @@ export class FinaleHud {
   }
 
   private updateCoins(f: FinaleState, l: FinaleLayout, age: number): void {
-    const { W, H } = l.canvas;
-    const n = f.won ? coinCount(W, H) : 0;
+    // They fly over the whole screen, not only the HUD's part of it.
+    const { full } = l.canvas;
+    const n = f.won ? coinCount(full.w, full.h) : 0;
     while (this.coinSprites.length < n) {
       const s = new Sprite();
       s.eventMode = 'none';
@@ -218,30 +216,12 @@ export class FinaleHud {
     }
     for (let i = 0; i < this.coinSprites.length; i++) {
       const s = this.coinSprites[i];
-      const p = i < n ? coinAt(i, age, W, H, this.pos) : null;
+      const p = i < n ? coinAt(i, age, full.w, full.h, this.pos) : null;
       s.visible = p !== null;
       if (!p) continue;
       s.texture = coinTexture(p.frame);
-      s.position.set(p.x, p.y);
+      s.position.set(full.x + p.x, full.y + p.y);
     }
-  }
-
-  /** Letterbox bars of height h (0 hides them), with a dithered row on their inner edge. */
-  private setBars(h: number): void {
-    if (h === this.barKey) return;
-    this.barKey = h;
-    const g = this.bars;
-    const on = h > 0;
-    g.clear();
-    this.edgeTop.visible = this.edgeBottom.visible = on;
-    if (!on) return;
-    const { W, H } = this.l!.canvas;
-    const ink = paletteRGB(INK.shadow);
-    g.rect(0, 0, W, h).fill(ink);
-    g.rect(0, H - h, W, h).fill(ink);
-    this.edgeTop.texture = this.edgeBottom.texture = ditherTexture(W, 1, INK.shadow);
-    this.edgeTop.position.set(0, h);
-    this.edgeBottom.position.set(0, H - h - 1);
   }
 
   destroy(): void {

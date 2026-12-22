@@ -184,32 +184,45 @@ describe('formatting', () => {
 });
 
 describe('radar geometry (integer scaling, §19.1 rule 5)', () => {
-  it('scales small maps up by whole multiples and big maps down by whole tiles', () => {
+  it('scales small maps up by whole multiples and samples big ones to fill the box', () => {
     const small = radarGeom(64, 64, 120, 109);
     expect(small).toMatchObject({ k: 1, m: 1, tw: 64, th: 64, w: 64, h: 64 });
     const tiny = radarGeom(48, 32, 120, 109);
     expect(tiny.m).toBe(2);
     expect(tiny.ox).toBe(Math.floor((120 - 96) / 2));
-    const big = radarGeom(256, 256, 120, 109);
-    expect(big.k).toBe(3);
-    expect(big.tw).toBe(86);
-    expect(Number.isInteger(big.ox) && Number.isInteger(big.oy)).toBe(true);
+    // One tile per radar px, as many px as the box has.
+    for (const size of [110, 128, 160, 192, 256, 320, 768]) {
+      const big = radarGeom(size, size, 120, 109);
+      expect(big).toMatchObject({ m: 1, tw: 109, th: 109, w: 109, h: 109, ox: 5, oy: 0 });
+      expect(big.k).toBeCloseTo(size / 109, 9);
+      // The last px still shows a tile of the map.
+      expect(Math.floor(108.5 * big.k)).toBeLessThan(size);
+    }
+    // An oblong map fills the box one way and keeps its shape.
+    expect(radarGeom(256, 128, 120, 109)).toMatchObject({ m: 1, tw: 120, th: 60, ox: 0, oy: 24 });
+    expect(radarGeom(128, 512, 120, 109)).toMatchObject({ m: 1, tw: 27, th: 109, oy: 0 });
   });
 
   it('round-trips radar px ↔ world px', () => {
-    const g = radarGeom(128, 96, 120, 109);
-    for (const [wx, wy] of [
-      [0, 0],
-      [100 * 16, 50 * 16],
-      [127 * 16, 95 * 16],
+    for (const [mw, mh] of [
+      [128, 96],
+      [48, 32],
+      [256, 256],
     ]) {
-      const r = worldToRadar(g, wx, wy);
-      const w = radarToWorld(g, r.x + 0.5, r.y + 0.5, 128, 96);
-      expect(Math.abs(w.x - wx)).toBeLessThanOrEqual(16 * g.k);
-      expect(Math.abs(w.y - wy)).toBeLessThanOrEqual(16 * g.k);
+      const g = radarGeom(mw, mh, 120, 109);
+      for (const [wx, wy] of [
+        [0, 0],
+        [Math.floor(mw * 0.7) * 16, Math.floor(mh * 0.4) * 16],
+        [(mw - 1) * 16, (mh - 1) * 16],
+      ]) {
+        const r = worldToRadar(g, wx, wy);
+        const w = radarToWorld(g, r.x + 0.5, r.y + 0.5, mw, mh);
+        expect(Math.abs(w.x - wx)).toBeLessThanOrEqual(16 * g.k);
+        expect(Math.abs(w.y - wy)).toBeLessThanOrEqual(16 * g.k);
+      }
+      // Clicks outside the image clamp to the map.
+      expect(radarToWorld(g, -50, -50, mw, mh)).toEqual({ x: 0, y: 0 });
     }
-    // Clicks outside the image clamp to the map.
-    expect(radarToWorld(g, -50, -50, 128, 96)).toEqual({ x: 0, y: 0 });
   });
 });
 

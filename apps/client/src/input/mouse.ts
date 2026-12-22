@@ -157,7 +157,7 @@ export class MouseAdapter implements PointerAdapter {
     const st = this.ctx.st;
     const px = wheelPixels(deltaY, deltaMode, st.screen.cssH);
     if (this.ctx.hudHit(x, y)) {
-      if (pinch || st.layout === 'phone' || x < st.screen.w - SIDEBAR_W_HUD_PX * st.hudScale) return;
+      if (pinch || st.layout === 'phone' || x < st.screen.w - st.screen.safe.r - SIDEBAR_W_HUD_PX * st.hudScale) return;
       const rows = this.scrollAcc.push(px, false, t);
       if (rows) this.ctx.emit({ t: 'SidebarScroll', delta: -rows });
       return;

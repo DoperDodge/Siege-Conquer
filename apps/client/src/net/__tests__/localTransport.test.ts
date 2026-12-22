@@ -3,6 +3,7 @@
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
 import { GameClient } from '../../game/client';
+import { NO_INSETS } from '../../game/layout';
 import { DEFAULT_SETTINGS } from '../../game/settings';
 import { skirmishToConfig, DEFAULT_SKIRMISH } from '../../game/skirmish';
 import { createClientState } from '../../game/state';
@@ -42,7 +43,7 @@ describe('MainThreadTransport', () => {
   it('feeds a GameClient: materialized fog/build area, lookups, interpolation, commands', () => {
     let now = 0;
     const transport = new MainThreadTransport(config(), { manual: true });
-    const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1920, h: 1080, cssW: 1920, cssH: 1080, dpr: 1 }, 3, 3);
+    const state = createClientState(DEFAULT_SETTINGS, 'desktop', { w: 1920, h: 1080, cssW: 1920, cssH: 1080, dpr: 1, safe: NO_INSETS }, 3, 3);
     const client = new GameClient({ transport, state, now: () => now });
     expect(client.info?.mapW).toBe(256);
     for (let i = 0; i < 20; i++) {

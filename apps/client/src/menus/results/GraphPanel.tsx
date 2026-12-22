@@ -86,7 +86,7 @@ export function ValueList({ m, clock, metric, w, rowH, focus, onPick }: { m: Res
   return (
     <div className="fp-rlist" style={{ width: w * s }}>
       <div className="fp-rlisthead">
-        <PixelText text={what} color={C.steel} nowrap />
+        <PixelText text={what} color={C.dim} nowrap />
         <PixelText text={at} color={C.accent} nowrap />
       </div>
       {m.rows.map((r, i) => {
@@ -97,7 +97,7 @@ export function ValueList({ m, clock, metric, w, rowH, focus, onPick }: { m: Res
           <button key={r.id} type="button" className={on ? 'fp-rrow fp-rrow-on' : 'fp-rrow'} aria-pressed={on} style={{ height: rowH * s }} onClick={() => onPick(r.id)}>
             <Swatch color={m.hex[i]} />
             <PixelText text={fitName(r.name, w - 10 - 6 * text.length - 8)} color={r.you ? C.accent : on ? C.white : C.text} nowrap />
-            <PixelText text={text} color={v === null ? C.dim : on ? C.white : C.text} className="fp-rend" nowrap />
+            <PixelText text={text} color={v === null ? C.off : on ? C.white : C.text} className="fp-rend" nowrap />
           </button>
         );
       })}

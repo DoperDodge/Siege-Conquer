@@ -89,7 +89,7 @@ export class CameoCell {
    * under a dither can't be read.
    */
   private readonly nameBg = new Solid(P.ink);
-  private readonly name = new PixelText({ color: INK.dim, align: 'center' });
+  private readonly name = new PixelText({ color: INK.white, align: 'center' });
   private readonly wipe = new Sprite();
   private readonly pct = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
   private readonly hold = new PixelText({ color: INK.warn, shadow: P.ink, align: 'center' });
@@ -145,7 +145,7 @@ export class CameoCell {
     this.key = key;
     this.dim.visible = m.disabled;
     this.name.visible = (m.disabled || m.producing) && this.base.visible;
-    this.name.setColor(m.disabled ? INK.dim : INK.white);
+    this.name.setColor(m.disabled ? INK.off : INK.white);
     this.nameBg.place(CAMEO_NAME.x, CAMEO_NAME.y, this.name.visible ? CAMEO_NAME.w : 0, CAMEO_NAME.h);
     this.wipe.visible = m.producing;
     if (m.producing) this.wipe.texture = wipeTexture(CAMEO_W, CAMEO_H, step);
@@ -153,7 +153,7 @@ export class CameoCell {
     this.hold.setText(m.label);
     this.hold.visible = m.label !== '';
     // Hotkey letter on an ink chip in the top-left corner.
-    this.hot.setText(m.hotkey, m.disabled ? INK.dim : INK.accent);
+    this.hot.setText(m.hotkey, m.disabled ? INK.off : INK.accent);
     this.hotBg.place(0, 0, m.hotkey ? this.hot.textW + 2 : 0, 9);
     // ×N badge, top-right.
     const showCount = m.count > (m.producing ? 1 : 0);

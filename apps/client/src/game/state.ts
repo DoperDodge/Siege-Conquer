@@ -10,6 +10,7 @@ import type { PlanSpec } from '@fallpoint/shared';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
 import type { AimState } from './aim';
 import type { FinaleState } from './finale';
+import type { Insets } from './layout';
 import type { ControlPreset, Layout, Settings } from './settings';
 
 /**
@@ -40,6 +41,8 @@ export interface Screen {
   cssW: number;
   cssH: number;
   dpr: number;
+  /** Physical px along each edge that the HUD keeps clear: notch, rounded corners, home indicator (D-CLIENT-37). */
+  safe: Insets;
 }
 
 export interface HoverState {

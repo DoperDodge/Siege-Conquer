@@ -69,6 +69,9 @@ export class Button {
       this.icon.visible = !!o.icon;
       this.view.addChild(this.icon);
     }
+    // Disabled: a dither over the panel and the icon, under the text (5x7 letters turn into noise in it).
+    this.dim.visible = false;
+    this.view.addChild(this.dim);
     this.label = o.label !== undefined ? new PixelText({ font: o.font ?? 'body', color: INK.text, align: 'center' }) : null;
     if (this.label) {
       this.label.setText(o.label ?? '');
@@ -81,8 +84,6 @@ export class Button {
     }
     this.badge = new PixelText({ color: INK.white, align: 'right', shadow: P.ink });
     this.view.addChild(this.badge);
-    this.dim.visible = false;
-    this.view.addChild(this.dim);
   }
 
   get rect(): Rect {
@@ -188,7 +189,8 @@ export class Button {
     this.styleKey = key;
     this.bg.clear();
     drawPanel(this.bg, 0, 0, this.r.w, this.r.h, STYLE[name]);
-    this.label?.setColor(this.disabled || (this.muted && !this.active) ? INK.dim : this.active ? INK.accent : INK.text);
+    this.label?.setColor(this.disabled ? INK.off : this.active ? INK.accent : this.muted ? INK.dim : INK.text);
+    this.hot?.setColor(this.disabled ? INK.off : INK.accent);
     this.dim.visible = this.disabled;
     // Pressed buttons shift their content down-right by one pixel (classic bevel press).
     const off = pressed ? 1 : 0;

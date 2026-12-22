@@ -31,14 +31,17 @@ export const STYLE = {
 
 export type StyleName = keyof typeof STYLE;
 
-/** Palette indices for text and accents. */
+/** Palette indices for text and accents: at least 4.5:1 on a panel, except `info` (4.0) and what's switched `off`. */
 export const INK = {
   text: P.mist,
-  dim: P.lavGrey,
+  /** Secondary text: labels, hints. */
+  dim: P.steel,
+  /** Labels of disabled buttons and cameos. */
+  off: P.lavGrey,
   white: P.white,
   accent: P.yellow,
   good: P.brightGreen,
-  bad: P.brightRed,
+  bad: P.salmon,
   warn: P.amber,
   info: P.sky,
   shadow: P.ink,

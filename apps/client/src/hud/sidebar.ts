@@ -164,7 +164,7 @@ export class Sidebar {
 
   layout(l: SidebarLayout): void {
     this.l = l;
-    this.bg.set(l.rect);
+    this.bg.set(l.back);
     this.radar.layout(l.radar);
     this.cash.position.set(l.credits.x + 1, l.credits.y + 2);
     this.rate.position.set(l.credits.x + l.credits.w - 1, l.credits.y + 2);

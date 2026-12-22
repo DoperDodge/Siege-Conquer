@@ -248,9 +248,9 @@ export function DropsText({ m, w, focus }: { m: ResultsModel; w: number; focus: 
   return (
     <div className="fp-rdrops">
       <div className="fp-rheat">
-        <PixelText text="Fell early" color={C.steel} nowrap />
+        <PixelText text="Fell early" color={C.dim} nowrap />
         <PixelImage img={scale} label="From dark red to pale yellow" />
-        <PixelText text="Stood" color={C.steel} nowrap />
+        <PixelText text="Stood" color={C.dim} nowrap />
       </div>
       {d && <PixelText text={d.stood ? `${name} stood to the end` : `${name} lasted ${fmtClock(d.survivedSec)}`} color={C.text} maxW={w} />}
       {d?.rival && <PixelText text={`${fmtDistance(d.rival.dist)} from ${m.info.players[d.rival.id]?.name ?? '?'}`} color={C.text} maxW={w} />}

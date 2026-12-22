@@ -28,11 +28,11 @@ export function linkText(st: OnlineState, now: number): { text: string; color: s
       return { text: s > 0 ? `Reconnecting in ${s}` : 'Reconnecting...', color: C.orange };
     }
     case 'outdated':
-      return { text: 'Update available', color: C.red };
+      return { text: 'Update available', color: C.bad };
     case 'replaced':
-      return { text: 'Open in another tab', color: C.red };
+      return { text: 'Open in another tab', color: C.bad };
     case 'kicked':
-      return { text: 'Disconnected', color: C.red };
+      return { text: 'Disconnected', color: C.bad };
     case 'closed':
     case 'idle':
       return { text: 'Offline', color: C.dim };
@@ -48,7 +48,7 @@ export function LinkPill({ st }: { st: OnlineState }) {
 /** The last server error, until the next action clears it. */
 export function ErrorLine({ st }: { st: OnlineState }) {
   if (!st.error && !st.warning) return null;
-  return <PixelText text={(st.error?.msg ?? st.warning ?? '').slice(0, 70)} color={st.error ? C.red : C.orange} className="fp-error" />;
+  return <PixelText text={(st.error?.msg ?? st.warning ?? '').slice(0, 70)} color={st.error ? C.bad : C.orange} className="fp-error" />;
 }
 
 /** "A new version is out": the only way forward is a reload. */

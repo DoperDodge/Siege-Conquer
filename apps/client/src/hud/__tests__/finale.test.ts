@@ -146,8 +146,8 @@ describe('the overlay', () => {
   }
   /** The overlay's parts, in draw order. */
   const parts = (s: ReturnType<typeof setup>) => {
-    const [bars, edgeTop, edgeBottom, coins, title, sub, subSmall, hint] = s.hud.finale!.view.children as Container[];
-    return { bars, edgeTop, edgeBottom, title: title as Sprite, sub: sub as PixelText, subSmall: subSmall as PixelText, hint: hint as PixelText, coins: coins.children.filter((c) => c.visible) as Sprite[] };
+    const [bars, coins, title, sub, subSmall, hint] = s.hud.finale!.view.children as Container[];
+    return { bars, title: title as Sprite, sub: sub as PixelText, subSmall: subSmall as PixelText, hint: hint as PixelText, coins: coins.children.filter((c) => c.visible) as Sprite[] };
   };
   const coins = (s: ReturnType<typeof setup>) => parts(s).coins;
 
@@ -166,9 +166,9 @@ describe('the overlay', () => {
   it('drops the title between the bars, then clears the view for the results and for looking around', () => {
     const s = finish('desktop', 1920, 1080, 3, 0);
     const l = s.hud.layout as FinaleLayout;
-    const { bars, edgeTop, title, sub, hint } = parts(s);
+    const { bars, title, sub, hint } = parts(s);
     for (let t = 0; t < FINALE.titleAt + 2000; t += 50) s.frame(50);
-    expect(title.visible && edgeTop.visible).toBe(true);
+    expect(title.visible && bars.visible).toBe(true);
     expect(title.y).toBeGreaterThan(l.barH);
     expect(title.y + title.texture.height).toBeLessThan(l.canvas.H / 2);
     expect(Math.abs(title.x + title.texture.width / 2 - l.canvas.W / 2)).toBeLessThanOrEqual(1);
@@ -178,11 +178,34 @@ describe('the overlay', () => {
     for (const stage of ['results', 'look'] as const) {
       s.state.finale!.stage = stage;
       s.frame(50);
-      expect([title.visible, sub.visible, edgeTop.visible, hint.visible]).toEqual([false, false, false, false]);
-      expect(bars.getLocalBounds().width).toBe(0);
+      expect([title.visible, sub.visible, bars.visible, hint.visible]).toEqual([false, false, false, false]);
       // The coins fall on behind the results.
       expect(coins(s).length).toBeGreaterThan(5);
     }
+    s.hud.destroy();
+  });
+
+  it('covers the strips beside a notch with its bars and coins, and keeps the text off them (D-CLIENT-37)', () => {
+    const s = finish('phone', 2532, 1026, 5, 0);
+    s.state.screen = { ...s.state.screen, safe: { l: 141, t: 0, r: 141, b: 39 } };
+    s.frame(2000);
+    const l = s.hud.layout as FinaleLayout;
+    expect([l.canvas.W, l.canvas.H]).toEqual([450, 197]);
+    const { bars, title } = parts(s);
+    const b = bars.getLocalBounds();
+    expect([b.x, b.y, b.width, b.height]).toEqual([l.canvas.full.x, l.canvas.full.y, l.canvas.full.w, l.canvas.full.h]);
+    expect(title.x).toBeGreaterThanOrEqual(0);
+    expect(title.x + title.texture.width).toBeLessThanOrEqual(l.canvas.W);
+    let left = false;
+    let right = false;
+    for (let t = 0; t < 4000; t += 50) {
+      s.frame(50);
+      for (const c of coins(s)) {
+        left ||= c.x < 0;
+        right ||= c.x > l.canvas.W;
+      }
+    }
+    expect([left, right]).toEqual([true, true]);
     s.hud.destroy();
   });
 

@@ -9,14 +9,14 @@
 // Landing: the panel goes; ink letterbox bars with a dithered inner edge slide in and frame the pod's fall like a
 // short cutscene, captioned LANDING, or CONTESTED DROP — REROUTED in red when the resolution moved your pick (§4.3).
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
-import { Container, Graphics, Sprite } from 'pixi.js';
+import { Container, Graphics } from 'pixi.js';
 import { orbitPhase, shownPick, type ShownPick } from '../game/drop';
 import type { HudCtx } from './context';
-import type { OrbitLayout } from './layout';
+import { toEdge, type OrbitLayout } from './layout';
+import { Letterbox } from './letterbox';
 import { fmtClock, secondsUntil } from './model';
 import { INK, STYLE } from './panel';
 import { FONT_METRICS, PixelText, textWidth, wrapWidth, type TextSegment } from './text';
-import { ditherTexture } from './textures';
 import { ClockControls } from './topbar';
 import { PanelBox, type Button } from './widgets';
 
@@ -70,9 +70,7 @@ export function letterboxH(barH: number, ageMs: number): number {
 export class OrbitHud {
   private readonly root = new Container();
   private readonly drop = new Container();
-  private readonly bars = new Graphics();
-  private readonly barEdgeTop = new Sprite();
-  private readonly barEdgeBottom = new Sprite();
+  private readonly bars = new Letterbox();
   private readonly panel: PanelBox;
   private readonly title = new PixelText({ color: INK.accent });
   private readonly timerBox = new Container();
@@ -92,7 +90,6 @@ export class OrbitHud {
   private l: OrbitLayout | null = null;
   /** When the landing began here (ms; −1 = not landing). */
   private landT0 = -1;
-  private barKey = -1;
   private secs = -2;
   private captionKey = '';
 
@@ -101,7 +98,7 @@ export class OrbitHud {
     this.root.eventMode = 'none';
     this.drop.eventMode = 'none';
     this.panel = new PanelBox(ctx.regions, 'orbit-panel', STYLE.panel);
-    this.root.addChild(this.bars, this.barEdgeTop, this.barEdgeBottom, this.panel.view, this.drop);
+    this.root.addChild(this.bars.view, this.panel.view, this.drop);
     base.addChild(this.root);
     this.timerBox.scale.set(2);
     this.timerBox.addChild(this.timer);
@@ -131,13 +128,11 @@ export class OrbitHud {
     });
     this.controls = new ClockControls(ctx, base, true);
     base.addChild(this.captionBig, this.captionSmall);
-    this.barEdgeTop.eventMode = 'none';
-    this.barEdgeBottom.eventMode = 'none';
   }
 
   layout(l: OrbitLayout): void {
     this.l = l;
-    this.panel.set(l.panel);
+    this.panel.set(toEdge(l.canvas, l.panel));
     this.title.setAlign(l.title.align);
     this.title.position.set(l.title.x, l.title.y);
     this.timer.setAlign(l.timer.align);
@@ -153,7 +148,6 @@ export class OrbitHud {
     this.hint.setText(orbitHint(l.touch, l.hint.w, l.hint.lines).join('\n'));
     this.hint.position.set(l.hint.x, l.hint.y);
     this.controls.layout(l.controls);
-    this.barKey = -1;
     this.captionKey = '';
   }
 
@@ -210,14 +204,14 @@ export class OrbitHud {
     const dropping = phase === 'drop';
     this.drop.visible = dropping;
     if (!dropping && this.panel.view.visible) this.panel.set(null);
-    else if (dropping && !this.panel.view.visible) this.panel.set(l.panel);
+    else if (dropping && !this.panel.view.visible) this.panel.set(toEdge(l.canvas, l.panel));
     this.random.setVisible(dropping);
     this.lock.setVisible(dropping);
     this.controls.update();
 
     if (dropping) {
       this.landT0 = -1;
-      this.setBars(0);
+      this.bars.set(l.canvas, 0, l.barH);
       this.captionBig.visible = false;
       this.captionSmall.visible = false;
       const secs = secondsUntil(drop.endTick, v.tick);
@@ -239,7 +233,7 @@ export class OrbitHud {
     // Landing: letterbox + caption.
     if (this.landT0 < 0) this.landT0 = now;
     const h = letterboxH(l.barH, now - this.landT0);
-    this.setBars(h);
+    this.bars.set(l.canvas, h, l.barH);
     const cap = landingCaption(!!drop.land?.rerouted);
     const big = textWidth(cap.text, 'header') <= l.canvas.W - 12;
     const key = `${cap.text}|${big}|${h}`;
@@ -253,28 +247,6 @@ export class OrbitHud {
       t.position.set(Math.floor(l.canvas.W / 2), l.canvas.H - h + Math.floor((h - capH) / 2));
       t.visible = h >= capH + 2;
     }
-  }
-
-  /** Letterbox bars of height h (0 hides them), with a one-row dithered inner edge. */
-  private setBars(h: number): void {
-    const l = this.l!;
-    if (h === this.barKey) return; // layout() resets the key
-    this.barKey = h;
-    const g = this.bars;
-    g.clear();
-    const on = h > 0;
-    this.barEdgeTop.visible = on;
-    this.barEdgeBottom.visible = on;
-    if (!on) return;
-    const { W, H } = l.canvas;
-    const ink = paletteRGB(P.ink);
-    g.rect(0, 0, W, h).fill(ink);
-    g.rect(0, H - h, W, h).fill(ink);
-    const edge = ditherTexture(W, 1, P.ink);
-    this.barEdgeTop.texture = edge;
-    this.barEdgeTop.position.set(0, h);
-    this.barEdgeBottom.texture = edge;
-    this.barEdgeBottom.position.set(0, H - h - 1);
   }
 
   destroy(): void {

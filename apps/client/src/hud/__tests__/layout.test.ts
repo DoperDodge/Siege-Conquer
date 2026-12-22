@@ -1,7 +1,7 @@
 // Pure HUD layout math (§18.2–§18.4, §19.1 rule 5 integer scaling): canvas + hudScale per screen size,
 // rect budgets per layout (desktop / tablet / phone, left-handed), cameo grid cells and scrolling.
 import { describe, expect, it } from 'vitest';
-import { computeHudScale, defaultZoom, hudScaleFor, phoneHudScale, PHONE_MIN_SHORT } from '../../game/layout';
+import { computeHudScale, defaultZoom, hudScaleFor, NO_INSETS, phoneHudScale, PHONE_MIN_SHORT, screenHudScale, usableSize, type Insets } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import {
   CAMEO_H,
@@ -27,11 +27,14 @@ import {
   orbitFit,
   orbitLayout,
   overlaps,
+  phoneClockRect,
   phoneCommandRect,
+  phoneLayout,
   rowRects,
   selectionLayout,
   selectionPanelSize,
   staticRects,
+  toEdge,
   toHud,
   viewFocus,
   type DesktopLayout,
@@ -40,7 +43,11 @@ import {
   type PhoneLayout,
   type Rect,
 } from '../layout';
+import { pickPlan } from '../actions';
+import { letterboxEdges } from '../letterbox';
+import { radarGeom } from '../model';
 import { statusHeight } from '../status';
+import { textWidth } from '../text';
 
 const SIZES: [string, number, number][] = [
   ['1280x720', 1280, 720],
@@ -172,7 +179,7 @@ describe('phone layout', () => {
         expect(l.kind).toBe('phone');
         expect(l.mirrored).toBe(lh);
         const C = canvasRect(l);
-        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
         for (const r of all) expect(inside(C, r)).toBe(true);
         expectInteger(all);
         expectNoOverlaps(staticRects(l), `phone ${name}`);
@@ -215,17 +222,44 @@ describe('phone layout', () => {
   });
 });
 
-/** Real phones: physical px (CSS viewport × dpr) and dpr, portrait and landscape. */
-const PHONES: [string, number, number, number][] = [
-  ['iPhone 13 portrait', 1170, 1992, 3],
-  ['iPhone 13 landscape', 2250, 1026, 3],
-  ['iPhone 15 Pro Max landscape', 2796, 1290, 3],
-  ['Pixel 7 portrait', 1082, 2202, 2.625],
-  ['Galaxy S8 portrait', 1080, 2220, 3],
-  ['iPhone SE portrait', 640, 1136, 2],
-  ['iPhone SE landscape', 1136, 640, 2],
-  ['small Android 1x', 360, 640, 1],
+type Phone = [name: string, w: number, h: number, dpr: number, safe: Insets];
+/** The strips to keep clear (CSS px → physical px). */
+const strips = (dpr: number, l: number, t: number, r: number, b: number): Insets => ({ l: Math.ceil(l * dpr), t: Math.ceil(t * dpr), r: Math.ceil(r * dpr), b: Math.ceil(b * dpr) });
+
+/** Phones with a notch or a camera hole (D-CLIENT-37): lying down in the browser, and as home-screen apps. */
+const NOTCHED: Phone[] = [
+  ['iPhone 13 landscape, notch', 2532, 1026, 3, strips(3, 47, 0, 47, 13)],
+  ['iPhone 13 app portrait', 1170, 2532, 3, strips(3, 0, 47, 0, 34)],
+  ['iPhone 13 app landscape', 2532, 1170, 3, strips(3, 47, 0, 47, 13)],
+  ['iPhone 13 mini landscape, notch', 2436, 981, 3, strips(3, 50, 0, 50, 13)],
+  ['iPhone 13 mini app portrait', 1125, 2436, 3, strips(3, 0, 50, 0, 34)],
+  ['iPhone 16 Pro app portrait', 1206, 2622, 3, strips(3, 0, 62, 0, 34)],
+  ['iPhone 16 Pro Max landscape, notch', 2868, 1176, 3, strips(3, 62, 0, 62, 13)],
+  ['Pixel 7 app landscape, camera on the left', 2402, 1082, 2.625, strips(2.625, 45, 0, 0, 0)],
+  ['Pixel 7 app portrait', 1082, 2402, 2.625, strips(2.625, 0, 45, 0, 24)],
 ];
+
+/** An iPhone mini lying down is too low for the scale of the others (188 HUD px): its HUD is a fifth smaller. */
+const isLowMini = (name: string) => name.startsWith('iPhone 13 mini landscape');
+
+/** Real phones: physical px (CSS viewport × dpr), dpr and strips to keep clear, portrait and landscape. */
+const PHONES: Phone[] = [
+  ['iPhone 13 portrait', 1170, 1992, 3, NO_INSETS],
+  ['iPhone 13 landscape', 2250, 1026, 3, NO_INSETS],
+  ['iPhone 15 Pro Max landscape', 2796, 1290, 3, NO_INSETS],
+  ['Pixel 7 portrait', 1082, 2202, 2.625, NO_INSETS],
+  ['Galaxy S8 portrait', 1080, 2220, 3, NO_INSETS],
+  ['iPhone SE portrait', 640, 1136, 2, NO_INSETS],
+  ['iPhone SE landscape', 1136, 640, 2, NO_INSETS],
+  ['small Android 1x', 360, 640, 1, NO_INSETS],
+  ...NOTCHED,
+];
+
+/** Panels and buttons that are always there. Stacked, the power shares its lower border with the cash. */
+const apart = (l: PhoneLayout): Rect[] => staticRects(l).map((r) => (r === l.power && r.x === l.cash.x ? { ...r, h: r.h - 1 } : r));
+
+const phoneAt = (w: number, h: number, dpr: number, safe: Insets, leftHanded = false): PhoneLayout =>
+  computeLayout({ screenW: w, screenH: h, hudScale: screenHudScale('phone', { w, h, dpr, safe }), layout: 'phone', leftHanded, safe }) as PhoneLayout;
 
 describe('phone HUD scale (D-CLIENT-25)', () => {
   it('is about 1.7 CSS px per HUD px, keeping the short side >= PHONE_MIN_SHORT HUD px', () => {
@@ -233,15 +267,18 @@ describe('phone HUD scale (D-CLIENT-25)', () => {
     expect(phoneHudScale(1082, 2202, 2.625)).toBe(4);
     expect(phoneHudScale(640, 1136, 2)).toBe(3);
     expect(phoneHudScale(2250, 1026, 3)).toBe(5);
+    // An iPhone 13 lying down, above its home indicator: 197 HUD px.
+    expect(phoneHudScale(2250, 987, 3)).toBe(5);
     // A 3x landscape phone 320 CSS px tall: 5 would leave 192 HUD px, so 4.
     expect(phoneHudScale(2000, 960, 3)).toBe(4);
     expect(phoneHudScale(360, 640, 1)).toBe(1);
     // The Settings step moves it, still clamped.
     expect(phoneHudScale(1170, 2532, 3, -1)).toBe(4);
     expect(phoneHudScale(1170, 2532, 3, 1)).toBe(5);
-    for (const [, w, h, dpr] of PHONES) {
-      const s = phoneHudScale(w, h, dpr);
-      expect(s === 1 || Math.min(w, h) / s >= PHONE_MIN_SHORT).toBe(true);
+    for (const [, w, h, dpr, safe] of PHONES) {
+      const s = screenHudScale('phone', { w, h, dpr, safe });
+      const u = usableSize({ w, h, safe });
+      expect(s === 1 || Math.min(u.w, u.h) / s >= PHONE_MIN_SHORT).toBe(true);
     }
   });
 
@@ -260,18 +297,17 @@ describe('phone HUD scale (D-CLIENT-25)', () => {
 });
 
 describe('phone layout at real phone sizes', () => {
-  for (const [name, w, h, dpr] of PHONES) {
+  for (const [name, w, h, dpr, safe] of PHONES) {
     for (const lh of [false, true]) {
       it(`${name}${lh ? ' left-handed' : ''}: everything inside, no overlaps, thumb-sized`, () => {
-        const hudScale = hudScaleFor('phone', w, h, dpr);
-        const l = computeLayout({ screenW: w, screenH: h, hudScale, layout: 'phone', leftHanded: lh }) as PhoneLayout;
+        const l = phoneAt(w, h, dpr, safe, lh);
+        const hudScale = l.canvas.scale;
         const C = canvasRect(l);
-        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
         for (const r of all) expect(inside(C, r)).toBe(true);
         expectInteger(all);
-        expectNoOverlaps(staticRects(l), `phone ${name}`);
+        expectNoOverlaps([...apart(l), l.clusters.lock], `phone ${name}`);
         const left = [...Object.values(l.clusters), l.cash, l.power];
-        expectNoOverlaps(left, `phone ${name} clusters`);
         for (const r of left) {
           expect(overlaps(r, l.buildPanel)).toBe(false);
           expect(overlaps(r, l.command)).toBe(false);
@@ -287,11 +323,17 @@ describe('phone layout at real phone sizes', () => {
         expect(l.grid.cols).toBeLessThanOrEqual(4);
         expect(l.grid.rows).toBeGreaterThanOrEqual(2);
         expect(l.grid.rows).toBeLessThanOrEqual(3);
-        for (const r of [gridRect(l.grid), ...l.cats, l.info, l.scrollUp, l.scrollDown]) expect(inside(l.buildPanel, r)).toBe(true);
+        for (const r of [gridRect(l.grid), l.info, l.scrollUp, l.scrollDown]) expect(inside(l.buildPanel, r)).toBe(true);
+        // The category tabs too, or in one column that goes on above it.
+        const top = l.tabsTop;
+        const column = top ? { ...top, h: top.h + l.buildPanel.h } : l.buildPanel;
+        for (const r of l.cats) expect(inside(column, r)).toBe(true);
+        if (top) expect([top.y + top.h, lh ? top.x : top.x + top.w]).toEqual([l.buildPanel.y, lh ? l.buildPanel.x : l.buildPanel.x + l.buildPanel.w]);
+        expect(Math.min(...l.cats.map((r) => r.h))).toBeGreaterThanOrEqual(16);
         // Cluster buttons are 40+ CSS px, near Apple's 44 pt tap target, wherever the screen has the pixels for it
         // (§18.1 on physical px gave 9-19 CSS px).
         const css = (28 * hudScale) / dpr;
-        if (hudScale >= 2) expect(css).toBeGreaterThanOrEqual(40);
+        if (hudScale >= 2) expect(css).toBeGreaterThanOrEqual(isLowMini(name) ? 37 : 40);
         for (const r of Object.values(l.clusters)) expect(Math.min(r.w, r.h)).toBeGreaterThanOrEqual(28);
         // The structure card's area (D-CLIENT-30): down to the command card's bottom from its anchored edge, under the
         // top row's text, clear of MENU / RELIC / the clock controls, the minimap and the build panel.
@@ -315,15 +357,70 @@ describe('phone layout at real phone sizes', () => {
   }
 });
 
+describe('phone layout on every canvas a phone can have', () => {
+  /**
+   * The most a structure card has to say, each with its state and what a press does: a turret's two settings, and a
+   * crafter's two when both are selected.
+   */
+  const SETTINGS = [
+    { line: 'COOLANT OFF', short: 'OFF', brief: 'WATER: FIRES 30% FASTER' },
+    { line: 'TARGET: MIXED', short: 'MIXED', brief: 'NEXT: AIR FIRST' },
+    { line: 'SHUT DOWN', short: 'OFF', brief: 'STARTS AGAIN' },
+    { line: 'PRIORITY: NORMAL', short: 'NORMAL', brief: 'NEXT: HIGH' },
+  ];
+  /** Are the first `n` settings all on the card, each with its state uncut? */
+  const cardShows = (n: number, area: Rect): boolean => {
+    const rows = SETTINGS.slice(0, n);
+    const need = Math.max(...rows.flatMap((t) => [textWidth(t.line), textWidth(t.brief)]));
+    const card = pickPlan(rows, need, area, n, textWidth('4 STRUCTURES'));
+    return card.h <= area.h && card.shown === n && card.cells.every((c, i) => c.lines[0] === rows[i].line || c.lines[0] === rows[i].short);
+  };
+  const rules = (W: number, H: number): string[] => {
+    const l = phoneLayout(hudCanvas(W, H, 1), false);
+    const C: Rect = { x: 0, y: 0, w: W, h: H };
+    const fixed = apart(l);
+    const strip = (rows: number): Rect => ({ x: l.status.x, y: l.status.y, w: l.status.w, h: statusHeight(rows) });
+    const hits = (r: Rect, rs: Rect[]) => rs.some((o) => overlaps(r, o));
+    const bad: string[] = [];
+    const rule = (ok: boolean, name: string) => ok || bad.push(name);
+    rule([...fixed, l.command, l.cardArea, l.clearArea, l.relicMenu, l.fullMap, l.fullClose, strip(2)].every((r) => inside(C, r)), 'inside');
+    rule(!fixed.some((r, i) => hits(r, fixed.slice(i + 1))), 'apart');
+    rule(!hits(l.command, [l.buildPanel, l.minimap, ...Object.values(l.clusters)]), 'command card');
+    rule(!hits(l.cardArea, [l.menu, l.relic, l.minimap, l.buildPanel, l.controls.pause, ...l.controls.speeds]), 'structure card');
+    rule(!hits(strip(2), fixed), 'two status rows');
+    // The clock's panel at its widest, with every line in use.
+    const clock = phoneClockRect(l, l.topW, (l.topLines - 1) * 9 + 7);
+    rule(inside(C, clock) && !hits(clock, [...fixed, l.controls.pause, ...l.controls.speeds, l.cardArea, l.clearArea, strip(2)]), 'clock');
+    rule(!overlaps(strip(1), l.command), 'one status row and the command card');
+    rule(!hits(l.clearArea, fixed) && Math.min(l.clearArea.w, l.clearArea.h) >= 48, 'clear area');
+    const widest = (r: Rect, n: number) => Math.min(...rowRects(r.x + 3, r.y + 3, r.w - 6, r.h - 6, n, 2).map((b) => b.w));
+    rule(widest(phoneCommandRect(l, 6), 6) >= Math.min(widest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
+    // Upright in a browser, a 16:9 phone with a very dense screen (205x320) has room for three of the four.
+    rule(cardShows(H > W && W < 224 && H < 367 ? 2 : 4, l.cardArea), 'structure settings');
+    // The smallest maps are 96 tiles: 2 px each on the full map.
+    rule(radarGeom(96, 96, l.fullMap.w - 4, l.fullMap.h - 4).m === 2 && !overlaps(l.fullMap, l.fullClose), 'full map');
+    rule(l.cats.every((r) => r.h >= 16 && !hits(r, [l.command, l.cardArea, l.cash, l.power, ...Object.values(l.clusters)])), 'category tabs');
+    return bad;
+  };
+  const sweep = (w0: number, w1: number, heights: (W: number) => [number, number]): string[] => {
+    const bad: string[] = [];
+    for (let W = w0; W <= w1; W++) {
+      const [h0, h1] = heights(W);
+      for (let H = Math.ceil(h0); H <= h1; H += 2) for (const r of rules(W, H)) bad.push(`${W}x${H}: ${r}`);
+    }
+    return bad;
+  };
+
+  // Phones are 16:9 or longer. Lying down, a browser's bars only make that flatter.
+  it('lying down', () => expect(sweep(362, 640, (W) => [PHONE_MIN_SHORT, Math.min(290, (W * 9) / 16)])).toEqual([]));
+  // Upright they take up to a sixth of the height: an iPhone SE has 250x368 left.
+  it('upright', () => expect(sweep(PHONE_MIN_SHORT, 275, (W) => [Math.max(320, W * 1.45), 580])).toEqual([]));
+});
+
 /** Every in-match layout: desktop and tablet on every size, every phone in both hands. */
 const ALL: [string, () => DesktopLayout | PhoneLayout][] = [
   ...SIZES.flatMap(([name, w, h]) => (['desktop', 'tablet'] as const).map((k): [string, () => DesktopLayout] => [`${k} ${name}`, () => layoutFor(w, h, k) as DesktopLayout])),
-  ...PHONES.flatMap(([name, w, h, dpr]) =>
-    [false, true].map((lh): [string, () => PhoneLayout] => [
-      `${name}${lh ? ' left-handed' : ''}`,
-      () => computeLayout({ screenW: w, screenH: h, hudScale: hudScaleFor('phone', w, h, dpr), layout: 'phone', leftHanded: lh }) as PhoneLayout,
-    ]),
-  ),
+  ...PHONES.flatMap(([name, w, h, dpr, safe]) => [false, true].map((lh): [string, () => PhoneLayout] => [`${name}${lh ? ' left-handed' : ''}`, () => phoneAt(w, h, dpr, safe, lh)])),
 ];
 
 describe('view focus (D-CLIENT-34)', () => {
@@ -425,8 +522,8 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
   }
 
   it('on phones portrait keeps two alerts under one or two rows, landscape one', () => {
-    for (const [name, w, h, dpr] of PHONES) {
-      const l = computeLayout({ screenW: w, screenH: h, hudScale: hudScaleFor('phone', w, h, dpr), layout: 'phone', leftHanded: false }) as PhoneLayout;
+    for (const [name, w, h, dpr, safe] of PHONES) {
+      const l = phoneAt(w, h, dpr, safe);
       const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0 });
       expect([1, 2].map((n) => at(n).alerts.maxItems), name).toEqual(h > w ? [2, 2] : [1, 1]);
       // With one row the newest chat line still ends above the command card.
@@ -436,19 +533,21 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
 });
 
 describe('Orbital View layout (§4.1)', () => {
-  const SCREENS: [string, number, number, number, Layout][] = [
-    ['desktop 1280x720', 1280, 720, 1, 'desktop'],
-    ['desktop 1920x1080', 1920, 1080, 1, 'desktop'],
-    ['desktop 1024x1280 (tall window)', 1024, 1280, 1, 'desktop'],
-    ['iPad landscape', 2732, 2048, 2, 'tablet'],
-    ['iPad portrait', 2048, 2732, 2, 'tablet'],
-    ...PHONES.map(([name, w, h, dpr]): [string, number, number, number, Layout] => [name, w, h, dpr, 'phone']),
+  const SCREENS: [...Phone, Layout][] = [
+    ['desktop 1280x720', 1280, 720, 1, NO_INSETS, 'desktop'],
+    ['desktop 1920x1080', 1920, 1080, 1, NO_INSETS, 'desktop'],
+    ['desktop 1024x1280 (tall window)', 1024, 1280, 1, NO_INSETS, 'desktop'],
+    ['iPad landscape', 2732, 2048, 2, NO_INSETS, 'tablet'],
+    ['iPad portrait', 2048, 2732, 2, NO_INSETS, 'tablet'],
+    ['iPad app landscape', 2732, 2048, 2, strips(2, 0, 24, 0, 13), 'tablet'],
+    ['iPad app portrait', 2048, 2732, 2, strips(2, 0, 24, 0, 20), 'tablet'],
+    ...PHONES.map((p): [...Phone, Layout] => [...p, 'phone']),
   ];
-  for (const [name, w, h, dpr, layout] of SCREENS) {
+  for (const [name, w, h, dpr, safe, layout] of SCREENS) {
     it(`${name}: panel, buttons and map inside the canvas, no overlaps, map centred at an integer scale`, () => {
-      const hudScale = hudScaleFor(layout, w, h, dpr);
+      const hudScale = screenHudScale(layout, { w, h, dpr, safe });
       const touch = layout !== 'desktop';
-      const l = orbitLayout(hudCanvas(w, h, hudScale), touch);
+      const l = orbitLayout(hudCanvas(w, h, hudScale, safe), touch);
       const C: Rect = { x: 0, y: 0, w: l.canvas.W, h: l.canvas.H };
       const controls = [l.controls.pause, ...l.controls.speeds, l.controls.menu];
       const rects = [l.panel, l.map, l.random, l.lock, ...controls];
@@ -466,10 +565,11 @@ describe('Orbital View layout (§4.1)', () => {
       expect(l.hint.y + Math.max(0, l.hint.lines * 9 - 2)).toBeLessThanOrEqual(l.side ? l.controls.pause.y : l.panel.y + l.panel.h);
       expect(l.hint.lines).toBeGreaterThanOrEqual(1);
       // Thumb-sized buttons on touch screens (36+ CSS px where the screen has the pixels).
-      if (touch && hudScale >= 2) expect((l.lock.h * hudScale) / dpr).toBeGreaterThanOrEqual(36);
+      if (touch && hudScale >= 2) expect((l.lock.h * hudScale) / dpr).toBeGreaterThanOrEqual(isLowMini(name) ? 32 : 36);
 
       // The fitted map: an integer tile size, the whole 96×96 map inside the free area, centred in it.
-      const area = orbitArea(w, h, hudScale, touch);
+      const area = orbitArea(w, h, hudScale, touch, safe);
+      expect(inside({ x: safe.l, y: safe.t, w: w - safe.l - safe.r, h: h - safe.t - safe.b }, area)).toBe(true);
       const f = orbitFit(area, w, h, 96, 96);
       expect(Number.isInteger(f.k)).toBe(true);
       expect(f.k).toBeGreaterThanOrEqual(2);
@@ -490,6 +590,63 @@ describe('Orbital View layout (§4.1)', () => {
     const c = hudCanvas(1280, 720, 2);
     const l = orbitLayout(c, false);
     expect(orbitArea(1280, 720, 2, false)).toEqual({ x: c.ox + l.map.x * 2, y: l.map.y * 2, w: l.map.w * 2, h: l.map.h * 2 });
+  });
+});
+
+describe('screens with a notch (D-CLIENT-37)', () => {
+  it.each(NOTCHED)('%s: the canvas fills the part between the strips, its `full` the screen', (_name, w, h, dpr, safe) => {
+    const s = screenHudScale('phone', { w, h, dpr, safe });
+    const c = hudCanvas(w, h, s, safe);
+    // On whole physical px, clear of every strip, wasting less than a HUD px each way.
+    expect([c.ox + c.W * s, c.oy]).toEqual([w - safe.r, safe.t]);
+    expect(c.ox - safe.l).toBeGreaterThanOrEqual(0);
+    expect(c.ox - safe.l).toBeLessThan(s);
+    expect(h - safe.b - (c.oy + c.H * s)).toBeGreaterThanOrEqual(0);
+    expect(h - safe.b - (c.oy + c.H * s)).toBeLessThan(s);
+    // Edge to edge, and never a HUD px further.
+    const { full: f } = c;
+    expectInteger([f]);
+    for (const over of [-(c.ox + f.x * s), -(c.oy + f.y * s), c.ox + (f.x + f.w) * s - w, c.oy + (f.y + f.h) * s - h]) {
+      expect(over).toBeGreaterThanOrEqual(0);
+      expect(over).toBeLessThan(s);
+    }
+  });
+
+  it('changes nothing on a screen without one', () => {
+    const c = hudCanvas(1280, 720, 2);
+    expect(c.full).toEqual({ x: 0, y: 0, w: 640, h: 360 });
+    expect(Object.is(c.full.x, 0) && Object.is(c.full.y, 0)).toBe(true);
+    // One physical px of slack on the left: a HUD px that starts off the screen covers it.
+    expect(hudCanvas(1281, 720, 2).full).toEqual({ x: -1, y: 0, w: 641, h: 360 });
+  });
+
+  it('panels flush with an edge go on under the strip; the others stay', () => {
+    const c = hudCanvas(2532, 1026, 5, strips(3, 47, 0, 47, 13));
+    expect([c.W, c.H, c.full]).toEqual([450, 197, { x: -29, y: 0, w: 508, h: 206 }]);
+    const o = orbitLayout(c, true);
+    expect(o.side).toBe(true);
+    expect(toEdge(c, o.panel)).toEqual({ x: o.panel.x, y: 0, w: SIDEBAR_W + 29, h: 206 });
+    expect(toEdge(c, { x: 0, y: 150, w: 450, h: 47 })).toEqual({ x: -29, y: 150, w: 508, h: 56 });
+    expect(toEdge(c, { x: 2, y: 2, w: 34, h: 18 })).toEqual({ x: 2, y: 2, w: 34, h: 18 });
+    const t = computeLayout({ screenW: 2532, screenH: 1026, hudScale: 2, layout: 'tablet', leftHanded: false, safe: strips(3, 47, 0, 47, 13) }) as DesktopLayout;
+    expect(t.sidebar.back.x).toBe(t.sidebar.rect.x);
+    expect(t.canvas.ox + (t.sidebar.back.x + t.sidebar.back.w) * 2).toBeGreaterThanOrEqual(2532);
+    // The map on screen ends at the sidebar, which starts further in.
+    expect(mapViewWidth(2532, 2, 'tablet', strips(3, 47, 0, 47, 13))).toBe(t.canvas.ox + t.sidebar.rect.x * 2);
+  });
+
+  it('letterbox bars slide in from the edges of the screen', () => {
+    const c = hudCanvas(1170, 2532, 5, strips(3, 0, 47, 0, 34));
+    const barH = 50;
+    expect(letterboxEdges(c, 0, barH)).toEqual({ top: c.full.y, bottom: c.full.y + c.full.h });
+    expect(letterboxEdges(c, barH, barH)).toEqual({ top: barH, bottom: c.H - barH });
+    let last = letterboxEdges(c, 0, barH);
+    for (let i = 1; i <= barH; i++) {
+      const e = letterboxEdges(c, i, barH);
+      expect(e.top).toBeGreaterThan(last.top);
+      expect(e.bottom).toBeLessThan(last.bottom);
+      last = e;
+    }
   });
 });
 

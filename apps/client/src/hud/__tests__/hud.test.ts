@@ -7,14 +7,14 @@ import { rampById } from '@fallpoint/shared/data/palette';
 import { SF, UF, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { GameClient } from '../../game/client';
-import { hudScaleFor } from '../../game/layout';
+import { hudScaleFor, screenHudScale } from '../../game/layout';
 import { fitWords, pickPlan } from '../actions';
 import { CameoCell, buildableTooltip, type CameoGrid } from '../cameos';
 import { emptyCameo, type CameoModel } from '../model';
 import { INK } from '../panel';
 import { textWidth } from '../text';
 import { HudImpl } from '../index';
-import { CAMEO_W, overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
+import { CAMEO_W, TABS, overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 import { PX, setup, struct, unit, view } from './helpers';
 
 describe('HUD contract', () => {
@@ -66,6 +66,45 @@ describe('HUD contract', () => {
     frame();
     expect(hud.regions.size).toBe(desktopRegions);
     expect(canvas.listenerCount).toBe(listeners);
+  });
+
+  it('a notch moves everything in, live; popups and side panels still cover the strips (D-CLIENT-37)', () => {
+    const s = setup('phone', 2532, 1026, 3, 5);
+    const { hud, state, frame, client, canvas } = s;
+    const before = hud.layout as PhoneLayout;
+    // The phone was turned round: the same size, only the strips are new.
+    state.screen = { ...state.screen, safe: { l: 141, t: 0, r: 141, b: 39 } };
+    state.hudScale = screenHudScale('phone', state.screen);
+    expect(state.hudScale).toBe(5);
+    frame();
+    const l = hud.layout as PhoneLayout;
+    expect([before.canvas.W, l.canvas.W, l.canvas.H]).toEqual([506, 450, 197]);
+    expect([hud.root.position.x, hud.root.position.y]).toEqual([141, 0]);
+    // The build panel's place moved with it; the strips show the world and are free to press.
+    const panel = s.phys(l.buildPanel);
+    expect(hud.hitTest(panel.x, panel.y)).toBe(true);
+    for (const [x, y] of [[70, 500], [2460, 800], [1200, 1015]]) expect(hud.hitTest(x, y)).toBe(false);
+    s.history.length = 0;
+    s.click(l.menu);
+    expect(s.history).toEqual([{ t: 'Menu' }]);
+    client.intents.emit({ t: 'Menu', open: false });
+    // The full map is a modal popup: a press on a strip closes it too.
+    s.click(l.minimap);
+    expect(hud.hitTest(70, 500)).toBe(true);
+    canvas.fire('pointerdown', 70 / 3, 500 / 3);
+    canvas.fire('pointerup', 70 / 3, 500 / 3);
+    frame();
+    expect(hud.hitTest(70, 500)).toBe(false);
+    hud.destroy();
+
+    const t = setup('tablet', 2732, 2048, 2, 4);
+    t.state.screen = { ...t.state.screen, safe: { l: 0, t: 48, r: 0, b: 26 } };
+    t.frame();
+    const side = (t.hud.layout as DesktopLayout).sidebar.rect;
+    const x = t.phys(side).x;
+    for (const y of [2, 1000, 2046]) expect(t.hud.hitTest(x, y)).toBe(true);
+    expect(t.hud.hitTest(1000, 2)).toBe(false);
+    t.hud.destroy();
   });
 
   it('destroy removes the root and the canvas listeners', () => {
@@ -182,8 +221,8 @@ describe('HUD interactions → intents', () => {
     };
     expect(look({}).shown).toBe(false);
     expect(look({ producing: true, progress: 400 })).toEqual({ shown: true, color: INK.white });
-    expect(look({ disabled: true })).toEqual({ shown: true, color: INK.dim });
-    expect(look({ producing: true, progress: 400, disabled: true })).toEqual({ shown: true, color: INK.dim });
+    expect(look({ disabled: true })).toEqual({ shown: true, color: INK.off });
+    expect(look({ producing: true, progress: 400, disabled: true })).toEqual({ shown: true, color: INK.off });
   });
 
   it('touch long-press on a disabled cameo opens the info card; any press dismisses it', () => {
@@ -434,6 +473,20 @@ describe('structure card text and layout (D-CLIENT-31)', () => {
     const two = plan(360, 56, 2);
     expect([two.shown, two.mode.cols, two.mode.title]).toEqual([2, 1, false]);
   });
+
+  it('a setting whose line does not fit drops the name already on its button', () => {
+    const rows = [
+      { line: 'COOLANT OFF', short: 'OFF', brief: '' },
+      { line: 'TARGET: MIXED', short: 'MIXED', brief: '' },
+      { line: 'SHUT DOWN', short: 'OFF', brief: '' },
+      { line: 'PRIORITY: NORMAL', short: 'NORMAL', brief: '' },
+    ];
+    const heads = (w: number) => pickPlan(rows, textWidth('PRIORITY: NORMAL'), { x: 0, y: 0, w, h: 60 }, 4, 40).cells.map((c) => c.lines[0]);
+    expect(heads(360)).toEqual(rows.map((r) => r.line));
+    // Two columns with just the room for the first line in each.
+    expect(heads(2 * (68 + textWidth('COOLANT OFF')) + 12)).toEqual(['COOLANT OFF', 'MIXED', 'SHUT DOWN', 'NORMAL']);
+    expect(heads(2 * (68 + textWidth('NORMAL')) + 12)).toEqual(['OFF', 'MIXED', 'OFF', 'NORMAL']);
+  });
 });
 
 describe('selection actions in the HUD (D-CLIENT-30)', () => {
@@ -643,6 +696,70 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
       // A cut brief ends on a whole word.
       for (const t of sc['lines'].slice(0, 4)) for (const line of t.text.split('\n')) expect(line).not.toMatch(/\d\.$/);
     }
+  });
+
+  it('phone: a banner keeps off an open structure card: beside it, above it, or over it on a plate', () => {
+    // What an iPhone 13 lying down has between its strips: 450 x 197 HUD px.
+    const f = setup('phone', 2250, 987, 3, hudScaleFor('phone', 2250, 987, 3));
+    const banner = f.hud['common']!.banner;
+    const say = (text: string, sub?: string) => {
+      f.state.banners.push({ text, sub, time: f.now(), until: f.now() + 3000 });
+      f.frame();
+    };
+    const plate = () => banner['plate'].visible;
+    const l = f.hud.layout as PhoneLayout;
+    say('Weapons free');
+    const usual = { ...banner.box! };
+    expect(Math.abs(usual.x + usual.w / 2 - l.banner.cx)).toBeLessThanOrEqual(1);
+    expect(plate()).toBe(false);
+    // The Core's card opens under it: it steps aside, still within the clear part of the view.
+    f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    const card = f.hud.phone!.card!;
+    expect(overlaps(usual, card)).toBe(true);
+    const beside = { ...banner.box! };
+    expect(overlaps(beside, card)).toBe(false);
+    expect(beside.x + beside.w).toBeLessThanOrEqual(l.clearArea.x + l.clearArea.w);
+    expect(beside.y).toBe(usual.y);
+    expect(plate()).toBe(false);
+    // Too wide for the room beside the card: above it. Too high for that as well: over it, on a plate.
+    say('A very long banner that says a lot');
+    expect(banner.box!.y + banner.box!.h).toBeLessThan(card.y);
+    expect(banner.box!.y).toBeGreaterThanOrEqual(l.clearArea.y);
+    expect(plate()).toBe(false);
+    say('A very long banner that says a lot', 'And more');
+    expect(overlaps(banner.box!, card)).toBe(true);
+    expect(plate()).toBe(true);
+    // The card closes: back to the usual place.
+    f.client.intents.emit({ t: 'Select', id: null });
+    f.frame();
+    expect(plate()).toBe(false);
+    say('Weapons free');
+    expect(banner.box).toEqual(usual);
+  });
+
+  it('phone: narrow and upright, the category tabs go on above the build panel, and make way for the aim card', () => {
+    // An iPhone 13 mini in Safari: 225 x 377 HUD px.
+    const f = setup('phone', 1125, 1887, 3, hudScaleFor('phone', 1125, 1887, 3));
+    const l = f.hud.layout as PhoneLayout;
+    expect([l.canvas.W, l.canvas.H, l.grid.cols, l.grid.rows]).toEqual([225, 377, 3, 2]);
+    const tabs = TABS.map((t) => button(f.hud, `cat-${t}`));
+    expect(tabs.every((b) => b.visible && b.rect.h >= 16)).toBe(true);
+    expect(tabs[0].rect.y).toBeLessThan(l.buildPanel.y);
+    f.click(tabs[1].rect, { pointerType: 'touch' });
+    expect(f.state.sidebar.tab).toBe('IND');
+    // Between the tabs the column is panel, not map.
+    const gap = f.phys({ x: tabs[0].rect.x + 4, y: tabs[0].rect.y + tabs[0].rect.h, w: 0, h: 1 });
+    expect(f.hud.hitTest(gap.x, gap.y)).toBe(true);
+    f.client.view!.you.relics = ['orbital_strike'];
+    f.client.intents.emit({ t: 'Relic', slot: 0 });
+    f.frame();
+    expect(f.state.mode).toBe('aim');
+    expect(tabs.some((b) => b.visible)).toBe(false);
+    expect(f.hud.hitTest(gap.x, gap.y)).toBe(false);
+    f.client.intents.emit({ t: 'Cancel' });
+    f.frame();
+    expect(tabs.every((b) => b.visible)).toBe(true);
   });
 
   it('phone: a two-option card (Comms Array) stays under the top row and shows each cost and line in full', () => {

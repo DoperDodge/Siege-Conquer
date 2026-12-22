@@ -7,6 +7,7 @@ import { Container, type Application } from 'pixi.js';
 import { GameClient } from '../../game/client';
 import { GameController } from '../../game/controller';
 import type { Intent } from '../../game/intents';
+import { NO_INSETS } from '../../game/layout';
 import { DEFAULT_SETTINGS, type Layout } from '../../game/settings';
 import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
@@ -137,7 +138,7 @@ export function view(tick: number): ViewSnapshot {
 export function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hudScale?: number) {
   const t = new FakeTransport();
   const scale = hudScale ?? Math.max(1, Math.floor(Math.min(w / 640, h / 360)));
-  const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr }, scale, scale);
+  const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr, safe: NO_INSETS }, scale, scale);
   let now = 1000;
   const client = new GameClient({ transport: t, state, now: () => now });
   new GameController(client);

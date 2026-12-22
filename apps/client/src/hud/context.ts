@@ -10,7 +10,7 @@ import type { GameClient } from '../game/client';
 import type { Intent } from '../game/intents';
 import { effectiveScale } from '../game/layout';
 import { cameraAnchor, type ClientState } from '../game/state';
-import type { HudCanvas } from './layout';
+import { hudCanvas, type HudCanvas } from './layout';
 import type { RegionSet } from './regions';
 import { Button, type ButtonOptions, type UiPointerState } from './widgets';
 
@@ -27,7 +27,7 @@ export class HudCtx {
   /** Every button created through `button()`, synced once per frame. */
   readonly buttons: Button[] = [];
   /** Current HUD canvas (set on every layout). */
-  geom: HudCanvas = { W: 640, H: 360, ox: 0, oy: 0, scale: 1 };
+  geom: HudCanvas = hudCanvas(640, 360, 1);
   /** Mouse/pen position in HUD px (NaN when not hovering), mirrored from the pointer router each frame. */
   readonly hover = { x: NaN, y: NaN };
 

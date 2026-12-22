@@ -6,7 +6,7 @@
   --bg: #2e222f;
   --panel: #3e3546;
   --edge: #625565;
-  --dim: #7f708a;
+  --dim: #9babb2;
   --text: #c7dcd0;
   --white: #ffffff;
   --accent: #f9c22b;
@@ -14,7 +14,18 @@
   --red: #e83b3b;
   --redDark: #ae2334;
   --hover: #484a77;
+  /* The strips under a phone's notch, rounded corners and home indicator: everything one reads or presses keeps off
+     them (D-CLIENT-37). game/safearea.ts reads them for the HUD. */
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
 }
+/* Height is scarce when lying down: clear of the home indicator itself (its top is 13 px up), not of its whole strip. */
+@media (orientation: landscape) { :root { --safe-b: min(env(safe-area-inset-bottom, 0px), 13px); } }
+.fp-safe, .fp-safe > i { position: fixed; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+.fp-safe > i:first-child { width: var(--safe-l); height: var(--safe-t); }
+.fp-safe > i:last-child { width: var(--safe-r); height: var(--safe-b); }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
@@ -22,7 +33,12 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); overflo
 canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
 
 .fp-root { position: absolute; inset: 0; color: var(--text); user-select: none; -webkit-user-select: none; }
-.fp-screen { position: absolute; inset: 0; overflow: auto; padding: calc(var(--px) * 8); }
+/* What fills the screen: its background reaches the edges, its content keeps --pad off the strips. */
+.fp-screen, .fp-overlay, .fp-results {
+  padding: calc(var(--pad) + var(--safe-t)) calc(var(--pad) + var(--safe-r)) calc(var(--pad) + var(--safe-b)) calc(var(--pad) + var(--safe-l));
+}
+.fp-overlay { --pad: 0px; }
+.fp-screen { position: absolute; inset: 0; overflow: auto; --pad: calc(var(--px) * 8); }
 .fp-center { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 8); }
 /* Centre with growing spacers instead of justify-content: center, so content taller than the screen (phones in
    landscape) overflows at the bottom and scrolls instead of being cut off at the top. The negative margin cancels the
@@ -51,7 +67,7 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-menu { display: flex; flex-direction: column; align-items: stretch; gap: calc(var(--px) * 4); min-width: calc(var(--px) * 140); }
 .fp-form { display: flex; flex-direction: column; gap: calc(var(--px) * 3); width: min(100%, calc(var(--px) * 300)); }
 .fp-heading { margin-bottom: calc(var(--px) * 4); }
-.fp-footer { position: absolute; bottom: calc(var(--px) * 4); right: calc(var(--px) * 6); }
+.fp-footer { position: absolute; bottom: calc(var(--px) * 4 + var(--safe-b)); right: calc(var(--px) * 6 + var(--safe-r)); }
 
 .fp-btn, .fp-arrow, .fp-tab {
   font: inherit; color: inherit; border: 0; cursor: pointer;
@@ -91,7 +107,7 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-match { position: absolute; inset: 0; background: var(--bg); }
 .fp-canvas-host { position: absolute; inset: 0; overflow: hidden; }
 .fp-chat {
-  position: absolute; left: calc(var(--px) * 8); bottom: calc(var(--px) * 40); z-index: 11;
+  position: absolute; left: calc(var(--px) * 8 + var(--safe-l)); bottom: calc(var(--px) * 40 + var(--safe-b)); z-index: 11;
   display: flex; align-items: center; gap: calc(var(--px) * 3);
   background: var(--panel); padding: calc(var(--px) * 3);
   box-shadow: 0 calc(var(--px) * -1) 0 0 var(--edge), 0 var(--px) 0 0 var(--edge), calc(var(--px) * -1) 0 0 0 var(--edge), var(--px) 0 0 0 var(--edge);
@@ -202,14 +218,14 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 
 /* In-match online overlays (§22.4). */
 .fp-netpanel { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 3); }
-.fp-netnote { position: absolute; top: calc(var(--px) * 18); left: 50%; transform: translateX(-50%); z-index: 9; background: var(--panel); padding: calc(var(--px) * 2) calc(var(--px) * 4); }
+.fp-netnote { position: absolute; top: calc(var(--px) * 18 + var(--safe-t)); left: 50%; transform: translateX(-50%); z-index: 9; background: var(--panel); padding: calc(var(--px) * 2) calc(var(--px) * 4); }
 .fp-handoff { align-items: center; }
 
 /* The end of the match (§3.3): the whole screen is the skip button while the last explosion plays, then one button
    while the results are put away to look around the map. */
 .fp-skip { position: absolute; inset: 0; z-index: 10; border: 0; padding: 0; background: transparent; cursor: pointer; }
 .fp-skip:focus { outline: none; }
-.fp-lookbar { position: absolute; left: 0; right: 0; bottom: calc(var(--px) * 6); z-index: 10; display: flex; justify-content: center; pointer-events: none; }
+.fp-lookbar { position: absolute; left: var(--safe-l); right: var(--safe-r); bottom: calc(var(--px) * 6 + var(--safe-b)); z-index: 10; display: flex; justify-content: center; pointer-events: none; }
 .fp-lookbar > * { pointer-events: auto; }
 
 /* The post-match screen (menus/PostMatch.tsx). results/layout.ts gives every part its size; this is only the look. */
@@ -311,14 +327,14 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
    Narrow (portrait phones): less padding so lines fit 180-odd art px. Short (landscape phones): compact buttons and
    gaps so the main menu fits in 160 art px of height. */
 @media (max-width: 520px) {
-  .fp-screen { padding: calc(var(--px) * 4); }
+  .fp-screen { --pad: calc(var(--px) * 4); }
   .fp-panel { padding: calc(var(--px) * 5); }
   .fp-value { min-width: calc(var(--px) * 64); }
   .fp-settings .fp-value { min-width: calc(var(--px) * 56); }
   .fp-menu { min-width: 0; }
 }
 @media (max-height: 420px) {
-  .fp-screen { padding: calc(var(--px) * 4); }
+  .fp-screen { --pad: calc(var(--px) * 4); }
   .fp-center { gap: calc(var(--px) * 4); }
   .fp-center::before { margin-bottom: calc(var(--px) * -4); }
   .fp-center::after { margin-top: calc(var(--px) * -4); }

@@ -49,7 +49,7 @@ export function SkirmishScreen({ setup, onChange, onStart, onBack }: SkirmishScr
             <>
               <Swatches colors={faction.palette} />
               <PixelText text={faction.headline ?? faction.tagline} color={C.text} maxW={FORM_TEXT_W} />
-              <PixelText text={`Difficulty ${'*'.repeat(faction.difficulty)}  - common units only in M1`} color={C.dim} maxW={FORM_TEXT_W} />
+              <PixelText text={`Difficulty ${'*'.repeat(faction.difficulty)}  - common units only for now`} color={C.dim} maxW={FORM_TEXT_W} />
             </>
           ) : (
             <PixelText text="A random faction is drawn at start" color={C.dim} />

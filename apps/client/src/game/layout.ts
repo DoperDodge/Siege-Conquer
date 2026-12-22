@@ -11,6 +11,15 @@ export const ZOOM_TACTICAL = 0;
 /** Phone vs tablet split (§17.0): short side < 600 CSS px. */
 export const PHONE_SHORT_SIDE = 600;
 
+/** Strips along the four edges of a screen. */
+export interface Insets {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+export const NO_INSETS: Readonly<Insets> = { l: 0, t: 0, r: 0, b: 0 };
+
 export interface DeviceInfo {
   /** Primary pointer is coarse (touch-primary device). */
   touchPrimary: boolean;
@@ -46,10 +55,11 @@ export function computeHudScale(physW: number, physH: number, step = 0): number 
 /**
  * Phones (D-CLIENT-25): about 1.7 CSS px per HUD px, i.e. 5 on a 3× screen and 3 on a 2× one. §18.1's formula on
  * physical pixels gives 1 on a portrait phone (a 5×7 glyph 2 CSS px tall) and 1 CSS px per HUD px in landscape, far too
- * small to read or tap. The canvas keeps a short side of at least PHONE_MIN_SHORT HUD px so the phone layout fits.
+ * small to read or tap. The canvas keeps a short side of at least PHONE_MIN_SHORT HUD px so the phone layout fits: what
+ * an iPhone lying down in Safari has above its home indicator.
  */
 export const PHONE_CSS_PER_HUD_PX = 1.7;
-export const PHONE_MIN_SHORT = 200;
+export const PHONE_MIN_SHORT = 197;
 
 export function phoneHudScale(physW: number, physH: number, dpr: number, step = 0): number {
   const short = Math.min(physW, physH);
@@ -61,6 +71,17 @@ export function phoneHudScale(physW: number, physH: number, dpr: number, step = 
 /** The HUD scale for a layout: phones by device pixel ratio (phoneHudScale), tablets and desktops by §18.1. */
 export function hudScaleFor(layout: Layout, physW: number, physH: number, dpr: number, step = 0): number {
   return layout === 'phone' ? phoneHudScale(physW, physH, dpr, step) : computeHudScale(physW, physH, step);
+}
+
+/** The part of a screen between the strips the HUD keeps clear: the HUD scale and the default zoom go by it. */
+export function usableSize(s: { w: number; h: number; safe: Insets }): { w: number; h: number } {
+  return { w: Math.max(1, s.w - s.safe.l - s.safe.r), h: Math.max(1, s.h - s.safe.t - s.safe.b) };
+}
+
+/** The HUD scale of a screen, with the Settings step. */
+export function screenHudScale(layout: Layout, s: { w: number; h: number; dpr: number; safe: Insets }, step = 0): number {
+  const u = usableSize(s);
+  return hudScaleFor(layout, u.w, u.h, s.dpr, step);
 }
 
 /**
