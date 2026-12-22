@@ -30,7 +30,7 @@ import { inMendRange, mends } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
-import { dist2ToRect, dist2ToTarget, findTarget, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
+import { dist2ToRect, dist2ToTarget, findTarget, fromEdge, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
 import type { Entity, Order, Pickup, Structure, Unit, World } from '../types';
 import { teamCanSee } from '../visibility';
 import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox } from '../world';
@@ -276,12 +276,21 @@ function faceToward(u: Unit, x: number, y: number): void {
   u.facing = turnToward(u.facing, atan2Int(y - u.y, x - u.x), MOVEMENT.turnRate[moveClassOf(u)] ?? 64);
 }
 
+/** Where to go to get at `t`: a building has a near side (its center may be closer to a tile behind it). */
+function nearSide(u: Unit, t: Entity): Pt {
+  if (t.kind !== 'structure') return t;
+  const hw = ((t.w - 1) * SUB_PER_TILE) >> 1;
+  const hh = ((t.h - 1) * SUB_PER_TILE) >> 1;
+  return { x: Math.max(t.x - hw, Math.min(t.x + hw, u.x)), y: Math.max(t.y - hh, Math.min(t.y + hh, u.y)) };
+}
+
 /** Move toward a target (re-issued at most every chaseRepathTicks, or when idle). Tethered units stay on their Grid. */
 function chaseMove(world: World, u: Unit, t: Entity): void {
   const last = (u.fx.chaseAt as number | undefined) ?? -1000;
   if (isMoving(u) && u.fx.chasing && world.tick - last < BEHAVIOR.chaseRepathTicks) return;
   if (!isMoving(u) && u.fx.chasing && goalWasUnreachable(u) && world.tick - last < BEHAVIOR.chaseRepathTicks) return;
-  const g = moveGoal(world, u, t.x, t.y);
+  const at = nearSide(u, t);
+  const g = moveGoal(world, u, at.x, at.y);
   issueMove(world, u, g.x, g.y);
   u.fx.chasing = true;
   u.fx.chaseAt = world.tick;
@@ -673,7 +682,7 @@ function garrisonTick(world: World, u: Unit): void {
   if (t && !inRangeOf(world, u, t)) t = null;
   if (!t && due(world, u, BEHAVIOR.acquireTicks)) {
     const g = world.structures.get(u.inside);
-    if (g) t = acquire(world, u, g.x, g.y, maxWeaponRangeSub(world, u) + Math.max(g.w, g.h) * (SUB_PER_TILE >> 1), (e) => inRangeOf(world, u, e));
+    if (g) t = acquire(world, u, g.x, g.y, fromEdge(g, maxWeaponRangeSub(world, u)), (e) => inRangeOf(world, u, e));
   }
   u.targetId = t ? t.id : 0;
 }

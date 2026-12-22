@@ -201,6 +201,11 @@ export const PRODUCTION = {
   maxSpeedMult: 2.5,
 };
 
+// ---------------------------------------------------------------- Healing structures (§7.2, §10.2)
+/** Healing by percentages (the commander's beam, repair mode, Menders) counts at most this much of a structure's max HP.
+ *  Uncapped, a Core with its 8,000 to 16,000 HP and no price heals faster than a whole army can shoot. */
+export const HEAL_HP_COUNTED = 2500;
+
 // ---------------------------------------------------------------- Unit repairs (§9.2)
 /** Repair Depots and Airpads work once every `everySec`; a full repair costs `costPct` % of the unit's price. */
 export const UNIT_REPAIR = { everySec: 1, costPct: 25 };
@@ -494,4 +499,12 @@ export const MOVEMENT = {
   maxRepaths: 6,
   /** Vehicles wait this many ticks for a reserved tile, then push through (§21.6). */
   reserveWaitTicks: 10,
+  /** What driving through a parked vehicle costs in a path search, in tiles of open ground: a group finds its way
+   *  around those that stand and shoot already. Infantry squeeze past more easily. */
+  parkedCostTiles: { vehicle: 12, infantry: 3 },
+  /** A vehicle looks for a way around when somebody has parked within the next `detourLookTiles` of its path, or keeps
+   *  it waiting for `detourAfterTicks`. At most once per `detourEveryTicks`. */
+  detourLookTiles: 3,
+  detourAfterTicks: 3,
+  detourEveryTicks: 20,
 };

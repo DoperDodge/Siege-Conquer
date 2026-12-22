@@ -141,6 +141,7 @@ function createNav(world: World): NavWorld {
     airTick: new Int32Array(n).fill(-1),
     slotMask: new Uint8Array(n),
     slotTick: new Int32Array(n).fill(-1),
+    parkTick: new Int32Array(n).fill(-1),
     stats: { expansions: 0, served: 0, flowsBuilt: 0, rebuilt: 0, lastTickExp: 0 },
   };
   for (let i = 0; i < n; i++) nav.eff[i] = effectiveTerrainAt(world, i);

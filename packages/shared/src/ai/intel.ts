@@ -135,9 +135,11 @@ export interface FoeQuery {
   y: number;
   /** The player attacked now: switching costs something. */
   current: number;
+  /** Players whose army has just been shot down before the bot's eyes. */
+  weak?: ReadonlySet<number>;
 }
 
-/** The enemy to go for: near, well located, worth more (Most Wanted) or in a fight already. Null while none is located. */
+/** The enemy to go for: near, well located, worth more (Most Wanted), in a fight already or without an army. Null while none is located. */
 export function pickFoe(world: World, st: Intel, q: FoeQuery): Fix | null {
   let best: Fix | null = null;
   let bs = Infinity;
@@ -146,6 +148,7 @@ export function pickFoe(world: World, st: Intel, q: FoeQuery): Fix | null {
     if (world.players[f.player].mostWantedUntil > world.tick) score -= AI.wantedPullTiles * S;
     if (st.smoke.some((m) => dist2(m.x, m.y, f.x, f.y) <= (f.r + AI.smokeNearTiles * S) ** 2)) score -= AI.smokePullTiles * S;
     if (f.player === q.current) score -= AI.stickTiles * S;
+    if (q.weak?.has(f.player)) score -= AI.weakPullTiles * S;
     if (score < bs || (score === bs && best && f.player < best.player)) {
       bs = score;
       best = f;

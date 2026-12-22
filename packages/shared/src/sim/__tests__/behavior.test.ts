@@ -1,7 +1,9 @@
 // Unit behavior (§11.6 orders & stances, §10.3 Guardians, §11.3 Engineers, §11.9 transports, §13.2 claims).
 import { describe, expect, it } from 'vitest';
+import { unitDef } from '../../data/registry';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
-import { isMoving } from '../nav';
+import { currentGoal, isMoving } from '../nav';
+import { dist2ToRect } from '../targeting';
 import type { Pickup, Unit, World } from '../types';
 import { placeBuilt } from '../systems/construction';
 import { addStructure, spawnUnit } from '../world';
@@ -173,6 +175,44 @@ describe('orders (§11.6)', () => {
     expect(u.order).toBeNull();
     expect(u.queue.length).toBe(0);
     expect(isMoving(u)).toBe(false);
+  });
+});
+
+describe('a whole group gets into range (§11.6, §21.6)', () => {
+  /** An enemy building that lasts, and `n` units in rows of `wide`, `gap` tiles west of it, told to attack it. */
+  function siege(def: string, n: number, wide: number, gap = 14) {
+    const { sim, w } = setup();
+    const t = addStructure(w, 'war_factory', 1, FX + 20, FY, 0, 'active');
+    t.maxHp = t.hp = 90_000;
+    const units: Unit[] = [];
+    for (let i = 0; i < n; i++) units.push(unitAt(w, def, 0, FX + 20 - gap - Math.floor(i / wide), FY - (wide >> 1) + (i % wide)));
+    unitAt(w, 'scout_bike', 0, FX + 21, FY + 5).stance = 'hold_fire'; // sees it for them
+    see(w);
+    sim.command(0, { t: 'attack', units: units.map((u) => u.id), target: t.id });
+    const range = unitDef(def).weapons[0].range * TILE;
+    return { sim, w, t, units, inRange: () => units.filter((u) => dist2ToRect(u.x, u.y, t) <= range * range).length };
+  }
+
+  it('a column of tanks: those behind drive around the ones that already shoot', () => {
+    const { sim, inRange } = siege('battle_tank', 4, 1);
+    run(sim, 14 * 20);
+    expect(inRange()).toBe(4);
+  });
+
+  it('thirty tanks: nobody is left standing behind the others', () => {
+    const { sim, t, inRange } = siege('battle_tank', 30, 5);
+    run(sim, 25 * 20);
+    expect(inRange()).toBeGreaterThanOrEqual(29);
+    // And they really shoot: 35 DPS × 80% against a structure each (§11.2).
+    const hp = t.hp;
+    run(sim, 10 * 20);
+    expect((hp - t.hp) / 10).toBeGreaterThan(30 * 28 * 0.9);
+  });
+
+  it('aims for the near side of a big building, not for a place behind it', () => {
+    const { sim, t, units } = siege('rifleman', 3, 3);
+    run(sim, 2);
+    for (const u of units) expect(currentGoal(u)!.x).toBeLessThan(t.x);
   });
 });
 

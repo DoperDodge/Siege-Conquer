@@ -24,7 +24,7 @@ import { WORLD_FORMAT } from '@fallpoint/shared/sim/world';
 const gzip = promisify(gzipCb);
 
 /** Version of the snapshot container (bump when MatchSnapshot's own shape or a Bot's fields change). */
-export const SNAPSHOT_FORMAT = 3;
+export const SNAPSHOT_FORMAT = 4;
 
 /** Classes whose instances may appear in a snapshot graph. Add new sim/bot classes here. */
 const CLASSES: Record<string, { prototype: object }> = { Rng, MinHeap, Bot };

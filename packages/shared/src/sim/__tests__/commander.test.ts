@@ -1,6 +1,6 @@
 // Commander (§7): flight & boost, mining & deposit, Assist, auto-repair, auto-shoot, Flare, pickups, respawn.
 import { describe, expect, it } from 'vitest';
-import { COMMANDER, VAULT } from '../../data/constants';
+import { COMMANDER, HEAL_HP_COUNTED, VAULT } from '../../data/constants';
 import { Ore } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { isMoving } from '../nav';
@@ -163,6 +163,20 @@ describe('Assist & auto-repair (§7.2)', () => {
     expect(healed).toBeGreaterThanOrEqual(Math.floor((bar.maxHp * 2 * 5) / 100) - Math.ceil(bar.maxHp / 100));
     expect(healed).toBeLessThanOrEqual(Math.ceil((bar.maxHp * 2 * 5) / 100) + Math.ceil(bar.maxHp / 100));
     expect(player(sim).cash - cash0).toBeLessThan(100 * 150); // the repair cost something
+  });
+
+  it('heals a Core no faster than a War Factory, so that an army can bring it down', () => {
+    const { sim, c } = setup();
+    c.hp = 1000;
+    run(sim, 100);
+    const perSec = (HEAL_HP_COUNTED * 2) / 100;
+    expect(c.hp - 1000).toBeGreaterThanOrEqual(perSec * 4);
+    expect(c.hp - 1000).toBeLessThanOrEqual(perSec * 5);
+    // Repair mode takes the beam's place instead of adding to it.
+    const hp = c.hp;
+    sim.command(0, { t: 'config', ids: [c.id], key: 'repairing', value: true });
+    run(sim, 100);
+    expect(c.hp - hp).toBeLessThanOrEqual(perSec * 5 + perSec);
   });
 });
 

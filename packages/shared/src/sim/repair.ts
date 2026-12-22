@@ -1,7 +1,7 @@
 // Unit repairs (§9.2): a Repair Depot mends the hurt units around it, an Airpad up to 4 aircraft, for a quarter of a
 // unit's price per full repair. Nobody is mended in the middle of a fight: a unit has to be out of combat, the same
-// rule as a veteran's self-repair (§11.5).
-import { BUILD, UNIT_REPAIR } from '../data/constants';
+// rule as a veteran's self-repair (§11.5). Structures do heal under fire, but a big one no faster than a War Factory.
+import { BUILD, HEAL_HP_COUNTED, UNIT_REPAIR } from '../data/constants';
 import { structureDef, unitDef } from '../data/registry';
 import type { MaterialId } from '../data/types';
 import { MILLI, SUB_PER_TILE, secToTicks } from '../math/fixed';
@@ -13,6 +13,11 @@ import { dist2ToRect } from './targeting';
 import type { Structure, Unit, World } from './types';
 import { outOfCombat } from './veterancy';
 import { teamOf, vox } from './world';
+
+/** The HP that percentage healing of a structure counts with. */
+export function healBase(s: Structure): number {
+  return Math.min(s.maxHp, HEAL_HP_COUNTED);
+}
 
 /** Does this structure mend units like `u` (its own team's, the right kind)? */
 export function mends(world: World, s: Structure, u: Unit): boolean {

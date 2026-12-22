@@ -12,7 +12,7 @@ import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { inBuildArea, PLACE_NO_GRID, touchesGrid, validatePlacement } from '../sim/buildarea';
-import { needsGrid, nodeReaches, isOreDrill } from '../sim/placerules';
+import { footprintOf, needsGrid, nodeReaches, isOreDrill } from '../sim/placerules';
 import type { Structure, World } from '../sim/types';
 import { teamSeesStructure } from '../sim/vision/query';
 import { areEnemies, teamPlanTiles } from '../sim/world';
@@ -72,7 +72,7 @@ function gridReady(world: World, pid: number, nodes: Structure[], tx: number, ty
  * Does the bot's team know about the structure occupying a tile? Own and allied structures always; others only
  * while seen or remembered as a ghost. Unknown ones are invisible to the bot's planning, as to a human's.
  */
-function knownOccupant(world: World, pid: number, id: number): boolean {
+export function knownOccupant(world: World, pid: number, id: number): boolean {
   const s = world.structures.get(id);
   if (!s) return true;
   if (s.owner >= 0 && !areEnemies(world, pid, s.owner)) return true;
@@ -194,6 +194,15 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
     }
   }
   return { spot: null, why: gridBlocked ? 'grid' : 'none' };
+}
+
+/** Can `defId` go up again on a spot it stood on before (a Rebuild Ghost, §10.4), as far as the bot knows? */
+export function spotOpen(world: World, pid: number, defId: string, at: Spot, blocked?: TileSet): boolean {
+  const d = structureDef(defId);
+  const [w, h] = footprintOf(d, at.rot);
+  if (!footprintClear(world, pid, teamPlanTiles(world, world.players[pid].team), at.tx, at.ty, w, h, 0, blocked)) return false;
+  if (!validatePlacement(world, pid, defId, at.tx, at.ty, at.rot, hiddenIn(world, pid, at.tx, at.ty, w, h)).ok) return false;
+  return !needsGrid(d) || gridReady(world, pid, ownNodes(world, pid), at.tx, at.ty, w, h);
 }
 
 /**

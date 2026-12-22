@@ -2,7 +2,7 @@
 // one for air), vehicle tile reservations, infantry sub-cell masks, deterministic push-apart separation
 // (heavier/moving units shove lighter/idle ones; air only soft-separates) and crushing.
 import { COMBAT, MOVEMENT } from '../../data/constants';
-import { SUB_PER_TILE, isqrt, tilesToSub } from '../../math/fixed';
+import { HALF_TILE, SUB_PER_TILE, isqrt, tilesToSub } from '../../math/fixed';
 import { cosInt, sinInt } from '../../math/trig';
 import { damageEntity } from '../damage';
 import type { Unit, World } from '../types';
@@ -14,12 +14,15 @@ import { groundMoveOf } from './planner';
 import type { NavLayer, NavState, NavWorld } from './types';
 // Imported constants snapshotted into module locals (hot loops; avoids live-binding getters).
 const L_SUB_PER_TILE = SUB_PER_TILE;
+const L_HALF_TILE = HALF_TILE;
 const L_AIR_SEP_PCT = MOVEMENT.airSeparationPct;
 const L_DODGE_PCT = COMBAT.crushDodgePct;
 
 const ents: Unit[] = [];
 let nxt = new Int32Array(1024);
 const SEP_MAX = tilesToSub(MOVEMENT.separationMaxTiles);
+/** A parked vehicle takes up every tile whose center is this close to its edge (a T3 unit: the four around it too). */
+const PARK_REACH = tilesToSub(0.23);
 
 export function layerFor(world: World, nav: NavWorld, u: Unit): NavLayer | null {
   const m = groundMoveOf(u);
@@ -46,6 +49,32 @@ export function prepass(world: World, nav: NavWorld): void {
         nav.slotMask[t] = 0;
       }
       nav.slotMask[t] |= 1 << u.subcell;
+    }
+  }
+}
+
+/**
+ * Mark the tiles taken up by ground vehicles that stand still, before this tick's paths are served: paths lead around
+ * them where there is room (D-NAV-13). Derived from the world alone, so a restored match plans the same paths.
+ */
+export function markParked(world: World, nav: NavWorld): void {
+  const tick = world.tick;
+  const W = nav.w;
+  for (const u of world.units.values()) {
+    if (u.inside || u.hp <= 0 || u.burrowed) continue;
+    const mi = moveInfo(u.def);
+    if (!mi.vehicle || (isActive(u) && !u.deployed && u.speed > 0)) continue;
+    const t = tileOfSub(nav, u.x, u.y);
+    nav.parkTick[t] = tick;
+    const tx = t % W;
+    const ty = (t - tx) / W;
+    const r = mi.radius + PARK_REACH;
+    for (let y = Math.max(0, ty - 1); y <= ty + 1 && y < nav.h; y++) {
+      for (let x = Math.max(0, tx - 1); x <= tx + 1 && x < W; x++) {
+        const dx = x * L_SUB_PER_TILE + L_HALF_TILE - u.x;
+        const dy = y * L_SUB_PER_TILE + L_HALF_TILE - u.y;
+        if (dx * dx + dy * dy < r * r) nav.parkTick[y * W + x] = tick;
+      }
     }
   }
 }

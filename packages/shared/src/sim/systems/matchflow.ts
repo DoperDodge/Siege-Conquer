@@ -33,8 +33,11 @@ export function enemySpacing(world: World): number {
 }
 
 // ------------------------------------------------------------------------------------------ landing validity (§4.2)
-/** True if a 4×4 core can land with its top-left at (tx, ty), ignoring spacing to other picks. */
-export function isLandable(world: World, tx: number, ty: number): boolean {
+/**
+ * True if a 4×4 core can land with its top-left at (tx, ty), ignoring spacing to other picks. `known` limits what is in
+ * the way to the structures somebody knows of (bots plan with what their team has seen).
+ */
+export function isLandable(world: World, tx: number, ty: number, known?: (id: number) => boolean): boolean {
   const { width: W, height: H } = world.map;
   if (tx < DROP_EDGE_MARGIN || ty < DROP_EDGE_MARGIN || tx + CORE_SIZE > W - DROP_EDGE_MARGIN || ty + CORE_SIZE > H - DROP_EDGE_MARGIN) return false;
   for (let y = ty; y < ty + CORE_SIZE; y++) {
@@ -42,7 +45,7 @@ export function isLandable(world: World, tx: number, ty: number): boolean {
       const i = y * W + x;
       const t = TERRAIN[world.map.terrain[i]];
       if (!t.landable) return false;
-      if (world.occ[i]) return false;
+      if (world.occ[i] && (!known || known(world.occ[i]))) return false;
     }
   }
   // Neutral exclusion (map sites + aetherite handled as sites; not Derelict bases) and no-drop zones.

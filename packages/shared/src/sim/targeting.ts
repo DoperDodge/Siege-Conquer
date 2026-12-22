@@ -12,7 +12,7 @@ import { COMBAT } from '../data/constants';
 import { DAMAGE_MATRIX } from '../data/damage';
 import { structureDef, unitDef } from '../data/registry';
 import type { WeaponDef } from '../data/types';
-import { isqrt, SUB_PER_TILE } from '../math/fixed';
+import { SUB_PER_TILE } from '../math/fixed';
 import { armorOf, isDamageable } from './damage';
 import { forUnitsInRadius } from './spatial';
 import { hasStatus } from './status';
@@ -113,18 +113,38 @@ export function dist2ToRect(x: number, y: number, s: Structure): number {
   return dx * dx + dy * dy;
 }
 
-/** Position an attacker shoots from (garrisoned units fire from their building). */
-export function firePos(world: World, attacker: Entity): { x: number; y: number } {
-  if (attacker.kind === 'unit' && attacker.inside) {
-    const g = world.structures.get(attacker.inside);
-    if (g) return { x: g.x, y: g.y };
-  }
-  return { x: attacker.x, y: attacker.y };
+/** The building an attacker shoots from: a turret itself, or the one a garrisoned unit is in. */
+function platformOf(world: World, attacker: Entity): Structure | undefined {
+  if (attacker.kind === 'structure') return attacker;
+  return attacker.inside ? world.structures.get(attacker.inside) : undefined;
 }
 
-/** Distance (sub-units) from the attacker's center to the target (closest footprint point for structures). */
-export function distToTarget(attacker: Entity, target: Entity): number {
-  return isqrt(dist2ToTarget(attacker.x, attacker.y, target));
+/** Position an attacker shoots from (garrisoned units fire from their building). */
+export function firePos(world: World, attacker: Entity): { x: number; y: number } {
+  const p = platformOf(world, attacker) ?? attacker;
+  return { x: p.x, y: p.y };
+}
+
+/** Squared gap between two footprints (0 if they touch). */
+function gap2(a: Structure, b: Structure): number {
+  const dx = Math.max(0, b.tx - a.tx - a.w, a.tx - b.tx - b.w) * SUB_PER_TILE;
+  const dy = Math.max(0, b.ty - a.ty - a.h, a.ty - b.ty - b.h) * SUB_PER_TILE;
+  return dx * dx + dy * dy;
+}
+
+/**
+ * Squared distance between an attacker and its target, the same both ways: a building counts from the edge of its
+ * footprint whether it shoots or is shot at (D-COMBAT-13).
+ */
+function apart2(world: World, attacker: Entity, target: Entity): number {
+  const from = platformOf(world, attacker);
+  if (!from) return dist2ToTarget(attacker.x, attacker.y, target);
+  return target.kind === 'unit' ? dist2ToRect(target.x, target.y, from) : gap2(from, target);
+}
+
+/** How far around its center to look for targets within `radiusSub` of a building's edge (its corners included). */
+export function fromEdge(s: Structure, radiusSub: number): number {
+  return radiusSub + ((Math.max(s.w, s.h) * SUB_PER_TILE * 3) >> 2);
 }
 
 function tileOf(world: World, x: number, y: number): number {
@@ -145,7 +165,7 @@ export function highGroundBonusSub(world: World, ax: number, ay: number, target:
 /** Is the target within [minRange, range] of this weapon? */
 export function inWeaponRange(world: World, attacker: Entity, w: WeaponDef, target: Entity): boolean {
   const p = firePos(world, attacker);
-  const d2 = dist2ToTarget(p.x, p.y, target);
+  const d2 = apart2(world, attacker, target);
   const r = weaponRangeSub(world, attacker, w) + highGroundBonusSub(world, p.x, p.y, target) + reachPad(attacker, w);
   if (d2 > r * r) return false;
   if (w.minRange) {
@@ -157,10 +177,10 @@ export function inWeaponRange(world: World, attacker: Entity, w: WeaponDef, targ
 
 /** Is a ground point within [minRange, range] of this weapon? */
 export function pointInWeaponRange(world: World, attacker: Entity, w: WeaponDef, x: number, y: number): boolean {
-  const p = firePos(world, attacker);
-  const dx = x - p.x;
-  const dy = y - p.y;
-  const d2 = dx * dx + dy * dy;
+  const from = platformOf(world, attacker);
+  const dx = x - attacker.x;
+  const dy = y - attacker.y;
+  const d2 = from ? dist2ToRect(x, y, from) : dx * dx + dy * dy;
   const r = weaponRangeSub(world, attacker, w) + reachPad(attacker, w);
   if (d2 > r * r) return false;
   if (w.minRange) {

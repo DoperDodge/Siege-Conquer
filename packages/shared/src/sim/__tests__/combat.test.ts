@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { DEFENSES } from '../../data/constants';
+import { DEFENSES, HEAL_HP_COUNTED } from '../../data/constants';
+import { allStructureDefs, structureDef } from '../../data/registry';
 import { T } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { applyStatus, canAct, hasStatus, statusSpeedPct, statusStacks } from '../status';
 import { placeBuilt } from '../systems/construction';
-import { findTarget } from '../targeting';
+import { findTarget, inWeaponRange, weaponRangeSub, weaponsOf } from '../targeting';
 import type { SimEvent, Unit, World } from '../types';
-import { spawnUnit } from '../world';
+import { addStructure, spawnUnit } from '../world';
 import { benchCommander, collect, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from './helpers';
 
 /** An open field far from both cores (P0 core at 60,60; P1 at 190,190). */
@@ -195,6 +196,20 @@ describe('combat: turrets & defenses (§10.2)', () => {
     expect(lost[2]).toBe(15); // 13 × 1.2
   });
 
+  it('an Arc Coil hits the Battle Tank that shoots at it: both reach 6 tiles', () => {
+    const { sim, w } = setup();
+    benchCommander(w, 0);
+    const c = w.structures.get(player(sim).coreId)!;
+    const coil = wire(w, placeBuilt(w, 'arc_coil', 0, c.tx + 6, c.ty));
+    const tank = spawnUnit(w, 'battle_tank', 1, 0, 0);
+    placeUnit(tank, c.tx + 15, c.ty);
+    see(w);
+    sim.command(1, { t: 'attack', units: [tank.id], target: coil.id });
+    run(sim, 12 * 20);
+    expect(coil.hp).toBeLessThan(coil.maxHp);
+    expect(tank.hp).toBeLessThan(tank.maxHp);
+  });
+
   it('Railgun charges, then pierces every enemy on the line', () => {
     const { sim, w } = setup();
     const c = w.structures.get(player(sim).coreId)!;
@@ -279,6 +294,21 @@ describe('combat: turrets & defenses (§10.2)', () => {
     expect(wall.hp).toBe(100 + 2 * Math.floor((wall.maxHp * 8) / 100));
   });
 
+  it('several Menders don\'t add up, and a Core heals like a War Factory', () => {
+    const { sim, w } = setup();
+    benchCommander(w);
+    const c = w.structures.get(player(sim).coreId)!;
+    for (const dy of [0, 1, 2, 3]) wire(w, placeBuilt(w, 'mender', 0, c.tx + 4, c.ty + dy));
+    const wall = placeBuilt(w, 'copper_wall', 0, c.tx + 6, c.ty);
+    wall.hp = 100;
+    c.hp = 1000;
+    run(sim, 1);
+    expect(wall.hp).toBe(100 + Math.floor((wall.maxHp * 8) / 100));
+    expect(c.hp).toBe(1000 + (HEAL_HP_COUNTED * 8) / 100);
+    run(sim, 60);
+    expect(c.hp).toBe(1000 + 2 * ((HEAL_HP_COUNTED * 8) / 100));
+  });
+
   it('landmines ignore friends and blow up under enemy ground units', () => {
     const { sim, w } = setup();
     const mine = placeBuilt(w, 'landmine', 0, FX, FY);
@@ -358,6 +388,53 @@ describe('status effects (§11.7)', () => {
 });
 
 describe('targeting', () => {
+  it('every turret reaches its full range from the edge of its footprint, on all sides', () => {
+    const { w } = setup();
+    w.map.elevation.fill(0); // no high-ground bonus
+    const u = unitAt(w, 'battle_tank', 1, FX, FY);
+    const jet = unitAt(w, 'gunship', 1, FX, FY);
+    for (const d of allStructureDefs()) {
+      if (!d.turret) continue;
+      const s = addStructure(w, d.id, 0, FX, FY, 0, 'active');
+      const g = d.turret.targetsGround ? u : jet;
+      const r = weaponRangeSub(w, s, d.turret);
+      const at = (x: number, y: number): boolean => {
+        g.x = x;
+        g.y = y;
+        return inWeaponRange(w, s, d.turret!, g);
+      };
+      const [x0, y0, x1, y1] = [s.tx * SUB_PER_TILE, s.ty * SUB_PER_TILE, (s.tx + s.w) * SUB_PER_TILE, (s.ty + s.h) * SUB_PER_TILE];
+      expect([d.id, at(x1 + r - 9, s.y), at(x0 - r + 9, s.y), at(s.x, y1 + r - 9), at(s.x, y0 - r + 9)]).toEqual([d.id, true, true, true, true]);
+      expect([d.id, at(x1 + r + 9, s.y), at(x0 - r - 9, s.y), at(s.x, y1 + r + 9), at(s.x, y0 - r - 9)]).toEqual([d.id, false, false, false, false]);
+      w.structures.delete(s.id);
+    }
+  });
+
+  it('distance is the same both ways: whoever has the same range can hit back', () => {
+    const { w } = setup();
+    const coil = addStructure(w, 'arc_coil', 0, FX, FY, 0, 'active');
+    const tank = unitAt(w, 'battle_tank', 1, FX, FY);
+    const [mine, theirs] = [structureDef('arc_coil').turret!, weaponsOf(tank)[0]];
+    expect(theirs.range).toBe(mine.range);
+    let hits = 0;
+    for (let dy = -9; dy <= 9; dy++) {
+      for (let dx = -9; dx <= 9; dx++) {
+        placeUnit(tank, FX + dx, FY + dy);
+        const hit = inWeaponRange(w, tank, theirs, coil);
+        expect([dx, dy, inWeaponRange(w, coil, mine, tank)]).toEqual([dx, dy, hit]);
+        if (hit) hits++;
+      }
+    }
+    expect(hits).toBeGreaterThan(100);
+    // Building against building: the gap between the two.
+    const near = addStructure(w, 'arc_coil', 1, FX + 8, FY, 0, 'active');
+    const far = addStructure(w, 'arc_coil', 1, FX + 9, FY + 4, 0, 'active');
+    expect(inWeaponRange(w, coil, mine, near)).toBe(true);
+    expect(inWeaponRange(w, near, mine, coil)).toBe(true);
+    expect(inWeaponRange(w, coil, mine, far)).toBe(false);
+    expect(inWeaponRange(w, far, mine, coil)).toBe(false);
+  });
+
   it('findTarget prefers armed units, then honors the turret priority', () => {
     const { w } = setup();
     const t = unitAt(w, 'rifleman', 0, FX, FY);

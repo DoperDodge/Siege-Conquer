@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, ringImage, stringImage } from '../shapes';
+import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, reachOutline, ringImage, stringImage } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -149,6 +149,33 @@ describe('circleOutline', () => {
     for (let k = -3; k <= 3; k++) if (dotted.px[(r + d + k) * dotted.w + r + d - k] !== TRANSPARENT || dotted.px[(r + d + k) * dotted.w + r + d - k + 1] !== TRANSPARENT) diag++;
     expect(diag).toBeGreaterThan(0);
     expect(count(solid.px)).toBe(circleOutline(r).length / 2);
+  });
+});
+
+describe('reachOutline', () => {
+  it('is a closed loop of unique points r px around a box', () => {
+    for (const [w, h, r] of [
+      [16, 16, 80],
+      [32, 32, 96],
+      [48, 48, 256],
+      [48, 32, 5],
+      [1, 1, 7],
+    ]) {
+      const o = reachOutline(w, h, r);
+      const n = o.length / 2;
+      const keys = new Set<string>();
+      for (let i = 0; i < n; i++) {
+        const [x, y] = [o[2 * i], o[2 * i + 1]];
+        keys.add(`${x},${y}`);
+        const off = (v: number, size: number) => Math.max(0, -v, v - (size - 1));
+        expect(Math.abs(Math.hypot(off(x, w), off(y, h)) - r)).toBeLessThan(1);
+        const j = (i + 1) % n;
+        expect(Math.max(Math.abs(o[2 * j] - x), Math.abs(o[2 * j + 1] - y))).toBe(1);
+      }
+      expect(keys.size).toBe(n);
+      expect(n).toBe(circleOutline(r).length / 2 + 2 * (w - 1) + 2 * (h - 1));
+    }
+    expect([...reachOutline(1, 1, 7)]).toEqual([...circleOutline(7)]);
   });
 });
 

@@ -109,6 +109,39 @@ export function circleOutline(r: number): Int16Array {
   return out;
 }
 
+const reachCache = new Map<string, Int16Array>();
+
+/**
+ * Outline of everything within r px of a w×h box whose top-left pixel is (0, 0): a circle's quarters at the corners,
+ * straight sides between them. Points in the order of `circleOutline`, without duplicates. Cached.
+ */
+export function reachOutline(w: number, h: number, r: number): Int16Array {
+  const key = `${w},${h},${r}`;
+  const hit = reachCache.get(key);
+  if (hit) return hit;
+  const c = circleOutline(r);
+  const pts: number[] = [];
+  let px = 0;
+  let py = 0;
+  const to = (x: number, y: number, last: boolean) => {
+    while (pts.length && Math.max(Math.abs(x - px), Math.abs(y - py)) > 1) {
+      px += Math.sign(x - px);
+      py += Math.sign(y - py);
+      pts.push(px, py);
+    }
+    if (last) return;
+    pts.push(x, y);
+    px = x;
+    py = y;
+  };
+  for (let i = 0; i < c.length; i += 2) to(c[i] + (c[i] >= 0 ? w - 1 : 0), c[i + 1] + (c[i + 1] >= 0 ? h - 1 : 0), false);
+  to(pts[0], pts[1], true); // the side that closes the loop
+  const out = Int16Array.from(pts);
+  if (reachCache.size > 64) reachCache.clear();
+  reachCache.set(key, out);
+  return out;
+}
+
 /**
  * A `thick`-px ring of outer radius r around (cx, cy) as horizontal runs (two per row through the hole, one across
  * the top and bottom rows): every pixel whose centre lies between radii r − thick + ½ and r + ½. Gap-free at the

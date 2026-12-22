@@ -25,6 +25,9 @@ const L_TURN_IN_PLACE = MOVEMENT.turnInPlaceAbove;
 const L_RESERVE_WAIT = MOVEMENT.reserveWaitTicks;
 const L_STUCK_TICKS = MOVEMENT.stuckRepathTicks;
 const L_MAX_REPATHS = MOVEMENT.maxRepaths;
+const L_DETOUR_AFTER = MOVEMENT.detourAfterTicks;
+const L_DETOUR_EVERY = MOVEMENT.detourEveryTicks;
+const L_DETOUR_LOOK = MOVEMENT.detourLookTiles;
 const L_SKIP_LOOKAHEAD = SKIP_LOOKAHEAD;
 const L_REFINE_AHEAD = REFINE_AHEAD;
 const L_FLOW_LOOKAHEAD = FLOW_LOOKAHEAD;
@@ -38,6 +41,8 @@ export const SLOT_DY = [0, -1024, -1024, 1024, 1024];
 const DIAG_OK = 0;
 const BLOCKED = 1;
 const WAITING = 2;
+/** Waiting for a tile taken up by a parked vehicle. */
+const PARKED = 3;
 
 // ------------------------------------------------------------------------------------------ helpers
 function canEnter(world: World, nav: NavWorld, layer: NavLayer, tk: number, from: number, to: number): boolean {
@@ -65,7 +70,7 @@ function groundSpeed(nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tile
 /**
  * Move by (mx, my) with tile collision: blocked tiles are never entered; a blocked diagonal slides along
  * one axis. Vehicles reserve the tile they enter (§21.6, C&C-style) and wait briefly if another vehicle
- * holds it. Returns DIAG_OK (moved), BLOCKED or WAITING.
+ * holds it. Returns DIAG_OK (moved), BLOCKED, WAITING or PARKED.
  */
 export function tryMove(world: World, nav: NavWorld, u: Unit, st: NavState | null, mi: MoveInfo, layer: NavLayer, tk: number, mx: number, my: number, selfPropelled: boolean): number {
   const maxX = nav.w * L_SUB_PER_TILE - 1;
@@ -97,7 +102,7 @@ export function tryMove(world: World, nav: NavWorld, u: Unit, st: NavState | nul
       st.waitTicks++;
       u.vx = 0;
       u.vy = 0;
-      return WAITING;
+      return nav.parkTick[to] === world.tick ? PARKED : WAITING;
     }
     nav.resvTick[to] = world.tick;
     nav.resvId[to] = u.id;
@@ -247,7 +252,14 @@ function smoothPath(world: World, nav: NavWorld, u: Unit, layer: NavLayer, tk: n
   }
 }
 
-/** Steering target for path mode; returns false if the unit must wait for refinement. */
+/** Does the path run into a parked vehicle within the next few tiles (not counting one at the goal itself)? */
+function parkedAhead(world: World, nav: NavWorld, u: Unit, st: NavState, path: number[]): boolean {
+  const lim = Math.min(u.pathI + L_DETOUR_LOOK, st.abs ? path.length : path.length - 1);
+  for (let j = u.pathI; j < lim; j++) if (nav.parkTick[path[j]] === world.tick) return true;
+  return false;
+}
+
+/** Steering target for path mode; returns false if the unit must wait for refinement or for a new path. */
 function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tk: number, tile: number): boolean {
   const path = u.path;
   if (!path) {
@@ -263,6 +275,8 @@ function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
         break;
       }
     }
+    // Somebody has parked on the way since it was planned: drive around them (or, without room for that, on).
+    if (world.tick >= st.detourAt && parkedAhead(world, nav, u, st, path)) return detour(world, nav, u, st);
     smoothPath(world, nav, u, layer, tk, path);
   }
   if (st.abs && path.length - u.pathI < L_REFINE_AHEAD) queueRefine(nav, u, st);
@@ -330,6 +344,12 @@ function repath(world: World, nav: NavWorld, u: Unit, st: NavState): boolean {
   return false;
 }
 
+/** Look for a way around parked vehicles, now and then only: where there is none the unit pushes through. */
+function detour(world: World, nav: NavWorld, u: Unit, st: NavState): boolean {
+  st.detourAt = world.tick + L_DETOUR_EVERY;
+  return repath(world, nav, u, st);
+}
+
 /** One tick of ground movement for an active, served unit. Returns true if it moved. */
 export function moveGround(world: World, nav: NavWorld, u: Unit, st: NavState, mi: MoveInfo, layer: NavLayer, tk: number): boolean {
   const tile = tileOfSub(nav, u.x, u.y);
@@ -371,6 +391,7 @@ export function moveGround(world: World, nav: NavWorld, u: Unit, st: NavState, m
     if (++u.stuckTicks >= L_STUCK_TICKS) onStuck(world, nav, u, st, mi, layer, tk, d2g);
     return false;
   }
+  if (r === PARKED && st.waitTicks >= L_DETOUR_AFTER && world.tick >= st.detourAt) return detour(world, nav, u, st);
   if (r === DIAG_OK) u.stuckTicks = 0;
   return r === DIAG_OK;
 }

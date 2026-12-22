@@ -14,6 +14,8 @@ export const ENTRANCE_SPLIT = 6;
 
 /** Step cost of an orthogonal move = COST_BASE / speedPct (grass 100% → 100). */
 export const COST_BASE = 10000;
+/** The same for one tile of open ground (grass). */
+export const COST_PER_TILE = 100;
 /** Diagonal multiplier √2 ≈ 181/128. */
 export const DIAG_NUM = 181;
 export const DIAG_DEN = 128;

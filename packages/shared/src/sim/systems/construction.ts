@@ -13,6 +13,7 @@ import { SUB_PER_TILE } from '../../math/fixed';
 import { footprintInArea, updateBuildAreas, validatePlacement } from '../buildarea';
 import { issueMove, isMoving, moveClassOf, nearestPassable, stopMoving } from '../nav';
 import { needsGrid, nodeReaches, rectsTouch } from '../placerules';
+import { healBase } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
@@ -488,7 +489,7 @@ function tickRepair(world: World, s: Structure): void {
 }
 
 /**
- * Heal 1% of max HP, paying pro rata 25% of the structure's cost per full repair (repair mode every 0.5 s,
+ * Heal 1% of max HP (`healBase`: at most a War Factory's), paying pro rata 25% of the structure's cost per full repair (repair mode every 0.5 s,
  * the commander's auto-repair, §7.2). Returns false when nothing was healed (full, not active, broke).
  */
 export function repairStep(world: World, s: Structure): boolean {
@@ -498,7 +499,7 @@ export function repairStep(world: World, s: Structure): boolean {
     return false;
   }
   const p = world.players[s.owner];
-  const heal = Math.max(1, Math.min(s.maxHp - s.hp, Math.ceil(s.maxHp / 100)));
+  const heal = Math.max(1, Math.min(s.maxHp - s.hp, Math.ceil(healBase(s) / 100)));
   const full = costFor(world, p, 'structure', structureDef(s.def));
   // 25% of the structure's cost per full repair, pro rata.
   const cash = Math.floor((full.cash * heal) / (s.maxHp * 4));

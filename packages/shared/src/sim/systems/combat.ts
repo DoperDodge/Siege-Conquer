@@ -14,10 +14,10 @@ import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { atan2Int } from '../../math/trig';
 import { damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { mainSatisfaction, satisfactionOf } from '../grid';
-import { mendTick } from '../repair';
+import { healBase, mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, statusTick } from '../status';
-import { dist2ToRect, findTarget, firePos, inWeaponRange, isAirborne, isValidTarget, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
+import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
 import { modifyStat } from '../traits';
 import type { Entity, Projectile, Structure, Unit, World } from '../types';
 import { rankDamagePct } from '../veterancy';
@@ -387,7 +387,7 @@ function turretTick(world: World, s: Structure, d: StructureDef): void {
     }
   }
   if (!t && (world.tick + s.id) % COMBAT.turretScanTicks === 0) {
-    const r = weaponRangeSub(world, s, w) + COMBAT.highGroundRangeBonus * SUB_PER_TILE;
+    const r = fromEdge(s, weaponRangeSub(world, s, w) + COMBAT.highGroundRangeBonus * SUB_PER_TILE);
     t = findTarget(world, s, s.x, s.y, r, s.targeting, (e) => weaponCanHit(w, e) && inWeaponRange(world, s, w, e));
     s.targetId = t ? t.id : 0;
   }
@@ -482,7 +482,10 @@ function regen(fx: Record<string, any>, key: string, perSec: number, sat: number
   return add;
 }
 
-/** Mender: heals own structures within radius 6 by 8% max HP every 3 s (× power satisfaction). */
+/**
+ * Mender: heals own structures within radius 6 by 8% max HP every 3 s (× power satisfaction). A structure takes one
+ * pulse every 3 s, however many Menders are around it.
+ */
 function menderTick(world: World, s: Structure): void {
   if (s.owner < 0 || s.derelict) return;
   const sat = satisfactionOf(world, s);
@@ -506,7 +509,9 @@ function menderTick(world: World, s: Structure): void {
       const o = world.structures.get(id);
       if (!o || o.owner !== s.owner || o.state !== 'active' || o.hp <= 0 || o.hp >= o.maxHp) continue;
       if (dist2ToRect(s.x, s.y, o) > r * r) continue;
-      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((o.maxHp * DEFENSES.menderHealPct) / 100)));
+      if (o.fx.mendedAt !== undefined && world.tick - o.fx.mendedAt < DEFENSES.menderIntervalSec * 20) continue;
+      o.fx.mendedAt = world.tick;
+      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((healBase(o) * DEFENSES.menderHealPct) / 100)));
       healed = true;
     }
   }

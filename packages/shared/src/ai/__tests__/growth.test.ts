@@ -1,0 +1,192 @@
+// How a bot grows after its opening (§24 Build), what it pays for it, and what troops and turrets are worth in a fight (§24 Army).
+import { describe, expect, it } from 'vitest';
+import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
+import { structureDef, unitDef } from '../../data/registry';
+import { MILLI, TICK_RATE } from '../../math/fixed';
+import { benchCommander, core, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { placeBuilt } from '../../sim/systems/construction';
+import type { Structure } from '../../sim/types';
+import { exchangePrice } from '../../sim/systems/economy';
+import { armyValue, dpsOf, fightLossPct, isArmyDef, strength, turretDps, turretDpsOn, turretWorth } from '../army';
+import { billFor } from '../growth';
+import { army, botSim, peek } from './helpers';
+
+const T = TICK_RATE;
+
+describe('billFor', () => {
+  const lab = { cash: 2_500_000, mats: { steel: 100_000, silicon: 60_000 } };
+
+  it('is just the cash when the Bank has the materials', () => {
+    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, true)).toEqual({ cash: 2_500_000, buy: [] });
+    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, false)).toEqual({ cash: 2_500_000, buy: [] });
+  });
+
+  it('adds what the missing materials cost on the Exchange, in whole units', () => {
+    const bill = billFor(lab, { steel: 40_500, silicon: 0 }, true)!;
+    expect(bill.buy).toEqual([
+      ['steel', 60],
+      ['silicon', 60],
+    ]);
+    expect(bill.cash).toBe(2_500_000 + 60 * exchangePrice('steel', true)! + 60 * exchangePrice('silicon', true)!);
+  });
+
+  it('treats materials owed to something else as missing', () => {
+    expect(billFor(lab, { steel: -20_000, silicon: 60_000 }, true)!.buy).toEqual([['steel', 100]]);
+  });
+
+  it('has no price for what nobody sells, or without an Exchange', () => {
+    expect(billFor({ cash: 0, mats: { aetherite: 1000 } }, { aetherite: 0 }, true)).toBeNull();
+    expect(billFor(lab, { steel: 0, silicon: 60_000 }, false)).toBeNull();
+  });
+});
+
+describe('growing', () => {
+  /** A bot 8 minutes into a match with its opening and the first steps of the growth list standing, and `income` $ a second. */
+  function settled(income: number, level: BotLevel = 'normal') {
+    const { sim, bot } = botSim(level, 0, { factions: ['voltwrights', 'starfall'] });
+    const w = sim.world;
+    weaponsFree(w);
+    benchCommander(w, 0);
+    w.touchdownTick = w.tick - 8 * 60 * T;
+    const c = core(sim, 0);
+    const at = (def: string, dx: number, dy: number) => wire(w, placeBuilt(w, def, 0, c.tx + dx, c.ty + dy));
+    at('refinery', -8, -4);
+    at('refinery', -8, 2);
+    at('barracks', 8, -5);
+    at('barracks', 11, -5);
+    at('war_factory', 8, 1);
+    at('war_factory', 12, 1);
+    at('exchange', 0, -5);
+    at('comms_array', 4, -5);
+    at('guardian_bay', -4, 9);
+    at('locator_array', 0, 9);
+    at('repair_depot', 5, 9);
+    for (let i = 0; i < 4; i++) at('spark', 16, -4 + 3 * i);
+    for (let i = 0; i < 10; i++) at('wind_turbine', -14 + 3 * i, -12);
+    const p = player(sim);
+    p.cash = 500 * MILLI;
+    p.stats.cashEarned = 20_000 * MILLI;
+    /** Play on for `sec` seconds; `each` runs once a second. */
+    const play = (sec: number, each: () => void = () => {}) => {
+      for (let i = 0; i < sec; i++) {
+        p.cash += income * MILLI;
+        p.stats.cashEarned += income * MILLI;
+        each();
+        run(sim, T);
+      }
+    };
+    const has = (def: string): Structure | undefined => [...w.structures.values()].find((s) => s.owner === 0 && s.def === def);
+    return { sim, bot: peek(bot), w, play, has };
+  }
+
+  it('puts a share of its income aside, so that an army that dies as fast as it is built can\'t eat all of it', () => {
+    const { w, bot, play, has } = settled(60);
+    let fallen = 0;
+    const grind = () => {
+      for (const u of w.units.values()) {
+        if (u.owner !== 0 || !isArmyDef(unitDef(u.def))) continue;
+        u.hp = 0;
+        fallen++;
+      }
+    };
+    play(60, grind);
+    expect(has('tech_lab')).toBeUndefined();
+    expect(bot.fund).toBeGreaterThan((60 * 60 * MILLI * BOT_LEVELS.normal.growthPct * 80) / 10_000);
+    // The Tech Lab and what its steel and silicon cost come to about $3,600: four minutes at a quarter of $60 a second.
+    play(240, grind);
+    expect(has('tech_lab')).toBeDefined();
+    expect(fallen).toBeGreaterThan(30);
+  });
+
+  it('keeps its savings through a raid', () => {
+    const { sim, w, bot, play } = settled(60);
+    play(60);
+    const saved = bot.fund;
+    expect(saved).toBeGreaterThan(0);
+    const c = core(sim, 0);
+    const [raider] = army(sim, 1, 'harvester', 1, c.tx + 10, c.ty + 7);
+    raider.maxHp = raider.hp = 1_000_000;
+    play(10);
+    expect(bot.threat).not.toBeNull();
+    expect(bot.fund).toBeGreaterThanOrEqual(saved);
+    expect(w.structures.has(c.id)).toBe(true);
+  });
+});
+
+describe('what an army is worth', () => {
+  it('counts fighters only', () => {
+    for (const id of ['rifleman', 'battle_tank', 'artillery_truck', 'gunship']) expect(isArmyDef(unitDef(id)), id).toBe(true);
+    for (const id of ['harvester', 'constructor_drone', 'engineer', 'warden_mech', 'commander_t1']) expect(isArmyDef(unitDef(id)), id).toBe(false);
+  });
+
+  it('is its price, whatever shape it is in; its strength fades with its HP, slower than the HP', () => {
+    const sim = testSim();
+    const [p] = sim.world.players;
+    const tanks = army(sim, 0, 'battle_tank', 4, 70, 70);
+    const whole = armyValue(sim.world, p, tanks);
+    expect(whole).toBe(4 * unitDef('battle_tank').cost.cash!);
+    expect(strength(sim.world, p, tanks)).toBe(whole);
+    for (const u of tanks) u.hp = u.maxHp / 4;
+    expect(armyValue(sim.world, p, tanks)).toBe(whole);
+    expect(strength(sim.world, p, tanks)).toBe(whole / 2);
+  });
+
+  it('counts its guns by what they do to the armor in front of them', () => {
+    const sim = testSim();
+    const rifles = army(sim, 0, 'rifleman', 10, 70, 70);
+    expect(dpsOf(rifles, 'infantry')).toBe(100);
+    expect(dpsOf(rifles, 'structure')).toBe(20); // 5 × 25% = 1 a shot
+    expect(dpsOf(army(sim, 0, 'engineer', 2, 60, 80), 'infantry')).toBe(0);
+  });
+});
+
+describe('what a fight costs (Lanchester)', () => {
+  it('little against a weaker force, everything against an equal one', () => {
+    expect(fightLossPct(0)).toBe(0);
+    expect(fightLossPct(50)).toBe(14);
+    expect(fightLossPct(80)).toBe(40);
+    expect(fightLossPct(100)).toBe(100);
+    expect(fightLossPct(250)).toBe(100);
+  });
+});
+
+describe('what a turret is worth', () => {
+  it('knows which turrets reach the ground and which the air', () => {
+    expect(turretWorth('spark')).toBeGreaterThan(0);
+    expect(turretWorth('flak_array')).toBe(0);
+    expect(turretWorth('flak_array', true)).toBeGreaterThan(0);
+    expect(turretWorth('plasma_mortar', true)).toBe(0);
+    expect(turretWorth('barracks')).toBe(0);
+  });
+
+  it('counts only against those who have to come into its reach', () => {
+    const { sim } = botSim();
+    const tanks = army(sim, 0, 'battle_tank', 4, 60, 70);
+    const rifles = army(sim, 0, 'rifleman', 8, 60, 74);
+    const jets = army(sim, 0, 'gunship', 2, 60, 78);
+    // Battle Tanks (6 tiles) shoot a Spark (5) from outside its reach; Riflemen can't.
+    expect(turretWorth('spark', false, tanks)).toBe(0);
+    expect(turretWorth('spark', false, rifles)).toBeGreaterThan(turretWorth('spark'));
+    const both = turretWorth('spark', false, [...tanks, ...rifles]);
+    expect(both).toBeGreaterThan(0);
+    expect(both).toBeLessThan(turretWorth('spark', false, rifles));
+    // Standing at the Core, everybody is in its reach.
+    expect(turretDpsOn('spark', tanks, true)).toBeGreaterThan(0);
+    // An Arc Coil (6) hits them all, foot troops the hardest.
+    expect(turretWorth('arc_coil', false, tanks)).toBeGreaterThan(0);
+    expect(turretWorth('arc_coil', false, rifles)).toBeGreaterThan(turretWorth('arc_coil', false, tanks));
+    // Flak is for aircraft only.
+    expect(turretWorth('flak_array', false, tanks)).toBe(0);
+    expect(turretWorth('flak_array', false, jets)).toBeGreaterThan(0);
+  });
+
+  it('counts splash and chains as hits on several units at once', () => {
+    const w = structureDef('plasma_mortar').turret!;
+    const single = (w.damage * 20) / w.cooldownTicks;
+    expect(turretDps('plasma_mortar')).toBe(Math.floor((single * (100 + w.splashRadius! * AI.splashPct)) / 100));
+    const s = structureDef('spark').turret!;
+    expect(turretDps('spark')).toBe(Math.floor((s.damage * 20) / s.cooldownTicks));
+    const arc = structureDef('arc_coil').turret!;
+    expect(turretDps('arc_coil')).toBeGreaterThan((2 * arc.damage * 20) / arc.cooldownTicks); // three targets, 25% less each
+  });
+});

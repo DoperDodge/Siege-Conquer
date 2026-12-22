@@ -288,7 +288,7 @@ function autoRepair(world: World, p: Player, u: Unit): void {
   const range = builderRangeSub(world, u);
   const r2 = range * range;
   let s = u.fx.repairTarget ? world.structures.get(u.fx.repairTarget) : undefined;
-  if (!s || s.owner !== p.id || s.state !== 'active' || s.hp <= 0 || s.hp >= s.maxHp || distToFootprint2(u.x, u.y, s) > r2) {
+  if (!s || s.owner !== p.id || s.state !== 'active' || s.hp <= 0 || s.hp >= s.maxHp || s.repairing || distToFootprint2(u.x, u.y, s) > r2) {
     s = undefined;
     if ((world.tick + u.id) % REPAIR_EVERY === 0) {
       let bestD = Infinity;

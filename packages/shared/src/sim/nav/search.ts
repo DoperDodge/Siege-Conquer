@@ -34,6 +34,8 @@ export interface SearchOpts {
   /** On failure, return a path to the expanded node closest to the goal. */
   partial?: boolean;
   crush?: CrushFn | null;
+  /** Extra cost of a tile taken up by a parked vehicle, or of the gap between two (0 = never mind them). */
+  parked: number;
 }
 
 export interface SearchResult {
@@ -103,6 +105,9 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
   const tk = o.tk;
   const cost = layer.cost;
   const tflags = nav.tflags;
+  const parked = o.parked;
+  const parkTick = nav.parkTick;
+  const now = world.tick;
   // Fast path: plain cost lookup; team flags / crushing only where they apply.
   const open = (i: number): number => {
     const c = cost[i];
@@ -136,7 +141,9 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
       if (d >= 4) {
         if (open(cy * W + nx) === 0 || open(ny * W + cx) === 0) continue;
         c = Math.floor((c * L_DIAG_NUM) / L_DIAG_DEN);
+        if (parked > 0 && parkTick[cy * W + nx] === now && parkTick[ny * W + cx] === now) c += parked;
       }
+      if (parked > 0 && parkTick[ni] === now && ni !== goal) c += parked;
       const ng = gc + c;
       if (seen[ni] === sid && ng >= g[ni]) continue;
       seen[ni] = sid;
@@ -259,7 +266,8 @@ export function distAt(nav: NavWorld, i: number): number {
 /**
  * Can a ground unit walk the straight segment (ax,ay)→(bx,by) (sub-units)? Walks every tile the segment
  * touches (grid traversal with exact integer comparisons); exact corner crossings need both side tiles.
- * Tiles costlier than maxCost fail (keeps smoothing from cutting through mud a path avoided).
+ * Tiles costlier than maxCost fail (keeps smoothing from cutting through mud a path avoided), and so do tiles taken
+ * up by a parked vehicle.
  */
 export function lineClear(world: World, nav: NavWorld, layer: NavLayer, tk: number, ax: number, ay: number, bx: number, by: number, maxCost: number): boolean {
   let tx = Math.floor(ax / L_SUB_PER_TILE);
@@ -302,5 +310,5 @@ function lineTileOk(world: World, nav: NavWorld, layer: NavLayer, tk: number, ma
   const i = y * nav.w + x;
   let c = layer.cost[i];
   if (c !== 0 && tk >= 0 && nav.tflags[i] !== 0 && teamBlocked(world, nav, i, tk)) c = 0;
-  return c !== 0 && c <= maxCost;
+  return c !== 0 && c <= maxCost && nav.parkTick[i] !== world.tick;
 }

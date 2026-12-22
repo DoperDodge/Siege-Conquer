@@ -13,6 +13,7 @@ import { SENTINEL_POSTS } from '../sim/royale/relics';
 import type { Player, Unit, World } from '../sim/types';
 import { tileVisible } from '../sim/visibility';
 import { teamSeesRect, teamSeesUnit } from '../sim/vision/query';
+import { type Sight, turretWorth } from './army';
 
 const T = TICK_RATE;
 const S = SUB_PER_TILE;
@@ -90,7 +91,7 @@ export interface Crew {
   /** Nothing better to do than waiting for the next wave to be big enough. */
   idle: boolean;
   send(c: Command): boolean;
-  worth(units: readonly Unit[]): number;
+  worth(units: readonly Sight[]): number;
 }
 
 const dist2 = (a: Pt, b: Pt): number => (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
@@ -146,7 +147,7 @@ function danger(c: Crew, at: Pt, air = false): number {
   let v = c.worth(foes);
   for (const t of c.turrets) {
     const w = structureDef(t.def).turret;
-    if (w && (air ? w.targetsAir : w.targetsGround) && within(t, at, w.range + 1)) v += AI.turretWorth;
+    if (w && within(t, at, w.range + 1)) v += turretWorth(t.def, air);
   }
   return v;
 }

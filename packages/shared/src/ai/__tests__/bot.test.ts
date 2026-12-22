@@ -8,6 +8,7 @@ import { validatePlacement } from '../../sim/buildarea';
 import type { Unit, World } from '../../sim/types';
 import { addStructure, spawnUnit } from '../../sim/world';
 import { benchCommander, commander, core, placeUnit, rich, run, see, testSim, weaponsFree } from '../../sim/__tests__/helpers';
+import { armyValue } from '../army';
 import { attachBots } from '../runner';
 import { army, botSim, peek } from './helpers';
 
@@ -431,6 +432,8 @@ describe('army', () => {
     const tanks = army(sim, 0, 'battle_tank', 8, fx - 9, fy);
     army(sim, 1, 'battle_tank', 6, fx - 3, fy + 5);
     see(w);
+    peek(bot).perceive(w, w.players[0]);
+    peek(bot).launch(w, w.players[0], tanks);
     run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
     const onCore = () => tanks.filter((u) => u.hp > 0 && u.order?.k === 'attack' && u.order.target === far.id).length;
     expect(peek(bot).mode).toBe('attack');
@@ -517,7 +520,7 @@ describe('army', () => {
     const hurt = tanks.slice(0, 3);
     for (const u of hurt) u.hp = Math.floor(u.maxHp / 10);
     const before: number = peek(bot).launchValue;
-    const hurtValue: number = peek(bot).armyValue(w, w.players[0], hurt);
+    const hurtValue = armyValue(w, w.players[0], hurt);
     const from = sent.length;
     run(sim, BOT_LEVELS.hard.thinkTicks + 1);
     expect(peek(bot).launchValue).toBe(before - hurtValue);

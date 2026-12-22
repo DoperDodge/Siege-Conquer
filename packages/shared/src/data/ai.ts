@@ -11,7 +11,8 @@ export interface BotLevelDef {
   reactionSec: number;
   /** Managers run every this many ticks (army/defense); economy/build/production run at half that rate. */
   thinkTicks: number;
-  /** Army value ($ of unit costs) that launches the first attack wave; each later wave needs `waveStep` more. */
+  /** Army value ($ of unit costs) that launches the first attack wave; each later wave needs `waveStep` more, up to
+   *  `maxWave`. For `AI.waveSupply` supply; a higher supply cap raises them all alike. */
   firstWave: number;
   waveStep: number;
   maxWave: number;
@@ -21,6 +22,10 @@ export interface BotLevelDef {
   queueDepth: number;
   /** Structure plans outstanding at once (each is paid as it is built). */
   maxPlans: number;
+  /** % of its income put aside for the growth list once the opening stands. */
+  growthPct: number;
+  /** It also pays for a step out of what is left in the bank, if this much cash ($) remains. */
+  cushion: number;
   /** Micro: pull badly damaged units out of fights (focus fire comes with M4 micro, D-AI-10). */
   micro: boolean;
   /** Combines a player's Locator pings into one smaller circle instead of just taking the last one (§6.2). */
@@ -29,16 +34,20 @@ export interface BotLevelDef {
   squads: number;
   /** The army waiting at home clears Relic Sites (§13.3). */
   raids: boolean;
+  /** Guardians it keeps at home once it has a Guardian Bay (§10.3): common ids and how many of each. */
+  guards: Record<string, number>;
 }
 
 export const BOT_LEVELS: Record<BotLevel, BotLevelDef> = {
-  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, micro: false, narrowPings: false, squads: 1, raids: false },
-  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, micro: false, narrowPings: true, squads: 1, raids: true },
-  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, micro: true, narrowPings: true, squads: 2, raids: true },
+  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, growthPct: 10, cushion: 4000, micro: false, narrowPings: false, squads: 1, raids: false, guards: { warden_mech: 1, spark_drone: 2 } },
+  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, growthPct: 25, cushion: 500, micro: false, narrowPings: true, squads: 1, raids: true, guards: { warden_mech: 4, spark_drone: 4, lancer_sentinel: 4 } },
+  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 } },
   // Brutal (§24 "optional, clearly labeled"): Hard's brain with more hands. Its +15% income lands with the
   // lobby label (D-AI-8).
-  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, micro: true, narrowPings: true, squads: 2, raids: true },
+  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 } },
 };
+
+type Pair = readonly [number, number];
 
 export const AI = {
   /** Bots think on different ticks: player id × this offset. */
@@ -84,6 +93,8 @@ export const AI = {
   maxDrills: 4,
   /** Minimum ore tiles a bot drill must cover (out of 4). */
   drillMinOre: 2,
+  /** A scout that didn't come back is replaced after this long (seconds). */
+  scoutRetrySec: 120,
   /** Scouting waypoint grid (tiles): for enemy bases, and finer for gold (a small vein hides between wide waypoints). */
   scoutGridTiles: 24,
   goldGridTiles: 16,
@@ -112,21 +123,21 @@ export const AI = {
   drillRetrySec: 30,
   /** Attack regardless of wave size once supply is this % full. */
   maxedSupplyPct: 90,
-  /** Late game: extra producers and turrets once cash floats above this. */
-  floatCash: 2500,
-  maxBarracks: 2,
-  maxFactories: 2,
-  turrets: 4,
   /** Re-issue an order to idle army units at most this often (seconds). */
   reorderSec: 2,
   /** Units within this many tiles of the muster point count as gathered. */
-  gatherTiles: 8,
+  gatherTiles: 10,
   /** An attacking wave turns on visible enemy units within this many tiles of it. */
   engageTiles: 20,
   /** A remembered base is forgotten when the wave gets this close and sees no structure there. */
   baseForgetTiles: 10,
-  /** A gathered group at the muster point worth this much ($) joins an ongoing attack. */
+  /** Units built during an attack follow it as one group: at most `reserveTiles` tiles out, and once they are worth
+   *  `reinforceValue` ($) and `reservePct` % of the wave; further out only as a wave of their own. They count as part
+   *  of the wave from `joinTiles` tiles on. */
   reinforceValue: 1500,
+  reservePct: 30,
+  reserveTiles: 60,
+  joinTiles: 14,
   /** Micro: a unit below this % HP walks back to the muster point. */
   pullBackPct: 25,
   /** Waves stop growing after this many attacks. */
@@ -203,9 +214,114 @@ export const AI = {
   smokeOwnTiles: 20,
   /** A wave goes for known structures within this many tiles before anything else. */
   raidTiles: 24,
-  /** From this close (tiles) it shoots at the Core itself while the defenders it sees are worth less than `focusPct` % of it. */
+  /** A wave goes into an enemy base as one: this far (tiles) from the Core, if that is known to within `stageFixTiles`, it
+   *  waits until `togetherPct` % of it and of the reserves on their way are there, but at most `stageWaitSec`. Later
+   *  reserves gather at the same place. */
+  stageTiles: 36,
+  stageFixTiles: 12,
+  stageWaitSec: 40,
+  /** From this close to a known Core (tiles) a wave goes for it whatever else is there, if it falls before the defenders
+   *  within `focusTiles` and the turrets have shot down `racePct` % of the wave, and costs at most `raceEdgePct` % of it
+   *  more than beating them first would. Else it fights defenders worth `focusPct` % of it or more. Against fewer than
+   *  that, those nearest to them, worth `detailPct` % of them, take them on, while the rest silences the turrets one by
+   *  one, then takes the Core. */
+  siegeTiles: 30,
   focusTiles: 14,
-  focusPct: 50,
+  focusPct: 40,
+  detailPct: 200,
+  racePct: 60,
+  raceEdgePct: 15,
+  /** Units within `siegeStepTiles` of having it in range get the Core or turret as their target, the others move in. The
+   *  turret they are at counts for `siegeStickPct` % when the next one is picked. */
+  siegeStepTiles: 2,
+  siegeStickPct: 150,
+  /** Troops this close to a Core's middle (tiles) have it in range. */
+  raceReachTiles: 7,
+  /** Turrets hit the wave from this many tiles beyond their range (it is a crowd, not a point). */
+  turretSlackTiles: 4,
+  /** Splash hits a crowd: this much more damage (%) for every tile of its radius. */
+  splashPct: 100,
+
+  // ------------------------------------------------------------------------------ fights (§24 Army)
+  /** Both sides of a fight are what stands within this many tiles of a group. It gives up when it is worth less than
+   *  `fleePct` % of the enemies there (in sight, or turrets it knows of), if those are worth at least `fightMin` ($). */
+  fightTiles: 18,
+  fleePct: 65,
+  fightMin: 800,
+  /** After using a Relic (or trying to) it leaves the next one alone for this long (seconds). */
+  relicRetrySec: 5,
+  /** Relics (ai/relics.ts). Where there are two numbers, the second is enough while both slots are taken. */
+  relics: {
+    /** $ an Orbital Strike has to cost the enemy, and what bringing a Core down with it counts for. */
+    strikeMin: [1500, 800],
+    coreKill: 100_000,
+    /** Cloak Field: raiders worth this much ($) and at least this % of the defenders; on the Core if they are this close. */
+    cloakMin: [2500, 1200],
+    cloakPct: 90,
+    cloakCoreTiles: 18,
+    /** Chrono Battery: the Grid is below this % of the power it needs. */
+    lowPowerPct: 75,
+    /** Nanite Cloud: $ to mend, or the Core below this % of its HP with raiders about. */
+    healMin: [1200, 500],
+    corePct: 55,
+    /** Mercenary Contract: raiders worth at least this % of the defenders. */
+    mercPct: 60,
+    /** Summoned units appear at the commander: near the base, or near someone of the wave. */
+    homeTiles: 24,
+    waveTiles: 12,
+    /** Gold Seeder: tiles from a Refinery (nearest, farthest) and from the Core, and open tiles needed in 5×5 around. */
+    seedTiles: [5, 10],
+    seedCoreTiles: 7,
+    seedRoom: 23,
+  } as { strikeMin: Pair; coreKill: number; cloakMin: Pair; cloakPct: number; cloakCoreTiles: number; lowPowerPct: number; healMin: Pair; corePct: number; mercPct: number; homeTiles: number; waveTiles: number; seedTiles: Pair; seedCoreTiles: number; seedRoom: number },
+  /** Enemy fighters out of sight are taken to be where they were last seen for this long (seconds), Guardians for
+   *  longer: they never leave their base. */
+  sightMemorySec: 15,
+  guardMemorySec: 300,
+  /** The next wave against whoever beat the last one is worth at least this % of what did it, for this long (seconds). */
+  grudgePct: 125,
+  grudgeSec: 300,
+  /** After a victory a wave goes on if it is still worth this % of a new one, else it goes home first. */
+  goOnPct: 60,
+  /** In an enemy base (`raidTiles`) with the upper hand (at least this % of the enemies around it), losses on the way
+   *  there are no reason to turn back. */
+  upperHandPct: 100,
+  /** Supply cap the wave sizes of the levels are meant for (Core T1). */
+  waveSupply: 60,
+  /** Counter-attack: an enemy that lost fighters worth `counterMin` ($) before the bot's eyes has little left at home. What
+   *  it sees fall fades from memory over `counterSec`. The bot then needs only `counterPct` % of the turrets it knows of
+   *  there and of what can be rebuilt (at its own income) by the time it arrives, at `marchPct` % of 1 s per tile. */
+  counterMin: 3000,
+  counterSec: 75,
+  counterPct: 130,
+  marchPct: 93,
+  /** Such an enemy counts as this many tiles nearer than it is when the bot picks whom to attack. */
+  weakPullTiles: 40,
+  /** An army big enough to leave waits up to `launchWaitSec` for the rest, until `togetherPct` % of it is there. */
+  togetherPct: 75,
+  launchWaitSec: 75,
+  /** Bots retreat less and less as a match runs past its expected length (minutes, by map size, §13.1): from the
+   *  first number on, and not at all after the second. */
+  patienceMin: { S: [20, 30], M: [30, 45], L: [45, 60], XL: [60, 80] } as Record<string, readonly [number, number]>,
+  /** Raiders worth up to this % of the army at home (a scout, say) are met by those nearest to them, worth `detailPct` %
+   *  of them. The others go on getting ready for the next wave. */
+  smallRaidPct: 25,
+  /** Raiders at home are left to the guard there while it is worth this % of them, its turrets included. Otherwise the
+   *  wave comes home, unless it is in an enemy base or more than `recallTiles` away. */
+  guardPct: 120,
+  recallTiles: 70,
+  /** Raiders worth more than the defenders (below `standPct` % of them) are met this close to the Core (tiles). */
+  standPct: 60,
+  standTiles: 6,
+  /** An Exile's commander (§13.5) keeps this far (tiles) out of the reach of anti-air it knows of, and settles on the
+   *  Derelict Core within `arriveTiles` of its middle. One with guns around it counts as this much farther (seconds). */
+  exile: { clearTiles: 2, arriveTiles: 1.5, guardedSec: 30 },
+  /** Structures the base has lost touch with are sold when enemy fighters come this close (tiles). */
+  sellTiles: 14,
+  /** Units at home below this % of their HP go to a Repair Depot first, while there is this much cash ($). */
+  mendPct: 75,
+  mendCash: 300,
+
   /** Locator steps enter the opening this long (seconds) before the match clock allows them, so the cash is there. */
   timedStepLeadSec: 20,
 
@@ -224,8 +340,8 @@ export const AI = {
   /** Enemies this close (tiles) to the prize contest it; the squad backs off once they are worth more than this % of it. */
   errandGuardTiles: 9,
   errandFleePct: 130,
-  /** What a known enemy turret in reach counts for ($). */
-  turretWorth: 400,
+  /** What a turret or Guardian counts for among troops ($ per √(DPS × HP)): a Spark about three Riflemen. */
+  turretWorth: 4,
   /** Squads wait this far (tiles) from where a cache comes down. */
   standOffTiles: 3,
   /** An errand given up is left alone for this long (seconds); shorter when only home needed the squad, or when the
@@ -292,6 +408,8 @@ export const BUILD_ORDERS: Record<string, BuildStep[]> = {
     { s: 'spark', near: 'front' },
     // The Locator shows roughly where everyone is, every 2:30 (§6); it can't be built before 5:00.
     { s: 'comms_array' },
+    // Home defence out of materials, while the cash goes into the army (§10.3).
+    { s: 'guardian_bay' },
     { s: 'locator_array' },
     // Expand toward gold with a Core Tower when the vein is out of reach, then a second Refinery on it.
     { when: 'gold_far', then: [{ s: 'core_tower', near: 'gold' }] },
@@ -301,11 +419,38 @@ export const BUILD_ORDERS: Record<string, BuildStep[]> = {
   ],
 };
 
+/** What a bot buys after its opening: "own at least n" (`when` something is true), or the next Core tier (§9.3). */
+export type GrowthStep = { s: string; n?: number; near?: 'gold' | 'core' | 'front'; when?: BuildCondition } | { core: 2 | 3 };
+
+/** In order, each as soon as the cash for it is free: more hands first (up to the 2.5× production speed of §9.6), then
+ *  tech. Under attack only producers and turrets count. Core T3 waits for bots that mine Aetherite, which nobody sells. */
+export const GROWTH: GrowthStep[] = [
+  { s: 'war_factory', n: 2 },
+  { s: 'barracks', n: 2 },
+  { s: 'spark', n: 4, near: 'front' },
+  { s: 'flak_array', n: 2, near: 'front', when: 'enemy_air_seen' },
+  { s: 'repair_depot', near: 'front' },
+  { s: 'tech_lab' },
+  { core: 2 },
+  { s: 'airpad' },
+  { s: 'war_factory', n: 3 },
+  { s: 'plasma_mortar', n: 1, near: 'front' },
+  { s: 'barracks', n: 3 },
+  { s: 'airpad', n: 2 },
+  { s: 'war_factory', n: 4 },
+  { s: 'pulse_laser', n: 2, near: 'front' },
+  { s: 'plasma_mortar', n: 2, near: 'front' },
+  { s: 'barracks', n: 4 },
+  { s: 'spark', n: 8, near: 'front' },
+];
+
 /** Opening per faction (all factions share the standard opening until their kits land in M4). */
 export const FACTION_BUILD_ORDER: Partial<Record<FactionId, string>> = {};
 
-/** Army composition weights per production category (common ids). */
-export const ARMY_MIX: Record<'infantry' | 'vehicles', [string, number][]> = {
+export type ArmyCategory = 'infantry' | 'vehicles' | 'aircraft';
+
+/** Army composition weights per production category (common ids); what the bot can't build yet doesn't count. */
+export const ARMY_MIX: Record<ArmyCategory, [string, number][]> = {
   infantry: [
     ['rifleman', 3],
     ['rocket_trooper', 2],
@@ -313,8 +458,16 @@ export const ARMY_MIX: Record<'infantry' | 'vehicles', [string, number][]> = {
   vehicles: [
     ['battle_tank', 3],
     ['gun_buggy', 2],
+    // T2: outranges every T1 turret, so a siege doesn't cost an army.
+    ['artillery_truck', 1],
   ],
+  // T2: over the walls, and out of reach of mortars and artillery.
+  aircraft: [['gunship', 1]],
 };
+
+/** Close to the supply cap, worth per supply counts: from `fromPct` % of the cap on, no more units worth less than
+ *  `minValue` ($ per supply), and infantry takes at most `infantryPct` % of the cap. */
+export const DENSE_ARMY = { fromPct: 60, minValue: 220, infantryPct: 35 };
 
 /** Counter weights added when the bot has seen these enemy types (§24 "composition vs. scouted types"). */
 export const ARMY_COUNTERS: { seen: 'air' | 'armor' | 'infantry'; add: [string, number][] }[] = [

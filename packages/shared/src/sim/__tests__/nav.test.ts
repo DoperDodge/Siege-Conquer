@@ -245,6 +245,48 @@ describe('nav: paths', () => {
     }
   });
 
+  it('drives around parked vehicles instead of waiting behind them', () => {
+    const sim = arena();
+    const w = sim.world;
+    // Nine tanks side by side across the way, nobody inside the gap-free row moves.
+    const row: Unit[] = [];
+    for (let i = 0; i < 9; i++) row.push(spawnUnit(w, 'battle_tank', 0, sub(175), sub(46 + i)));
+    const buggy = spawnUnit(w, 'gun_buggy', 0, sub(165), sub(50));
+    issueMove(w, buggy, sub(185), sub(50));
+    // 20 tiles straight, about 25 around the end of the row, at 2.8 tiles/s.
+    const ticks = runUntilIdle(w, [buggy], 600);
+    expect(distTiles(buggy, 185, 50)).toBeLessThan(1);
+    expect(ticks).toBeLessThan(12 * 20);
+    for (const [i, u] of row.entries()) expect(distTiles(u, 175, 46 + i)).toBeLessThan(0.3);
+  });
+
+  it('vehicles that park in the way later are driven around too', () => {
+    const sim = arena();
+    const w = sim.world;
+    const buggy = spawnUnit(w, 'gun_buggy', 0, sub(150), sub(50));
+    issueMove(w, buggy, sub(205), sub(50)); // far away: a path over several clusters
+    stepNav(w, 20);
+    const row: Unit[] = [];
+    for (let i = 0; i < 5; i++) row.push(spawnUnit(w, 'battle_tank', 0, sub(170), sub(48 + i)));
+    const ticks = runUntilIdle(w, [buggy], 900);
+    expect(distTiles(buggy, 205, 50)).toBeLessThan(1);
+    expect(ticks).toBeLessThan(25 * 20);
+    for (const [i, u] of row.entries()) expect(distTiles(u, 170, 48 + i)).toBeLessThan(0.3);
+  });
+
+  it('pushes through when a parked vehicle plugs the only way', () => {
+    const sim = arena();
+    const w = sim.world;
+    wallLine(w, 175, 16, 175, 49);
+    wallLine(w, 175, 51, 175, 95);
+    const plug = spawnUnit(w, 'gun_buggy', 0, sub(175), sub(50));
+    const tank = spawnUnit(w, 'battle_tank', 0, sub(170), sub(50));
+    issueMove(w, tank, sub(182), sub(50));
+    runUntilIdle(w, [tank], 1200);
+    expect(distTiles(tank, 182, 50)).toBeLessThan(1);
+    expect(plug.hp).toBeGreaterThan(0);
+  });
+
   it('air units fly straight over obstacles', () => {
     const sim = arena();
     const w = sim.world;

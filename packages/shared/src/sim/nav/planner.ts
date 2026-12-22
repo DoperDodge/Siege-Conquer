@@ -10,6 +10,7 @@ import type { Unit, World } from '../types';
 import { areEnemies, pvpAllowed } from '../world';
 import {
   CLUSTER,
+  COST_PER_TILE,
   DIRECT_CAP,
   DIRECT_MARGIN,
   FLOW_MIN_GROUP,
@@ -24,10 +25,11 @@ import {
   REFINE_CAP,
   WARM_MOVES,
 } from './consts';
+import { markParked } from './collide';
 import { buildFlow, cachedFlow, flowKeyOf, flowValue } from './flow';
 import { TF_VEIL, clusterOfTile, getLayer, moveIndex, openFor, spiralFind, syncNav, teamKeyOf, tileCenterX, tileCenterY, tileOfSub } from './grid';
 import { compOf, getGraph, hpaSearch, warmGraph } from './hpa';
-import { moveInfo } from './info';
+import { moveInfo, type MoveInfo } from './info';
 import { WORK, astar, octileTiles, type CrushFn, type SearchOpts } from './search';
 import type { GroundMove, HpaGraph, NavLayer, NavState, NavWorld } from './types';
 
@@ -60,6 +62,7 @@ export function navState(u: Unit): NavState {
       lastTile: -1,
       slotTile: -1,
       waitTicks: 0,
+      detourAt: 0,
       partial: false,
     };
     u.fx.nav = st;
@@ -137,6 +140,8 @@ export function issueMoveImpl(world: World, u: Unit, x: number, y: number, force
     st.gy = y;
     return;
   }
+  // The same goal again (a chase asks every few ticks): a vehicle that waits for a tile goes on waiting, then pushes.
+  if (!st.active || u.goalX !== x || u.goalY !== y) st.waitTicks = 0;
   u.goalX = x;
   u.goalY = y;
   st.gx = x;
@@ -147,7 +152,6 @@ export function issueMoveImpl(world: World, u: Unit, x: number, y: number, force
   st.partial = false;
   st.repaths = 0;
   st.noFlow = false;
-  st.waitTicks = 0;
   st.slotTile = -1;
   st.mode = 0;
   u.stuckTicks = 0;
@@ -194,6 +198,7 @@ export function stopImpl(u: Unit): void {
 /** System 5 (§21.3): refinements first, then FIFO requests until the expansion budget is spent. */
 export function servePaths(world: World): void {
   const nav = syncNav(world);
+  markParked(world, nav);
   const w0 = WORK.n;
   // Refinements keep moving units fed; they are small and always served.
   if (nav.refineQ.length > 0) {
@@ -297,8 +302,13 @@ function boundsAround(nav: NavWorld, a: number, b: number, margin: number, o: Se
   o.y1 = Math.min(nav.h, Math.max(ay, by) + margin + 1);
 }
 
-const opts: SearchOpts = { x0: 0, y0: 0, x1: 0, y1: 0, tk: -1, cap: 0, partial: false, crush: null };
+const opts: SearchOpts = { x0: 0, y0: 0, x1: 0, y1: 0, tk: -1, cap: 0, partial: false, crush: null, parked: 0 };
 const absBuf: number[] = [];
+
+/** What a parked vehicle in the way costs this unit in a path search (D-NAV-13). */
+function parkedCost(info: MoveInfo): number {
+  return COST_PER_TILE * (info.infantry ? MOVEMENT.parkedCostTiles.infantry : MOVEMENT.parkedCostTiles.vehicle);
+}
 
 function serve(world: World, nav: NavWorld, u: Unit, st: NavState, groupLeft: number): void {
   st.queued = false;
@@ -320,6 +330,7 @@ function serve(world: World, nav: NavWorld, u: Unit, st: NavState, groupLeft: nu
     if (s < 0) return fail(u, st);
   }
   const info = moveInfo(u.def);
+  opts.parked = parkedCost(info);
   if (info.crushesWalls) {
     if (serveCrusher(world, nav, layer, tk, u, st, s)) return;
   }
@@ -450,6 +461,7 @@ export function refineMore(world: World, nav: NavWorld, u: Unit, st: NavState): 
   if (!move || !st.abs || !u.path) return;
   const layer = getLayer(world, move);
   const tk = teamKeyOf(world, u.owner);
+  const parked = parkedCost(moveInfo(u.def));
   const path = u.path;
   if (u.pathI > 64) {
     path.splice(0, u.pathI);
@@ -457,7 +469,7 @@ export function refineMore(world: World, nav: NavWorld, u: Unit, st: NavState): 
   }
   while (st.abs && st.absI < st.abs.length && path.length - u.pathI < REFINE_AHEAD) {
     const to = st.abs[st.absI];
-    if (!refineSegment(world, nav, layer, tk, st.refTail, to, path)) {
+    if (!refineSegment(world, nav, layer, tk, st.refTail, to, path, parked)) {
       // The map changed under the plan: replan from where the unit is (bounded like stuck repaths).
       if (st.repaths >= MOVEMENT.maxRepaths) {
         // Keep what is refined; the unit stops at its end and arrives there.
@@ -475,7 +487,7 @@ export function refineMore(world: World, nav: NavWorld, u: Unit, st: NavState): 
   if (st.abs && st.absI >= st.abs.length) st.abs = null;
 }
 
-function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number, from: number, to: number, path: number[]): boolean {
+function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number, from: number, to: number, path: number[], parked: number): boolean {
   if (from === to) return true;
   const W = nav.w;
   const dx = (to % W) - (from % W);
@@ -497,6 +509,7 @@ function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number,
   opts.cap = REFINE_CAP;
   opts.partial = false;
   opts.crush = null;
+  opts.parked = parked;
   let r = astar(world, nav, layer, from, to, opts);
   if (r.status !== 0) {
     boundsAround(nav, from, to, CLUSTER, opts);
@@ -533,7 +546,7 @@ export function planNow(world: World, move: GroundMove, owner: number, s: number
   const path: number[] = [];
   let from = s;
   for (const to of absBuf.slice()) {
-    if (!refineSegment(world, nav, layer, tk, from, to, path)) return null;
+    if (!refineSegment(world, nav, layer, tk, from, to, path, 0)) return null;
     from = to;
   }
   return path;

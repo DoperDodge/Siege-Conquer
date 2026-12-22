@@ -22,7 +22,7 @@ import { MARKER_TTL_MS } from '../game/state';
 import { healthColor, healthFill } from './anim';
 import { RING_TEX_MAX_R, type Mark, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
-import { circleOutline, lineRuns } from './shapes';
+import { circleOutline, lineRuns, reachOutline } from './shapes';
 import { SpriteLayer } from './sprites';
 
 // ------------------------------------------------------------------------------------------ pure helpers
@@ -213,6 +213,20 @@ export class OverlayLayer {
     }
   }
 
+  /** What a turret reaches (dotted): everything within r px of its footprint's edge (D-COMBAT-13). */
+  private reach(x: number, y: number, w: number, h: number, r: number, color: number): void {
+    const ctx = this.ctx!;
+    const c = ctx.cull;
+    if (r <= 0 || x + w + r < c.x0 || x - r > c.x1 || y + h + r < c.y0 || y - r > c.y1) return;
+    const o = reachOutline(w, h, r);
+    const t = ctx.swatch.get(color);
+    for (let k = 0; k < o.length; k += 4) {
+      const px = x + o[k];
+      const py = y + o[k + 1];
+      if (px >= c.x0 && px <= c.x1 && py >= c.y0 && py <= c.y1) this.layer.tex(t, px, py);
+    }
+  }
+
   private brackets(m: Mark, color: number): void {
     const x0 = Math.round(m.x0) - 1;
     const y0 = Math.round(m.y0) - 1;
@@ -399,7 +413,7 @@ export class OverlayLayer {
         const d = structureDef(pv.def);
         const cx = x + (pv.w * PX_PER_TILE) / 2;
         const cy = y + (pv.h * PX_PER_TILE) / 2;
-        if (d.turret) this.ring(cx, cy, d.turret.range * PX_PER_TILE, P.mist, true);
+        if (d.turret) this.reach(x, y, pv.w * PX_PER_TILE, pv.h * PX_PER_TILE, d.turret.range * PX_PER_TILE, P.mist);
         if (d.buildArea) {
           const view = client.view!;
           const coreR = client.info!.coreRadius * (CORE_RADIUS_TIER_MULT[view.you.coreTier] ?? 1) * PX_PER_TILE;
@@ -419,8 +433,18 @@ export class OverlayLayer {
       const r = weaponRangePx(m.def, m.structure);
       if (!r.max) continue;
       const enemy = client.relation(m.owner) === 'enemy';
-      this.ring(m.cx, m.cy, r.max, enemy ? P.brightRed : P.mist, true);
-      if (r.min) this.ring(m.cx, m.cy, r.min, enemy ? P.red : P.steel, true);
+      const far = enemy ? P.brightRed : P.mist;
+      const near = enemy ? P.red : P.steel;
+      if (m.structure) {
+        // (y0 is the top of the picture; the footprint is as far above its centre as y1 is below.)
+        const w = m.x1 - m.x0;
+        const h = 2 * (m.y1 - m.cy);
+        this.reach(m.x0, m.y1 - h, w, h, r.max, far);
+        this.reach(m.x0, m.y1 - h, w, h, r.min, near);
+        continue;
+      }
+      this.ring(m.cx, m.cy, r.max, far, true);
+      if (r.min) this.ring(m.cx, m.cy, r.min, near, true);
     }
   }
 

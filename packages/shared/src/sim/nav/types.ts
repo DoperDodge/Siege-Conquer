@@ -168,6 +168,8 @@ export interface NavWorld {
   airTick: Int32Array;
   slotMask: Uint8Array;
   slotTick: Int32Array;
+  /** Tiles taken up by ground vehicles that stand still (stamp = tick, set before paths are served). */
+  parkTick: Int32Array;
 
   /** Counters for perf tests / debug overlays. */
   stats: { expansions: number; served: number; flowsBuilt: number; rebuilt: number; lastTickExp: number };
@@ -209,6 +211,8 @@ export interface NavState {
   /** Infantry sub-cell tile chosen on arrival (−1 = none). */
   slotTile: number;
   waitTicks: number;
+  /** Tick from which it may look for (another) way around a parked vehicle. */
+  detourAt: number;
   /** Goal was replaced by the closest reachable point. */
   partial: boolean;
 }

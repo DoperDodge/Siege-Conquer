@@ -11,6 +11,7 @@ import { placeBuilt } from '../../sim/systems/construction';
 import type { SimEvent, Structure, World } from '../../sim/types';
 import { removeStructure, spawnUnit } from '../../sim/world';
 import { benchCommander, collect, commander, core, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { armyValue } from '../army';
 import { newErrands, updateKnown, type Errands } from '../errands';
 import { army, botSim, peek } from './helpers';
 
@@ -118,7 +119,7 @@ describe('caches', () => {
     const squad = units.filter((u) => e.units.includes(u.id));
     expect(squad.length).toBe(e.units.length);
     expect(squad.length).toBeLessThan(units.length);
-    expect(peek(bot).armyValue(w, w.players[0], squad)).toBeGreaterThanOrEqual(AI.squadMin);
+    expect(armyValue(w, w.players[0], squad)).toBeGreaterThanOrEqual(AI.squadMin);
     run(sim, pk.landTick - w.tick + 1);
     for (const u of squad) {
       expect(u.hp, u.def).toBe(u.maxHp); // nobody stood under it
@@ -312,6 +313,7 @@ describe('the commander', () => {
     benchCommander(w, 1);
     const far = core(sim, 1);
     const tanks = army(sim, 0, 'battle_tank', 8, far.tx - 22, far.ty);
+    peek(bot).launch(w, w.players[0], tanks);
     run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
     expect(peek(bot).mode).toBe('attack');
     const spot = at(far.tx - 26, far.ty - 8);
