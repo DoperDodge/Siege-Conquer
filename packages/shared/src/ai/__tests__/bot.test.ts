@@ -150,7 +150,7 @@ describe('fair play (own fog only)', () => {
     run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
     expect(w.phase).toBe('grace');
     expect(peek(bot).enemyStructs.some((k: { id: number }) => k.id === far.id)).toBe(false);
-    expect(peek(bot).bases.has(far.id)).toBe(true);
+    expect(peek(bot).intel.fixes.get(1)).toMatchObject({ x: far.x, y: far.y, r: 0 });
     // Weapons free: the veil drops and a look at the Core makes its ghost known.
     weaponsFree(w);
     placeUnit(eye, Math.floor(far.x / S) - 6, Math.floor(far.y / S));
@@ -200,11 +200,11 @@ describe('fair play: knowledge', () => {
     expect(peek(bot).gold).toEqual([]);
   });
 
-  it('ends its grace scouting trip only for gold near its own base (not an ally\'s across the map)', () => {
-    const trip = (vx: number, vy: number): { home: boolean; found: number } => {
+  it('ends its grace scouting trip only for a real vein near its own base (not a lone tile, nor an ally\'s across the map)', () => {
+    const trip = (vx: number, vy: number, side = 4): { home: boolean; found: number } => {
       const { sim, bot } = botSim('normal', 0, {
         setup: (w) => {
-          const vein = orePatch(w, Ore.Gold, vx, vy, 3, 3, 5000);
+          const vein = orePatch(w, Ore.Gold, vx, vy, side, side, 5000);
           w.vision[0].explored.fill(0); // the commander has somewhere to scout...
           for (const i of vein) w.vision[0].explored[i] = 1; // ...and the vein is on the team's map already
         },
@@ -218,6 +218,63 @@ describe('fair play: knowledge', () => {
     const far = trip(200, 120);
     expect(far.found).toBe(-1);
     expect(far.home).toBe(false);
+    const lone = trip(70, 72, 1);
+    expect(lone.found).toBe(-1);
+    expect(lone.home).toBe(false);
+  });
+
+  it('builds its Refineries before anything else, or its Barracks while the scout still looks for gold', () => {
+    const first = (gold: boolean): string[] => {
+      const { sim, sent } = botSim('normal', 0, { setup: (w) => void (gold && orePatch(w, Ore.Gold, 70, 72, 4, 4, 400_000)) });
+      run(sim, 60 * T);
+      return sent.flatMap((c) => (c.t === 'plan_add' ? c.plans : [])).map((pl) => structureRole(pl.def)).filter((r) => r !== 'power_node' && r !== 'wind_turbine');
+    };
+    expect(first(true)[0]).toBe('refinery');
+    expect(first(false)).toEqual(['barracks']); // and it saves the rest for the Refinery
+  });
+
+  /** A bot that knows a good vein near home and nothing else of the map. */
+  const settled = () => {
+    let vein: number[] = [];
+    const b = botSim('normal', 0, {
+      setup: (w) => {
+        vein = orePatch(w, Ore.Gold, 70, 72, 4, 4, 5_000_000);
+        w.vision[0].explored.fill(0);
+        for (const i of vein) w.vision[0].explored[i] = 1;
+      },
+    });
+    return { ...b, w: b.sim.world, vein };
+  };
+
+  it('flies out again when the home veins run low', () => {
+    const { sim, bot, w, vein } = settled();
+    run(sim, (AI.cmdrLingerSec + 3) * T);
+    expect(peek(bot).cmdrMode).toBe('home');
+    // Mined out (and seen to be): there isn't enough known gold near home any more.
+    for (const i of vein) w.map.oreAmount[i] = 0;
+    for (const i of vein) peek(bot).goldMem.set(i, false);
+    run(sim, (AI.goldTripEverySec + 5) * T);
+    expect(peek(bot).cmdrMode).toBe('scout');
+    expect(peek(bot).trip).toBe('gold');
+  });
+
+  it('looks for Grace Veils just before the grace period ends, and is home again by then', () => {
+    const { sim, bot, w } = settled();
+    let from = -1;
+    let to = -1;
+    while (w.phase === 'grace') {
+      sim.step();
+      if (peek(bot).cmdrMode !== 'scout' || peek(bot).trip !== 'veil') continue;
+      if (from < 0) from = w.graceEndTick - w.tick;
+      to = w.graceEndTick - w.tick;
+    }
+    expect(from).toBeGreaterThan(60 * T); // a big map: it needs a while
+    expect(from).toBeLessThan(180 * T);
+    expect(to).toBeLessThan(from);
+    expect(peek(bot).intel.fixes.get(1)).toMatchObject({ x: core(sim, 1).x, y: core(sim, 1).y, r: 0 }); // it found the other player's base
+    const c = core(sim, 0);
+    const u = commander(sim, 0);
+    expect(Math.hypot(u.x - c.x, u.y - c.y)).toBeLessThan(30 * S);
   });
 
   it('counts only enemy combat units toward its counters (commanders and Harvesters do not)', () => {
@@ -264,6 +321,28 @@ describe('fair play: knowledge', () => {
     const covers = (pl: { tx: number; ty: number }) => mine.tx >= pl.tx && mine.tx < pl.tx + 2 && mine.ty >= pl.ty && mine.ty < pl.ty + 3;
     expect(b.plans().slice(1).some(covers)).toBe(false);
     expect([...w.structures.values()].some((s) => s.owner === 0 && structureRole(s.def) === 'barracks')).toBe(true);
+  });
+});
+
+describe('opening', () => {
+  it('puts up a Comms Array and then a Locator as soon as the match clock allows it', () => {
+    const { sim, sent } = botSim('hard', 0, {
+      setup: (w) => {
+        rich(w, 0);
+        orePatch(w, Ore.Gold, 70, 72, 4, 4, 5_000_000);
+      },
+    });
+    const w = sim.world;
+    const has = (role: string) => [...w.structures.values()].some((s) => s.owner === 0 && structureRole(s.def) === role && s.state === 'active');
+    run(sim, 4 * 60 * T);
+    expect(has('comms_array')).toBe(true);
+    // The wait for the clock doesn't hold the rest of the opening up.
+    expect(has('war_factory')).toBe(true);
+    expect(sent.some((c) => c.t === 'plan_add' && c.plans.some((pl) => structureRole(pl.def) === 'locator_array'))).toBe(false);
+    run(sim, 2 * 60 * T);
+    expect(has('locator_array')).toBe(true);
+    run(sim, 40 * T);
+    expect(w.players[0].pings).toHaveLength(1);
   });
 });
 
@@ -343,7 +422,7 @@ describe('base layout', () => {
       factions: ['brood', 'voltwrights'],
       setup: (w) => {
         rich(w, 0);
-        orePatch(w, Ore.Gold, 70, 72, 3, 3, 5000);
+        orePatch(w, Ore.Gold, 70, 72, 3, 3, 400_000);
       },
     });
     run(sim, 4 * 60 * T);
@@ -373,6 +452,64 @@ describe('army', () => {
       expect(Math.abs(o.x - far.x)).toBeLessThan(12 * S);
       expect(Math.abs(o.y - far.y)).toBeLessThan(12 * S);
     }
+  });
+
+  it('shoots at the Core itself once few defenders are left, and at the defenders before that', () => {
+    const { sim, bot } = botSim('normal');
+    const w = sim.world;
+    weaponsFree(w);
+    benchCommander(w, 1);
+    const far = core(sim, 1);
+    const [fx, fy] = [Math.floor(far.x / S), Math.floor(far.y / S)];
+    const tanks = army(sim, 0, 'battle_tank', 8, fx - 9, fy);
+    army(sim, 1, 'battle_tank', 6, fx - 3, fy + 5);
+    see(w);
+    run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
+    const onCore = () => tanks.filter((u) => u.hp > 0 && u.order?.k === 'attack' && u.order.target === far.id).length;
+    expect(peek(bot).mode).toBe('attack');
+    expect(onCore()).toBe(0);
+    for (const u of w.units.values()) if (u.owner === 1 && !u.isCommander) u.hp = 0;
+    run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
+    expect(onCore()).toBe(8);
+    run(sim, 60 * T);
+    expect(w.structures.has(far.id)).toBe(false);
+  });
+
+  it('joins a fight between others as the third party, with a smaller wave than usual', () => {
+    const wave = (smoke?: [number, number]) => {
+      const { sim, bot } = botSim('normal');
+      const w = sim.world;
+      weaponsFree(w);
+      benchCommander(w, 1);
+      const c = core(sim, 0);
+      army(sim, 0, 'battle_tank', 3, Math.floor(c.x / S) + 8, Math.floor(c.y / S) + 8); // $2,700 of the $4,000 a first wave takes
+      if (smoke) w.smokeMarkers.push({ x: smoke[0] * S, y: smoke[1] * S, cx: 0, cy: 0, untilTick: w.tick + 20 * T });
+      run(sim, 2 * BOT_LEVELS.normal.thinkTicks);
+      return peek(bot);
+    };
+    expect(wave().mode).toBe('muster');
+    expect(wave([100, 100])).toMatchObject({ mode: 'attack', target: { x: 100 * S, y: 100 * S } });
+    expect(wave([150, 190]).mode).toBe('muster'); // too far to be there in time
+    expect(wave([66, 70]).mode).toBe('muster'); // at its own base: that's its own fight
+  });
+
+  it('searches a ping circle for the Core it holds', () => {
+    const { sim, bot } = botSim('normal');
+    const w = sim.world;
+    weaponsFree(w);
+    benchCommander(w, 1);
+    const c = core(sim, 0);
+    const tanks = army(sim, 0, 'battle_tank', 8, Math.floor(c.x / S) + 6, Math.floor(c.y / S) + 6);
+    const far = core(sim, 1);
+    w.players[0].pings.push({ target: 1, x: far.x - 9 * S, y: far.y - 4 * S, r: 14 * S, tick: w.tick, kind: 'locator' });
+    run(sim, 3 * BOT_LEVELS.normal.thinkTicks);
+    expect(peek(bot).mode).toBe('attack');
+    expect(peek(bot).foe).toBe(1);
+    const goal = tanks[0].order as { x: number; y: number };
+    expect(Math.hypot(goal.x - (far.x - 9 * S), goal.y - (far.y - 4 * S))).toBeLessThan(20 * S);
+    // It gets there, finds the base and destroys the Core without anybody telling it where that is.
+    for (let i = 0; i < 240 * T && w.structures.has(far.id); i++) sim.step();
+    expect(w.structures.has(far.id)).toBe(false);
   });
 
   it('holds the army at home during grace', () => {

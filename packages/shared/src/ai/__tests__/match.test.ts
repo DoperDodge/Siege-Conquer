@@ -37,7 +37,7 @@ describe('M1 end-to-end: bot vs bot on the sandbox', () => {
     const w = sim.world;
     const produced = [new Set<string>(), new Set<string>()];
     const unitIds = [new Set<number>(), new Set<number>()];
-    let tenMin: { roles: Set<string>[]; harvesters: number[]; earned: number[] } | null = null;
+    let base: { roles: Set<string>[]; harvesters: number[]; earned: number[] } | null = null;
     while (w.phase !== 'ended' && w.tick < 40 * MIN) {
       sim.step();
       if (w.tick % 100 === 0) {
@@ -47,21 +47,21 @@ describe('M1 end-to-end: bot vs bot on the sandbox', () => {
           unitIds[u.owner].add(u.id);
         }
       }
-      if (w.tick === 10 * MIN) {
-        tenMin = {
+      if (w.tick === 7 * MIN) {
+        base = {
           roles: [activeRoles(w, 0), activeRoles(w, 1)],
           harvesters: w.players.map((p) => p.harvesters),
           earned: w.players.map((p) => p.stats.cashEarned),
         };
       }
     }
-    // Build: by 10:00 both bots run a full T1 base.
-    expect(tenMin).not.toBeNull();
+    // Build: by 7:00 (before the first waves get across the map) both bots run a full T1 base.
+    expect(base).not.toBeNull();
     for (const pid of [0, 1]) {
-      for (const r of ['barracks', 'refinery', 'war_factory', 'power_node', 'wind_turbine']) expect(tenMin!.roles[pid].has(r), `P${pid} ${r}`).toBe(true);
+      for (const r of ['barracks', 'refinery', 'war_factory', 'power_node', 'wind_turbine']) expect(base!.roles[pid].has(r), `P${pid} ${r}`).toBe(true);
       // Harvest: at least two Harvesters and income well beyond the $3/s stipend.
-      expect(tenMin!.harvesters[pid]).toBeGreaterThanOrEqual(2);
-      expect(tenMin!.earned[pid]).toBeGreaterThan(5_000_000); // $5,000 (the stipend alone is $1,800)
+      expect(base!.harvesters[pid]).toBeGreaterThanOrEqual(2);
+      expect(base!.earned[pid]).toBeGreaterThan(5_000_000); // $5,000 (the stipend alone is $1,260)
     }
     // Produce: a real army out of both factories, common units only.
     const allowed = new Set([...COMMON_ROSTER, ...GENERIC_ROSTER]);

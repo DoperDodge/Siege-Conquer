@@ -1,5 +1,6 @@
 // §25.1 / §26 M1: "run a 20-minute bot match twice with the same seed and inputs → identical checksums every
-// 100 ticks." Both runs are stepped in lockstep so the first divergence is reported at its tick.
+// 100 ticks." Both runs are stepped in lockstep so the first divergence is reported at its tick. A match that is won
+// before the 20 minutes are up is followed by another one.
 import { describe, expect, it } from 'vitest';
 import '../../index';
 import { CHECKSUM_EVERY, Sim } from '../../sim/sim';
@@ -26,28 +27,30 @@ function botMatch(seed: number): Sim {
 }
 
 describe('determinism (§25.1)', () => {
-  it('a 20-minute bot match replays to identical checksums every 100 ticks', { timeout: 300_000 }, () => {
-    const a = botMatch(1234);
-    const b = botMatch(1234);
+  it('20 minutes of bot matches replay to identical checksums every 100 ticks', { timeout: 300_000 }, () => {
     const ticks = 20 * 60 * T;
     let compared = 0;
-    for (let i = 1; i <= ticks; i++) {
-      a.step();
-      b.step();
-      if (i % CHECKSUM_EVERY === 0) {
+    for (let seed = 1234; compared * CHECKSUM_EVERY < ticks; seed++) {
+      expect(seed).toBeLessThan(1238); // matches last many minutes: a handful is plenty
+      const a = botMatch(seed);
+      const b = botMatch(seed);
+      for (let i = 1; compared * CHECKSUM_EVERY < ticks && a.world.phase !== 'ended'; i++) {
+        a.step();
+        b.step();
+        if (i % CHECKSUM_EVERY !== 0) continue;
         const ca = a.checksum();
         const cb = b.checksum();
-        if (ca !== cb) expect.fail(`checksums diverged at tick ${i}: ${ca} vs ${cb}`);
+        if (ca !== cb) expect.fail(`checksums diverged at tick ${i} of seed ${seed}: ${ca} vs ${cb}`);
         compared++;
       }
-      if (a.world.phase === 'ended') break;
+      if (seed > 1234) continue;
+      // Not vacuous: the bots actually played (bases, armies, fighting).
+      const w = a.world;
+      expect(w.players.every((p) => p.stats.commands > 50)).toBe(true);
+      expect(w.players.reduce((n, p) => n + p.stats.unitsLost, 0)).toBeGreaterThan(30);
+      expect(w.players.some((p) => p.stats.kills > 0)).toBe(true);
     }
     expect(compared).toBe(ticks / CHECKSUM_EVERY); // the full 20 minutes were played
-    // Not vacuous: the bots actually played (bases, armies, fighting).
-    const w = a.world;
-    expect(w.players.every((p) => p.stats.commands > 50)).toBe(true);
-    expect([...w.units.values()].filter((u) => u.owner >= 0).length).toBeGreaterThan(30);
-    expect(w.players.some((p) => p.stats.kills > 0)).toBe(true);
   });
 
   it('different seeds play out differently', () => {

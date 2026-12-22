@@ -23,15 +23,17 @@ export interface BotLevelDef {
   maxPlans: number;
   /** Micro: pull badly damaged units out of fights (focus fire comes with M4 micro, D-AI-10). */
   micro: boolean;
+  /** Combines a player's Locator pings into one smaller circle instead of just taking the last one (§6.2). */
+  narrowPings: boolean;
 }
 
 export const BOT_LEVELS: Record<BotLevel, BotLevelDef> = {
-  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, micro: false },
-  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, micro: false },
-  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, micro: true },
+  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, micro: false, narrowPings: false },
+  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, micro: false, narrowPings: true },
+  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, micro: true, narrowPings: true },
   // Brutal (§24 "optional, clearly labeled"): Hard's brain with more hands. Its +15% income lands with the
   // lobby label (D-AI-8).
-  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, micro: true },
+  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, micro: true, narrowPings: true },
 };
 
 export const AI = {
@@ -78,13 +80,23 @@ export const AI = {
   maxDrills: 4,
   /** Minimum ore tiles a bot drill must cover (out of 4). */
   drillMinOre: 2,
-  /** Scouting waypoint grid (tiles). */
+  /** Scouting waypoint grid (tiles): for enemy bases, and finer for gold (a small vein hides between wide waypoints). */
   scoutGridTiles: 24,
-  /** Commander scouting trip during grace: ends this long after gold is first seen, or at `cmdrScoutSec`. */
+  goldGridTiles: 16,
+  /** Commander trip for gold: ends this long after enough of it near home is known (`homeGoldMinTiles`), or at `cmdrScoutSec`. */
   cmdrLingerSec: 10,
   cmdrScoutSec: 150,
-  /** The opening Refinery waits this long for the scout to find gold before going up toward the map center. */
+  /** The next trip for gold (the home veins ran low) starts at least this long after the last one. */
+  goldTripEverySec: 60,
+  /** Before the grace period ends the commander looks for Grace Veils (enemy bases): it leaves this many map
+   *  widths of flight before the end, and is back home when it ends. */
+  veilTripMapSides: 2.2,
+  /** A commander below this % of its HP stays home. */
+  tripMinHpPct: 60,
+  /** The opening Refineries wait this long for the scout to find gold before going up toward the map center; the
+   *  structure after them goes up meanwhile once the scout has looked for `scoutPatienceSec`. */
   refineryWaitSec: 90,
+  scoutPatienceSec: 20,
   /** Army value ($) kept home before the bot saves cash for its next opening structure in the live phase. */
   minDefenseValue: 1200,
   /** Commander counts as arrived within this many tiles of its target. */
@@ -120,8 +132,16 @@ export const AI = {
   /** Explored gold is re-read this often; in-area copper/iron ore this often (seconds). */
   goldRescanSec: 5,
   oreRescanSec: 10,
-  /** Gold within this many tiles of the Core is the bot's own find: it ends the commander's trip and the Refinery's wait. */
+  /** Gold within this many tiles of the Core is the bot's own. A vein of at least `veinMinTiles` known tiles (tiles up
+   *  to `veinGapTiles` apart belong together) ends the Refinery's wait; the commander looks on until it knows
+   *  `homeGoldMinTiles` of them (one lone tile feeds a Harvester for 13 seconds). */
   homeGoldTiles: 48,
+  veinGapTiles: 2,
+  veinMinTiles: 6,
+  homeGoldMinTiles: 12,
+  /** With nothing to build and less cash ($) than this, the commander mines gold up to this many tiles from the Core. */
+  cmdrGoldCash: 2500,
+  cmdrGoldTiles: 20,
   /** Combustion generators only while the coal stock (units) is above this. */
   combustionMinCoal: 40,
   /** Drills stop being added once this much of their material (units) is stocked. */
@@ -156,6 +176,34 @@ export const AI = {
   relinkRetrySec: 15,
   /** Seconds a rejected plan's tiles stay off-limits to the bot's placement search (then it may try again). */
   blockedForgetSec: 120,
+
+  // ------------------------------------------------------------------------------ intel (§6, §13.6, §13.7)
+  /** Looking for a base inside a ping circle: search cells this wide (tiles) count as searched for this long (seconds). */
+  searchCellTiles: 8,
+  searchMemorySec: 150,
+  /** A Core known to within this many tiles is as good as seen. */
+  exactTiles: 6,
+  /** Whom to attack: the nearest located enemy, where the Most Wanted, a base with Battle Smoke within `smokeNearTiles`
+   *  and the enemy already under attack count as this many tiles nearer. */
+  wantedPullTiles: 30,
+  smokePullTiles: 20,
+  smokeNearTiles: 16,
+  stickTiles: 20,
+  /** Battle Smoke stays a lead to somebody's base for this long (seconds). */
+  smokeMemorySec: 150,
+  /** Third party (§13.7): a fight between others within `smokeTiles` of the muster point draws a wave of this % of the
+   *  usual value; it heads there for at most `smokeChaseSec`. Smoke this close to own structures is the bot's own fight. */
+  smokeTiles: 50,
+  smokeWavePct: 60,
+  smokeChaseSec: 40,
+  smokeOwnTiles: 20,
+  /** A wave goes for known structures within this many tiles before anything else. */
+  raidTiles: 24,
+  /** From this close (tiles) it shoots at the Core itself while the defenders it sees are worth less than `focusPct` % of it. */
+  focusTiles: 14,
+  focusPct: 50,
+  /** Locator steps enter the opening this long (seconds) before the match clock allows them, so the cash is there. */
+  timedStepLeadSec: 20,
 } as const;
 
 /** One step of an opening build order. Structure and unit steps mean "own at least n (plans/queued count)". */
@@ -171,15 +219,21 @@ export const BUILD_ORDERS: Record<string, BuildStep[]> = {
   /** M1 standard opening, common units only. */
   standard: [
     { u: 'constructor_drone', n: 1 },
+    // Income first: nobody can attack during the grace period, and each Refinery brings a free Harvester.
+    { s: 'refinery', near: 'gold' },
+    { s: 'refinery', n: 2, near: 'gold' },
     { s: 'barracks' },
     { u: 'rifleman', n: 3 },
-    { s: 'refinery', near: 'gold' },
     { s: 'wind_turbine' },
     // The Exchange turns floating cash into copper/iron: bots never stall on materials (D-AI-4).
     { s: 'exchange' },
     { s: 'war_factory' },
     { u: 'constructor_drone', n: 2 },
     { u: 'harvester', n: 2 },
+    { s: 'spark', near: 'front' },
+    // The Locator shows roughly where everyone is, every 2:30 (§6); it can't be built before 5:00.
+    { s: 'comms_array' },
+    { s: 'locator_array' },
     // Expand toward gold with a Core Tower when the vein is out of reach, then a second Refinery on it.
     { when: 'gold_far', then: [{ s: 'core_tower', near: 'gold' }] },
     { s: 'refinery', n: 2, near: 'gold' },

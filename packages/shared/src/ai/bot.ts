@@ -5,14 +5,19 @@
 //
 // Managers (M1 scope, common units only):
 //   threat     — every tick: enemies its team sees near its structures; defends exactly `reactionSec` later.
-//   commander  — one scouting trip during grace (finds gold and enemies), then parks by the work and assists;
-//                mines copper/iron itself when the bot is starved of a material and has no Exchange.
+//   commander  — trips for gold (at the start, and when the home veins run low) and for Grace Veils (just before
+//                the grace period ends); otherwise parks by the work and assists. Mines copper/iron itself when
+//                the bot is starved of a material and has no Exchange, and gold when there is nothing to build.
 //   economy    — power headroom, constructor drones, Harvesters, drills, Exchange top-ups, Grid re-links.
 //   build      — the faction's data-driven opening (data/ai.ts), then macro rules (more producers, turrets);
 //                cancels plans stranded outside the Build Area and learns from rejected plans.
 //   production — keeps factories busy with a composition target countered against what it has seen.
-//   army       — muster → attack waves by army value → retreat; reinforcements join as groups.
-//   scout      — after grace, one fast unit sweeps unexplored waypoints until an enemy base is known.
+//   intel      — where the enemies' Cores are (ai/intel.ts): seen Cores and veils, Locator pings, Battle Smoke.
+//   army       — muster → attack waves by army value (sooner when others fight nearby) → retreat; goes for the
+//                best located enemy, searches its ping circle, shoots at the Core once the defenders are few;
+//                reinforcements join as groups.
+//   scout      — after grace, one fast unit looks for the next target's exact spot: inside its ping circle, near
+//                Battle Smoke, else over unexplored waypoints.
 import { AI, ARMY_COUNTERS, ARMY_MIX, BOT_LEVELS, BUILD_ORDERS, FACTION_BUILD_ORDER, type BotLevelDef, type BuildCondition, type BuildStep } from '../data/ai';
 import { factionStructureId, factionUnitId, hasStructureDef, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
 import { Ore } from '../data/terrain';
@@ -28,10 +33,11 @@ import { costFor } from '../sim/resources';
 import { produceBlocked, producersOf } from '../sim/systems/production';
 import { missingRequirement } from '../sim/tech';
 import type { Player, QueueCategory, Structure, Unit, World } from '../sim/types';
-import { seenVeils, tileExplored, tileVisible } from '../sim/visibility';
+import { tileExplored, tileVisible } from '../sim/visibility';
 import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
 import { coreTile, findSpot, nodeSpotToward, type SpotQuery, type TileSet } from './base';
+import { isExact, nearestSmoke, newIntel, pickFoe, searchPoint, updateIntel } from './intel';
 
 const T = TICK_RATE;
 const S = SUB_PER_TILE;
@@ -45,6 +51,18 @@ interface Known {
   x: number;
   y: number;
 }
+
+/** Known gold tiles that belong together. */
+interface Vein {
+  n: number;
+  /** Its tile nearest the Core, and that tile's squared distance (tiles) to it. */
+  tx: number;
+  ty: number;
+  d2: number;
+}
+
+/** Why the commander is out: gold for the Harvesters, or the enemies' Grace Veils. */
+type Trip = 'gold' | 'veil';
 
 /** A plan_add the bot sent; checked on the next build pass (a rejected one teaches it those tiles are taken). */
 interface SentPlan {
@@ -76,6 +94,10 @@ function costOf(world: World, p: Player, defId: string): number {
 /** Materials the commander can fall back to mining when the bot has no other source. */
 const MINE_ORE: Record<string, number> = { copper: Ore.Copper, iron: Ore.Iron };
 
+/** Attack goals that aren't a structure (`target.id`): a place to look, and a fight between others. */
+const PLACE = 0;
+const SMOKE = -1;
+
 export class Bot {
   readonly pid: number;
   readonly level: BotLevelDef;
@@ -95,6 +117,8 @@ export class Bot {
   private enemyUnits: Unit[] = [];
   private enemyStructs: Known[] = [];
   private gold: number[] = [];
+  /** The same tiles as veins, nearest the Core first. */
+  private veins: Vein[] = [];
   private goldAt = -1_000_000;
   /** Gold tiles as the team last saw them (true = had gold); unseen-since-start tiles use the public start map. */
   private readonly goldMem = new Map<number, boolean>();
@@ -125,12 +149,15 @@ export class Bot {
 
   // Commander.
   private cmdrMode: 'scout' | 'home' = 'scout';
+  private trip: Trip = 'gold';
+  private veilTripDone = false;
+  private tripEnd = -1_000_000;
   private cmdrTarget: { x: number; y: number } | null = null;
   private lastSteer = { fx: 0, fy: 0, at: -1_000_000 };
   private scoutVisited = new Set<number>();
   private tripStart = -1;
   private goldFoundAt = -1;
-  /** Ore the commander should mine (material starvation without an Exchange); 0 = none. */
+  /** Ore the commander should mine (material starvation without an Exchange, or gold with nothing to build); 0 = none. */
   private mineOre = 0;
   /** Tile the commander was told to mine (−1 = none) and tiles that turned out empty or blocked. */
   private minedTile = -1;
@@ -142,14 +169,16 @@ export class Bot {
   private wave = 0;
   private launchValue = 0;
   private target: { x: number; y: number; id: number } | null = null;
+  /** When the current goal was picked, and the player being attacked (−1 = nobody in particular). */
+  private targetAt = 0;
+  private foe = -1;
   private lastOrder = new Map<number, number>();
   private threatSince = -1;
   private threatSeen = -1_000_000;
   private threat: { x: number; y: number } | null = null;
   private sweepVisited = new Set<number>();
   private waveIds = new Set<number>();
-  /** Remembered enemy base positions (Core id → center), from veil edges and Core sightings. */
-  private bases = new Map<number, { x: number; y: number }>();
+  private readonly intel = newIntel();
   private scoutTarget: { x: number; y: number } | null = null;
   private goalKey = -1;
   private scoutId = 0;
@@ -178,7 +207,7 @@ export class Bot {
   }
 
   get debug(): BotDebug {
-    return { mode: this.mode, wave: this.wave, step: this.step, goldKnown: this.gold.length > 0, enemyBase: this.enemyStructs.length > 0 || this.bases.size > 0, actions: this.actions };
+    return { mode: this.mode, wave: this.wave, step: this.step, goldKnown: this.gold.length > 0, enemyBase: this.enemyStructs.length > 0 || this.exactFixes() > 0, actions: this.actions };
   }
 
   // ---------------------------------------------------------------------------------------- schedule
@@ -240,9 +269,7 @@ export class Bot {
       const h = g.h ?? 1;
       this.enemyStructs.push({ id, def: g.def, owner: g.owner, x: g.tx * S + (w * S) / 2, y: g.ty * S + (h * S) / 2 });
     }
-    // A Grace Veil edge gives a base away (§5.1): remember where it was once the veil drops.
-    if (world.phase === 'grace') for (const v of seenVeils(world, team)) this.bases.set(v.coreId, { x: v.x, y: v.y });
-    for (const k of this.enemyStructs) if (k.id === world.players[k.owner]?.coreId) this.bases.set(k.id, { x: k.x, y: k.y });
+    updateIntel(world, p, this.intel, this.level.narrowPings);
     this.ownPos = [];
     const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
     for (const s of world.structures.values()) {
@@ -277,6 +304,42 @@ export class Bot {
       if (has) out.push(i);
     }
     this.gold = out;
+    this.veins = this.groupVeins(world, out);
+  }
+
+  /** Known gold tiles as veins (tiles up to `veinGapTiles` apart), nearest the Core first. */
+  private groupVeins(world: World, tiles: number[]): Vein[] {
+    const h = coreTile(world, this.pid);
+    if (!h) return [];
+    const W = world.map.width;
+    const gap = AI.veinGapTiles;
+    const left = new Set(tiles);
+    const out: Vein[] = [];
+    for (const first of tiles) {
+      if (!left.delete(first)) continue;
+      const v: Vein = { n: 0, tx: 0, ty: 0, d2: Infinity };
+      const stack = [first];
+      while (stack.length) {
+        const i = stack.pop()!;
+        const x = i % W;
+        const y = Math.floor(i / W);
+        const d = dist2(x, y, h.tx, h.ty);
+        v.n++;
+        if (d < v.d2) {
+          v.d2 = d;
+          v.tx = x;
+          v.ty = y;
+        }
+        for (let ny = y - gap; ny <= y + gap; ny++) {
+          for (let nx = Math.max(0, x - gap); nx <= Math.min(W - 1, x + gap); nx++) {
+            const k = ny * W + nx;
+            if (left.delete(k)) stack.push(k);
+          }
+        }
+      }
+      out.push(v);
+    }
+    return out.sort((a, b) => a.d2 - b.d2 || a.ty - b.ty || a.tx - b.tx);
   }
 
   private ore(world: World): { copper: number[]; iron: number[] } {
@@ -310,7 +373,14 @@ export class Bot {
     return c ? { x: c.x, y: c.y } : null;
   }
 
-  /** Where the fight is likely to come from: the nearest known enemy structure, else the map center. */
+  /** Enemy Cores whose spot is known. */
+  private exactFixes(): number {
+    let n = 0;
+    for (const f of this.intel.fixes.values()) if (isExact(f)) n++;
+    return n;
+  }
+
+  /** Where the fight is likely to come from: the nearest known enemy structure, else the best located enemy, else the map center. */
   private frontDir(world: World): { x: number; y: number } {
     const h = this.home(world)!;
     let best: Known | null = null;
@@ -322,7 +392,7 @@ export class Bot {
         best = k;
       }
     }
-    return best ? { x: best.x, y: best.y } : { x: (world.map.width * S) / 2, y: (world.map.height * S) / 2 };
+    return best ?? pickFoe(world, this.intel, { ...h, current: this.foe }) ?? { x: (world.map.width * S) / 2, y: (world.map.height * S) / 2 };
   }
 
   /** Point `tiles` from the Core toward the front. */
@@ -389,26 +459,73 @@ export class Bot {
     const u = world.units.get(p.commanderId);
     if (!u || u.hp <= 0) return;
     if (this.tripStart < 0) this.tripStart = world.tick;
-    if (this.cmdrMode === 'scout') {
-      // One trip during grace: out until gold near home is known (plus a short look around), or the time is up.
-      // Gold an ally found across the map doesn't count (team-explored tiles are shared).
-      const elapsed = world.tick - this.tripStart;
-      if (this.goldFoundAt < 0 && this.homeGold(world) !== null) this.goldFoundAt = world.tick;
-      const lingered = this.goldFoundAt >= 0 && world.tick - this.goldFoundAt >= AI.cmdrLingerSec * T;
-      if (world.phase !== 'grace' || elapsed >= AI.cmdrScoutSec * T || lingered) this.cmdrMode = 'home';
+    if (this.cmdrMode === 'scout' && this.tripOver(world, u)) this.endTrip(world);
+    if (this.cmdrMode === 'home') {
+      const why = this.wantTrip(world, u);
+      if (why) this.startTrip(world, why);
     }
     if (this.cmdrMode === 'home' && this.mineStep(world, p)) return;
     let target: { x: number; y: number } | null;
     if (this.cmdrMode === 'scout') {
       if (!this.cmdrTarget || dist2(u.x, u.y, this.cmdrTarget.x, this.cmdrTarget.y) <= (AI.cmdrArriveTiles * S) ** 2 || this.explored(world, p, this.cmdrTarget)) {
-        if (this.cmdrTarget) this.scoutVisited.add(this.waypointKey(this.cmdrTarget));
-        this.cmdrTarget = this.nextWaypoint(world, p, u.x, u.y, this.scoutVisited, true);
-        if (!this.cmdrTarget) this.cmdrMode = 'home';
+        if (this.cmdrTarget) this.scoutVisited.add(this.waypointKey(this.cmdrTarget, this.trip));
+        this.cmdrTarget = this.nextWaypoint(world, p, u.x, u.y, this.scoutVisited, this.trip);
+        if (!this.cmdrTarget) this.endTrip(world);
       }
       target = this.cmdrMode === 'scout' ? this.cmdrTarget : null;
     } else target = null;
     if (!target) target = this.workPoint(world);
     this.steer(world, u, target);
+  }
+
+  /** Why the commander should leave home now, if at all. */
+  private wantTrip(world: World, u: Unit): Trip | null {
+    if (this.threat || u.hp * 100 < u.maxHp * AI.tripMinHpPct) return null;
+    if (world.phase === 'grace' && !this.veilTripDone) {
+      const side = Math.max(world.map.width, world.map.height) * S;
+      if (world.graceEndTick - world.tick <= Math.floor((side * AI.veilTripMapSides) / u.speed)) return 'veil';
+    }
+    if (world.tick - this.tripEnd >= AI.goldTripEverySec * T && this.homeGoldKnown() < AI.homeGoldMinTiles) return 'gold';
+    return null;
+  }
+
+  private startTrip(world: World, why: Trip): void {
+    this.cmdrMode = 'scout';
+    this.trip = why;
+    this.tripStart = world.tick;
+    this.goldFoundAt = -1;
+    this.cmdrTarget = null;
+    this.scoutVisited.clear();
+  }
+
+  private endTrip(world: World): void {
+    this.cmdrMode = 'home';
+    this.cmdrTarget = null;
+    this.tripEnd = world.tick;
+    if (this.trip === 'veil') this.veilTripDone = true;
+  }
+
+  /**
+   * A trip for gold is over once enough of it near home is known (plus a short look around) or the time is up; gold
+   * an ally found across the map doesn't count (team-explored tiles are shared). A trip for veils is over once every
+   * enemy base is known, or when it is time to be home before the grace period ends.
+   */
+  private tripOver(world: World, u: Unit): boolean {
+    if (this.threat) return true;
+    if (this.trip === 'veil') {
+      const h = this.home(world)!;
+      const back = isqrt(dist2(u.x, u.y, h.x, h.y)) / u.speed;
+      return world.phase !== 'grace' || world.graceEndTick - world.tick <= back || this.enemiesLeft(world) <= this.exactFixes();
+    }
+    if (this.goldFoundAt < 0 && this.homeGoldKnown() >= AI.homeGoldMinTiles) this.goldFoundAt = world.tick;
+    const lingered = this.goldFoundAt >= 0 && world.tick - this.goldFoundAt >= AI.cmdrLingerSec * T;
+    return lingered || world.tick - this.tripStart >= AI.cmdrScoutSec * T;
+  }
+
+  private enemiesLeft(world: World): number {
+    let n = 0;
+    for (const q of world.players) if (q.alive && areEnemies(world, this.pid, q.id)) n++;
+    return n;
   }
 
   /**
@@ -443,7 +560,7 @@ export class Bot {
   private nearestOreTile(world: World, p: Player, ore: number): number {
     const h = coreTile(world, this.pid)!;
     const all = this.ore(world);
-    const list = ore === Ore.Copper ? all.copper : all.iron;
+    const list = ore === Ore.Gold ? this.gold : ore === Ore.Copper ? all.copper : all.iron;
     const W = world.map.width;
     let best = -1;
     let bd = Infinity;
@@ -502,8 +619,8 @@ export class Bot {
   }
 
   // ---------------------------------------------------------------------------------------- waypoints
-  private waypointKey(pt: { x: number; y: number }): number {
-    const g = AI.scoutGridTiles * S;
+  private waypointKey(pt: { x: number; y: number }, why: Trip | 'search' = 'search'): number {
+    const g = (why === 'gold' ? AI.goldGridTiles : AI.scoutGridTiles) * S;
     return Math.floor(pt.x / g) * 1024 + Math.floor(pt.y / g);
   }
 
@@ -514,17 +631,16 @@ export class Bot {
   }
 
   /**
-   * Next waypoint on the scouting grid: unexplored, not visited, scored by closeness to `from` and (for a
-   * search) distance from our own Core. Null when everything is explored.
+   * Next waypoint on the scouting grid: not visited, scored by closeness to `from` and by distance from our own Core
+   * (gold: near home first; veils and a search: far from it first). The commander maps unexplored ground; a search
+   * skips only what it can see right now. Null when nothing is left.
    */
-  private nextWaypoint(world: World, p: Player, fx: number, fy: number, visited: Set<number>, nearHomeFirst: boolean): { x: number; y: number } | null {
+  private nextWaypoint(world: World, p: Player, fx: number, fy: number, visited: Set<number>, why: Trip | 'search'): { x: number; y: number } | null {
     const h = this.home(world);
     if (!h) return null;
-    const g = AI.scoutGridTiles;
+    const g = why === 'gold' ? AI.goldGridTiles : AI.scoutGridTiles;
     const W = world.map.width;
     const H = world.map.height;
-    const cx = (W * S) >> 1;
-    const cy = (H * S) >> 1;
     let best: { x: number; y: number } | null = null;
     let bs = Infinity;
     for (let gy = 0; gy * g < H; gy++) {
@@ -532,14 +648,13 @@ export class Bot {
         const tx = Math.min(W - 3, Math.max(2, gx * g + (g >> 1)));
         const ty = Math.min(H - 3, Math.max(2, gy * g + (g >> 1)));
         const pt = { x: tx * S + S / 2, y: ty * S + S / 2 };
-        if (visited.has(this.waypointKey(pt))) continue;
-        // The commander maps unexplored ground; a search skips only what it can see right now.
-        if (nearHomeFirst ? tileExplored(world, p.team, ty * W + tx) : tileVisible(world, p.team, ty * W + tx)) continue;
+        if (visited.has(this.waypointKey(pt, why))) continue;
+        if (why === 'search' ? tileVisible(world, p.team, ty * W + tx) : tileExplored(world, p.team, ty * W + tx)) continue;
         const dFrom = isqrt(dist2(fx, fy, pt.x, pt.y));
         const dHome = isqrt(dist2(h.x, h.y, pt.x, pt.y));
-        // Commander: nearest next, drifting toward the map center (resources and fights gather there).
-        // Search: far from home first (that's where enemies are), then nearest.
-        const score = nearHomeFirst ? dFrom + (isqrt(dist2(cx, cy, pt.x, pt.y)) >> 1) : (dFrom >> 1) - dHome;
+        // Gold: the nearest next, in widening rings around home. Veils and search: far from home first (that's where
+        // enemies are), then nearest.
+        const score = why === 'gold' ? dFrom + dHome : (dFrom >> 1) - dHome;
         if (score < bs) {
           bs = score;
           best = pt;
@@ -635,6 +750,10 @@ export class Bot {
     // Material starvation: no Exchange and short of what the next structure needs → the commander mines it.
     const short = this.shortMaterial(world, p);
     this.mineOre = short && this.countActive(world, 'exchange') === 0 ? MINE_ORE[short] : 0;
+    // Nothing to build and little cash: the commander earns some itself.
+    const near = this.nearestGold();
+    const idle = this.plansOut(world) === 0 && !this.threat;
+    if (!this.mineOre && idle && near && p.cash < AI.cmdrGoldCash * 1000 && near.d2 <= AI.cmdrGoldTiles * AI.cmdrGoldTiles) this.mineOre = Ore.Gold;
     // Power headroom: current + planned demand (and the next opening structure) vs. generation.
     const pw = mainGridPower(world, this.pid);
     let demand = pw.demand;
@@ -660,21 +779,18 @@ export class Bot {
     }
     // Re-link: own structures the Grid no longer reaches (their nodes died) get a node chain back.
     if (world.tick >= this.relinkRetry && this.relink(world, p)) return;
-    // Constructor drones.
+    // Constructor drones (the first is a step of the opening).
     const drone = factionUnitId(p.faction, 'constructor_drone');
-    if (this.step > 1 && this.countUnits(world, p, 'constructor_drone') < AI.drones && !produceBlocked(world, p, drone) && this.affordable(world, p, 'unit', drone, this.reserve(world, p))) {
+    const refinery = this.countStructs(world, 'refinery') > 0;
+    if (refinery && this.countUnits(world, p, 'constructor_drone') < AI.drones && !produceBlocked(world, p, drone) && this.affordable(world, p, 'unit', drone, this.reserve(world, p))) {
       this.cmd({ t: 'produce', def: drone, count: 1 });
     }
     // Harvesters: per Refinery, once gold is known.
-    const refineries = this.countActive(world, 'refinery');
-    if (refineries > 0 && this.gold.length > 0) {
-      const want = Math.min(AI.maxHarvesters, refineries * AI.harvestersPerRefinery);
-      const hv = factionUnitId(p.faction, 'harvester');
-      if (this.countUnits(world, p, 'harvester') < want && !produceBlocked(world, p, hv) && this.affordable(world, p, 'unit', hv)) this.cmd({ t: 'produce', def: hv, count: 1 });
-    }
+    const hv = factionUnitId(p.faction, 'harvester');
+    if (this.wantHarvester(world, p) && this.affordable(world, p, 'unit', hv)) this.cmd({ t: 'produce', def: hv, count: 1 });
     // Drills on copper (and iron) ore inside the Build Area.
     const drill = factionStructureId(p.faction, 'mechanical_drill');
-    if (world.tick >= this.drillRetry && this.buildable(world, drill) && this.countStructs(world, 'mechanical_drill') < AI.maxDrills && this.plansOut(world) < this.level.maxPlans && this.affordable(world, p, 'structure', drill)) {
+    if (world.tick >= this.drillRetry && this.buildable(world, drill) && this.countStructs(world, 'mechanical_drill') < AI.maxDrills && this.plansOut(world) < this.level.maxPlans && this.affordable(world, p, 'structure', drill, refinery ? 0 : this.reserve(world, p))) {
       const ore =
         this.copperOre.length && p.materials.copper < AI.drillStop.copper * 1000 ? Ore.Copper : this.ironOre.length && p.materials.iron < AI.drillStop.iron * 1000 ? Ore.Iron : 0;
       if (ore) {
@@ -754,14 +870,30 @@ export class Bot {
   }
 
   /**
-   * Cash held back for the next opening structure, so army production doesn't starve the build order.
-   * In the live phase a weak army may spend it, except on economy structures (Refinery, power, Exchange...).
+   * Cash held back for the next opening structure and the next Harvester, so army production doesn't starve them.
+   * A weak army may spend it when the base is under threat, and in the live phase on anything but economy
+   * (Refinery, power, Exchange..., and the War Factory while it is the way to more Harvesters).
    */
   private reserve(world: World, p: Player): number {
+    const weak = (this.threat || world.phase === 'live') && this.armyValue(world, p, this.armyUnits(world)) < AI.minDefenseValue;
+    if (weak && this.threat) return 0;
+    let cash = 0;
     const next = this.nextStructureStep(world, p);
-    if (!next) return 0;
-    if (world.phase === 'live' && !AI.economyRoles.includes(structureRole(next)) && this.armyValue(world, p, this.armyUnits(world)) < AI.minDefenseValue) return 0;
-    return costFor(world, p, 'structure', structureDef(next)).cash;
+    if (next) {
+      const role = structureRole(next);
+      const economy = AI.economyRoles.includes(role) || (role === 'war_factory' && this.countUnits(world, p, 'harvester') < AI.harvestersPerRefinery);
+      if (economy || !weak) cash += costFor(world, p, 'structure', structureDef(next)).cash;
+    }
+    if (this.wantHarvester(world, p)) cash += costOf(world, p, factionUnitId(p.faction, 'harvester'));
+    return cash;
+  }
+
+  /** Room for another Harvester: a Refinery for it, known gold, and a factory that can build it. */
+  private wantHarvester(world: World, p: Player): boolean {
+    const refineries = this.countActive(world, 'refinery');
+    if (!refineries || !this.gold.length) return false;
+    const want = Math.min(AI.maxHarvesters, refineries * AI.harvestersPerRefinery);
+    return this.countUnits(world, p, 'harvester') < want && !produceBlocked(world, p, factionUnitId(p.faction, 'harvester'));
   }
 
   // ---------------------------------------------------------------------------------------- build
@@ -772,6 +904,12 @@ export class Bot {
     return this.copperOre.length === 0;
   }
 
+  /** Too early on the match clock for this structure (the Locator, §3.1), even with the cash saved up on the way? */
+  private tooEarly(world: World, id: string): boolean {
+    const from = structureDef(id).minMatchTimeSec ?? 0;
+    return world.tick - world.touchdownTick < (from - AI.timedStepLeadSec) * T;
+  }
+
   /** Flatten the opening at the current knowledge (branches resolve when their condition holds). */
   private steps(world: World, p: Player): BuildStep[] {
     const out: BuildStep[] = [];
@@ -779,7 +917,7 @@ export class Bot {
       for (const s of list) {
         if ('when' in s) {
           if (this.condition(world, p, s.when)) walk(s.then);
-        } else out.push(s);
+        } else if (!('s' in s) || !this.tooEarly(world, factionStructureId(p.faction, s.s))) out.push(s);
       }
     };
     walk(this.order);
@@ -841,6 +979,7 @@ export class Bot {
     const ex = factionStructureId(p.faction, 'exchange');
     if (
       this.mineOre &&
+      this.mineOre !== Ore.Gold &&
       this.buildable(world, ex) &&
       this.countStructs(world, 'exchange') === 0 &&
       this.plansOut(world) < this.level.maxPlans &&
@@ -851,6 +990,8 @@ export class Bot {
       return;
     }
     const steps = this.steps(world, p);
+    /** The Refineries wait for the scout to find gold; the one step after them may go up meanwhile. */
+    let waiting = false;
     let i = 0;
     for (; i < steps.length; i++) {
       const s = steps[i];
@@ -862,12 +1003,20 @@ export class Bot {
       if (!('s' in s)) continue;
       const id = factionStructureId(p.faction, s.s);
       if (!this.buildable(world, id)) continue;
-      if (this.countStructs(world, structureRole(id)) >= (s.n ?? 1)) continue;
+      if (this.countStructs(world, structureRole(id)) >= (s.n ?? 1)) {
+        if (waiting) break;
+        continue;
+      }
+      // Let the scout find gold near home first (an ally's gold across the map isn't a reason to stop waiting).
+      const early = world.tick - world.touchdownTick;
+      if (s.s === 'refinery' && !this.homeVein() && early < AI.refineryWaitSec * T) {
+        if (early < AI.scoutPatienceSec * T) break;
+        waiting = true;
+        continue;
+      }
       if (this.plansOut(world) >= this.level.maxPlans) break;
       if (missingRequirement(world, p, structureDef(id), 'structure')) break; // wait for its prerequisite
       if (!this.affordable(world, p, 'structure', id)) break;
-      // Let the scout find gold near home first (an ally's gold across the map isn't a reason to stop waiting).
-      if (s.s === 'refinery' && this.homeGold(world) === null && world.tick - world.touchdownTick < AI.refineryWaitSec * T) break;
       if (s.near === 'gold' && this.pendingRole(world, 'core_tower')) break; // the tower's area isn't there yet
       this.place(world, p, id, s.near ?? 'core');
       break;
@@ -895,7 +1044,7 @@ export class Bot {
     const h = coreTile(world, this.pid);
     if (!h) return false;
     const radius = Math.max(AI.minPlaceTiles, Math.floor(coreBuildRadius(world, this.pid)) - AI.placeInsetTiles);
-    const g = near === 'gold' ? this.nearestGold(world) : null;
+    const g = near === 'gold' ? this.nearestGold() : null;
     if (g) {
       // Search from the Build Area tile nearest the vein along the line to the Core (the vein itself when it
       // is buildable), so far gold doesn't cost a search across the whole map.
@@ -928,34 +1077,26 @@ export class Bot {
     return to;
   }
 
-  /** The known gold tile nearest the Core. */
-  private nearestGold(world: World): { tx: number; ty: number } | null {
-    const h = coreTile(world, this.pid);
-    if (!h || !this.gold.length) return null;
-    const W = world.map.width;
-    let bi = this.gold[0];
-    let bd = Infinity;
-    for (const i of this.gold) {
-      const d = dist2(i % W, Math.floor(i / W), h.tx, h.ty);
-      if (d < bd) {
-        bd = d;
-        bi = i;
-      }
-    }
-    return { tx: bi % W, ty: Math.floor(bi / W) };
+  /** The vein to work: the nearest real one, else whatever gold is known. */
+  private nearestGold(): Vein | null {
+    return this.veins.find((v) => v.n >= AI.veinMinTiles) ?? this.veins[0] ?? null;
   }
 
-  /** The nearest known gold if it is within `homeGoldTiles` of the Core (the bot's own find), else null. */
-  private homeGold(world: World): { tx: number; ty: number } | null {
-    const g = this.nearestGold(world);
-    const h = coreTile(world, this.pid);
-    if (!g || !h) return null;
-    return dist2(g.tx, g.ty, h.tx, h.ty) <= AI.homeGoldTiles * AI.homeGoldTiles ? g : null;
+  /** Is a real vein known within `homeGoldTiles` of the Core (the bot's own find)? */
+  private homeVein(): boolean {
+    return this.veins.some((v) => v.n >= AI.veinMinTiles && v.d2 <= AI.homeGoldTiles * AI.homeGoldTiles);
+  }
+
+  /** Known gold tiles in veins within `homeGoldTiles` of the Core. */
+  private homeGoldKnown(): number {
+    let n = 0;
+    for (const v of this.veins) if (v.d2 <= AI.homeGoldTiles * AI.homeGoldTiles) n += v.n;
+    return n;
   }
 
   /** Is the nearest known gold out of the Build Area's reach (no buildable tile within goldReachTiles)? */
   private goldFar(world: World, p: Player): boolean {
-    const g = this.nearestGold(world);
+    const g = this.nearestGold();
     if (!g || !p.buildable) return false;
     const r = AI.goldReachTiles;
     const W = world.map.width;
@@ -1136,8 +1277,11 @@ export class Bot {
       const value = this.armyValue(world, p, fit);
       const need = Math.min(this.level.maxWave, this.level.firstWave + this.wave * this.level.waveStep);
       const maxed = p.supplyUsed * 100 >= p.supplyCap * AI.maxedSupplyPct;
-      if (world.phase === 'live' && fit.length && (value >= need || maxed)) this.launch(world, p, fit);
-      else {
+      const fight = world.phase === 'live' ? this.othersFight(world, m) : null;
+      if (world.phase === 'live' && fit.length && (value * 100 >= need * (fight ? AI.smokeWavePct : 100) || maxed)) {
+        this.launch(world, p, fit);
+        if (fight) this.aim(world, fight, SMOKE);
+      } else {
         this.orderGroup(world, units, m, false);
         return;
       }
@@ -1179,8 +1323,45 @@ export class Bot {
       wave = units.filter((u) => this.waveIds.has(u.id));
       this.launchValue = this.armyValue(world, p, wave);
     }
-    this.orderGroup(world, wave, goal, true);
+    if (!this.focusCore(world, p, wave)) this.orderGroup(world, wave, goal, true);
     this.orderGroup(world, units.filter((u) => !this.waveIds.has(u.id)), m, false);
+  }
+
+  /** Battle Smoke near enough to join in, that isn't the bot's own fight. */
+  private othersFight(world: World, from: { x: number; y: number }): { x: number; y: number } | null {
+    const f = nearestSmoke(world, this.intel, from.x, from.y, AI.smokeTiles);
+    if (!f) return null;
+    const own = (AI.smokeOwnTiles * S) ** 2;
+    for (let i = 0; i < this.ownPos.length; i += 2) if (dist2(this.ownPos[i], this.ownPos[i + 1], f.x, f.y) <= own) return null;
+    return f;
+  }
+
+  /**
+   * At the enemy's Core with few defenders left in sight: everyone shoots at the Core itself (§13.4: it's worth half
+   * of everything they own) instead of the nearest wall. Returns true while that is on.
+   */
+  private focusCore(world: World, p: Player, wave: Unit[]): boolean {
+    const f = this.foe >= 0 ? this.intel.fixes.get(this.foe) : undefined;
+    const id = f && f.r === 0 ? world.players[f.player].coreId : 0;
+    const seen = world.vision[p.team].ghosts.get(id)?.tick ?? -1;
+    if (!f || !id || !wave.length || world.tick - seen > T) return false;
+    const c = this.centroid(wave);
+    const near = (AI.focusTiles * S) ** 2;
+    if (dist2(c.x, c.y, f.x, f.y) > near) return false;
+    const foes = this.enemyUnits.filter((u) => isArmyDef(unitDef(u.def)) && dist2(u.x, u.y, c.x, c.y) <= near);
+    if (this.armyValue(world, p, foes) * 100 >= this.armyValue(world, p, wave) * AI.focusPct) return false;
+    const send = wave.filter((u) => u.order?.k !== 'attack' || u.order.target !== id).map((u) => u.id);
+    if (send.length && this.cmd({ t: 'attack', units: send, target: id })) {
+      this.goalKey = -1; // back to attack-move as a group if the defenders return
+      for (const u of send) this.lastOrder.set(u, world.tick);
+    }
+    return true;
+  }
+
+  private aim(world: World, at: { x: number; y: number }, id: number): { x: number; y: number } {
+    this.target = { x: at.x, y: at.y, id };
+    this.targetAt = world.tick;
+    return this.target;
   }
 
   /** Launch an attack wave with the given (healthy) army units. */
@@ -1224,10 +1405,17 @@ export class Bot {
     }
   }
 
-  /** Attack goal: the known enemy structure nearest the army; else visible enemies; else a search sweep. */
+  /**
+   * Where the wave goes: a structure picked earlier while it stands; a fight between others (as the third party); a
+   * base it is in (the Core if it is known, else the nearest building); visible enemies close by; the best located
+   * enemy (searching its ping circle when that is all there is); any other known structure; else a search sweep.
+   */
   private attackGoal(world: World, p: Player, units: Unit[]): { x: number; y: number } {
     const c = this.centroid(units);
-    if (this.target && this.enemyStructs.some((k) => k.id === this.target!.id)) return this.target;
+    const t = this.target;
+    const there = t !== null && dist2(c.x, c.y, t.x, t.y) <= (AI.sweepArriveTiles * S) ** 2;
+    if (t && t.id > 0 && this.enemyStructs.some((k) => k.id === t.id)) return t;
+    if (t && t.id === SMOKE && !there && world.tick - this.targetAt < AI.smokeChaseSec * T) return t;
     let best: Known | null = null;
     let bd = Infinity;
     for (const k of this.enemyStructs) {
@@ -1237,17 +1425,15 @@ export class Bot {
         best = k;
       }
     }
-    if (best) {
-      this.target = { x: best.x, y: best.y, id: best.id };
-      return this.target;
-    }
+    const raid = (AI.raidTiles * S) ** 2;
+    if (best && bd <= raid) return this.goFor(world, best);
     // Enemy units close to the wave.
     let eu: Unit | null = null;
-    bd = (AI.engageTiles * S) ** 2;
+    let ud = (AI.engageTiles * S) ** 2;
     for (const e of this.enemyUnits) {
       const d = dist2(c.x, c.y, e.x, e.y);
-      if (d < bd) {
-        bd = d;
+      if (d < ud) {
+        ud = d;
         eu = e;
       }
     }
@@ -1255,30 +1441,41 @@ export class Bot {
       this.target = null;
       return { x: eu.x, y: eu.y };
     }
-    // Remembered bases: go there; forget one the wave reached without finding anything.
-    let base: { x: number; y: number } | null = null;
-    bd = Infinity;
-    for (const [id, b] of [...this.bases]) {
-      const d = dist2(c.x, c.y, b.x, b.y);
-      if (d <= (AI.baseForgetTiles * S) ** 2) {
-        this.bases.delete(id);
-        continue;
-      }
-      if (d < bd) {
-        bd = d;
-        base = b;
+    const foe = pickFoe(world, this.intel, { ...c, current: this.foe });
+    if (foe) {
+      this.foe = foe.player;
+      if (isExact(foe)) {
+        // Standing on the spot without having seen the Core: it isn't there.
+        if (dist2(c.x, c.y, foe.x, foe.y) > (AI.baseForgetTiles * S) ** 2) return this.aim(world, foe, world.players[foe.player].coreId === best?.id ? best.id : PLACE);
+        this.intel.fixes.delete(foe.player);
+      } else {
+        const at = searchPoint(world, this.intel, foe, c);
+        if (at) return this.aim(world, at, PLACE);
+        this.intel.fixes.delete(foe.player); // searched all of it: they have moved
       }
     }
-    if (base) {
-      this.target = { x: base.x, y: base.y, id: -1 };
-      return this.target;
+    if (best) return this.goFor(world, best);
+    // Sweep: keep the current sweep point until the army gets there. Battle Smoke is the best lead there is.
+    if (t && t.id === PLACE && !there) return t;
+    if (t && t.id === PLACE) this.sweepVisited.add(this.waypointKey(t));
+    return this.aim(world, this.lead(world, c) ?? this.nextWaypoint(world, p, c.x, c.y, this.sweepVisited, 'search') ?? this.staleWaypoint(world, c), PLACE);
+  }
+
+  /** Attack a base through one of its known structures: at the Core if its spot is known. */
+  private goFor(world: World, k: Known): { x: number; y: number } {
+    this.foe = k.owner;
+    const core = this.enemyStructs.find((q) => q.id === world.players[k.owner].coreId);
+    const at = core ?? k;
+    return this.aim(world, at, at.id);
+  }
+
+  /** The latest Battle Smoke nobody has looked at since: somebody's base is probably near it. */
+  private lead(world: World, from: { x: number; y: number }): { x: number; y: number } | null {
+    for (let i = this.intel.smoke.length - 1; i >= 0; i--) {
+      const at = searchPoint(world, this.intel, { ...this.intel.smoke[i], r: AI.smokeNearTiles * S }, from);
+      if (at) return at;
     }
-    // Sweep: keep the current sweep point until the army gets there.
-    if (this.target && this.target.id === 0 && dist2(c.x, c.y, this.target.x, this.target.y) > (AI.sweepArriveTiles * S) ** 2) return this.target;
-    if (this.target && this.target.id === 0) this.sweepVisited.add(this.waypointKey(this.target));
-    const wp = this.nextWaypoint(world, p, c.x, c.y, this.sweepVisited, false) ?? this.staleWaypoint(world, c);
-    this.target = { x: wp.x, y: wp.y, id: 0 };
-    return this.target;
+    return null;
   }
 
   /** Every waypoint explored and still no enemy: revisit, farthest from home first. */
@@ -1311,8 +1508,10 @@ export class Bot {
   private scout(world: World, p: Player): void {
     if (world.phase !== 'live') return;
     let u = this.scoutId ? world.units.get(this.scoutId) : undefined;
-    if (this.enemyStructs.length || this.bases.size) {
-      this.scoutId = 0; // a base is known: the scout rejoins the army
+    const h = this.home(world)!;
+    const foe = pickFoe(world, this.intel, { ...h, current: this.foe });
+    if (foe ? isExact(foe) : this.enemyStructs.length > 0) {
+      this.scoutId = 0; // the next target's base is known: the scout rejoins the army
       return;
     }
     if (!u || u.hp <= 0) {
@@ -1323,9 +1522,12 @@ export class Bot {
       this.scoutId = best.id;
       u = best;
     }
-    if (u.order) return;
-    if (this.scoutTarget) this.sweepVisited.add(this.waypointKey(this.scoutTarget));
-    const wp = this.nextWaypoint(world, p, u.x, u.y, this.sweepVisited, false) ?? this.staleWaypoint(world, u);
+    // A ping came in since the last order: chase it.
+    const st = this.scoutTarget;
+    const chase = foe && (!st || dist2(st.x, st.y, foe.x, foe.y) > (foe.r + AI.searchCellTiles * S) ** 2);
+    if (u.order && !chase) return;
+    if (st) this.sweepVisited.add(this.waypointKey(st));
+    const wp = (foe ? searchPoint(world, this.intel, foe, u) : this.lead(world, u)) ?? this.nextWaypoint(world, p, u.x, u.y, this.sweepVisited, 'search') ?? this.staleWaypoint(world, u);
     if (this.cmd({ t: 'move', units: [u.id], x: wp.x, y: wp.y })) this.scoutTarget = wp;
   }
 }

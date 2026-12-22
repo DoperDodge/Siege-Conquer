@@ -5,7 +5,7 @@ import { attachBotInstances, attachBots } from '@fallpoint/shared/ai/runner';
 import { Sim } from '@fallpoint/shared/sim/sim';
 import { defaultSettings } from '@fallpoint/shared/sim/settings';
 import { WORLD_FORMAT } from '@fallpoint/shared/sim/world';
-import { compressMatch, makeSnapshot, restoreMatch, serializeMatch, SnapshotError } from '../persistence';
+import { compressMatch, makeSnapshot, restoreMatch, serializeMatch, SNAPSHOT_FORMAT, SnapshotError } from '../persistence';
 import { firstDifference } from './harness';
 
 function botMatch(seed: number): { sim: Sim; bots: ReturnType<typeof attachBots>['bots'] } {
@@ -92,7 +92,9 @@ describe('match snapshots', () => {
     const good = await compressMatch(serializeMatch(makeSnapshot('m3', sim.world, bots, null, 0), () => {}));
     expect(() => restoreMatch(good.subarray(0, good.length >> 1))).toThrow(SnapshotError);
     expect(() => restoreMatch(new Uint8Array([1, 2, 3]))).toThrow(SnapshotError);
-    const old = await compressMatch(serialize({ snap: { format: 1, worldFormat: WORLD_FORMAT - 1 }, instances: [], classes: [] }));
+    const old = await compressMatch(serialize({ snap: { format: SNAPSHOT_FORMAT, worldFormat: WORLD_FORMAT - 1 }, instances: [], classes: [] }));
     expect(() => restoreMatch(old)).toThrow(/World format/);
+    const older = await compressMatch(serialize({ snap: { format: SNAPSHOT_FORMAT - 1, worldFormat: WORLD_FORMAT }, instances: [], classes: [] }));
+    expect(() => restoreMatch(older)).toThrow(/Snapshot format/);
   });
 });

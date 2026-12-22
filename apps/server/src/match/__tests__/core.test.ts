@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import '@fallpoint/shared';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/view';
 import { canSee, teamCanSee, tileExplored, tileVisible } from '@fallpoint/shared/sim/visibility';
-import type { World } from '@fallpoint/shared/sim/types';
+import { SUB_PER_TILE } from '@fallpoint/shared/math/fixed';
+import type { Unit, World } from '@fallpoint/shared/sim/types';
+import { spawnUnit } from '@fallpoint/shared/sim/world';
 import { MatchCore, mergeStick } from '../core';
 import { compressMatch, restoreMatch, type LogBatch } from '../persistence';
 import { firstDifference, Harness, humanMatchInit, subVisibleTo, type Seat } from './harness';
@@ -77,6 +79,7 @@ describe('MatchCore interest management', () => {
     };
 
     const h = new Harness(check).start(humanMatchInit(4242), [0, 1]);
+    let eye: Unit | null = null;
     h.attach(0);
     h.attach(1);
     for (let i = 0; i < 6000; i++) {
@@ -85,6 +88,13 @@ describe('MatchCore interest management', () => {
       if (t === 2600) h.attach(1);
       if (t === 3000) h.core.setWeak(h.seats[0].conn, true); // 5 Hz
       if (t === 4000) h.core.setWeak(h.seats[0].conn, false);
+      // A look into an enemy base that is gone again soon: it leaves last-known structures behind.
+      if (t === 2400) {
+        const w = h.core.world;
+        const c = w.structures.get(w.players[2].coreId)!;
+        eye = spawnUnit(w, 'scout_bike', 0, c.x, c.y + 4 * SUB_PER_TILE);
+      }
+      if (t === 2440) eye!.hp = 0;
       h.step();
       tracker.update(h.core.world);
     }

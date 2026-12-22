@@ -22,28 +22,28 @@ export function botMatch(seed: number): Sim {
 export interface ParityRun {
   /** World checksum every CHECKSUM_EVERY ticks. */
   checksums: number[];
-  /** Enough of the end state to show the match wasn't vacuous. */
+  /** Enough to show the matches weren't vacuous: the most units alive at once, kills and orders. */
   units: number;
   kills: number;
   commands: number;
 }
 
-/** Play `ticks` ticks of the reference match and record the checksum trail. */
+/** Play `ticks` ticks of the reference match and record the checksum trail (a match won before that is followed by another). */
 export function parityRun(seed: number, ticks: number): ParityRun {
-  const sim = botMatch(seed);
-  const checksums: number[] = [];
-  for (let i = 1; i <= ticks; i++) {
-    sim.step();
-    if (i % CHECKSUM_EVERY === 0) checksums.push(sim.checksum());
-    if (sim.world.phase === 'ended') break;
+  const run: ParityRun = { checksums: [], units: 0, kills: 0, commands: 0 };
+  for (let s = seed; run.checksums.length * CHECKSUM_EVERY < ticks; s++) {
+    const sim = botMatch(s);
+    const w = sim.world;
+    for (let i = 1; run.checksums.length * CHECKSUM_EVERY < ticks && w.phase !== 'ended'; i++) {
+      sim.step();
+      if (i % CHECKSUM_EVERY !== 0) continue;
+      run.checksums.push(sim.checksum());
+      let units = 0;
+      for (const u of w.units.values()) if (u.owner >= 0) units++;
+      run.units = Math.max(run.units, units);
+    }
+    run.kills += w.players.reduce((n, p) => n + p.stats.kills, 0);
+    run.commands += w.players.reduce((n, p) => n + p.stats.commands, 0);
   }
-  const w = sim.world;
-  let units = 0;
-  for (const u of w.units.values()) if (u.owner >= 0) units++;
-  return {
-    checksums,
-    units,
-    kills: w.players.reduce((n, p) => n + p.stats.kills, 0),
-    commands: w.players.reduce((n, p) => n + p.stats.commands, 0),
-  };
+  return run;
 }
