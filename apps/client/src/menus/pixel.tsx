@@ -2,6 +2,8 @@
 // font and 9-slice panels"). Text is rendered from the shared bitmap fonts (art/font.ts) into tiny
 // canvases scaled by an integer (image-rendering: pixelated), so menus never use vector text.
 import { FONT_5x7, FONT_7x9, forEachTextPixel, measureText, wrapText, type PixelFont } from '@fallpoint/shared/art/font';
+import { toRGBA, type IndexedImage } from '@fallpoint/shared/art/index';
+import type { RampDef } from '@fallpoint/shared/data/palette';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { menuScale } from '../game/layout';
 
@@ -11,6 +13,8 @@ export const C = {
   panel: '#3e3546', // 1
   edge: '#625565', // 2
   dim: '#7f708a', // 6
+  /** Secondary text that has to be read at a glance: twice the contrast of `dim` on a panel. */
+  steel: '#9babb2', // 7
   text: '#c7dcd0', // 8
   white: '#ffffff', // 9
   accent: '#f9c22b', // 18
@@ -103,6 +107,31 @@ export function PixelText({ text, color = C.text, mul = 1, font = 'body', shadow
     forEachTextPixel(upper, 0, 0, f, (x, y) => ctx.fillRect(x, y, 1, 1));
   }, [upper, color, shadow, f, w, h]);
   return <canvas ref={ref} role="img" aria-label={text} className={`fp-text ${className ?? ''}`} style={{ width: w * scale, height: h * scale, ...style }} />;
+}
+
+const buffers = new WeakMap<HTMLCanvasElement, ImageData>();
+
+/** Copy an indexed image to a canvas of its size (kept between calls, so an animation allocates nothing). */
+export function putImage(cv: HTMLCanvasElement, img: IndexedImage, ramp: RampDef | null = null): void {
+  let data = buffers.get(cv);
+  if (!data || data.width !== img.w || data.height !== img.h) {
+    data = new ImageData(img.w, img.h);
+    buffers.set(cv, data);
+    cv.width = img.w;
+    cv.height = img.h;
+  }
+  toRGBA(img, ramp, new Uint8Array(data.data.buffer));
+  cv.getContext('2d')?.putImageData(data, 0, 0);
+}
+
+/** Indexed pixel art (cameos, icons, charts) at `mul` art pixels per image pixel. */
+export function PixelImage({ img, ramp = null, mul = 1, label, className }: { img: IndexedImage; ramp?: RampDef | null; mul?: number; label?: string; className?: string }) {
+  const s = useScale() * mul;
+  const ref = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    if (ref.current) putImage(ref.current, img, ramp);
+  }, [img, ramp]);
+  return <canvas ref={ref} role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true} className={`fp-img ${className ?? ''}`} style={{ width: img.w * s, height: img.h * s }} />;
 }
 
 export function Panel({ children, className, style }: { children: ReactNode; className?: string; style?: CSSProperties }) {

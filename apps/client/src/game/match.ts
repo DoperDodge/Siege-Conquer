@@ -6,7 +6,7 @@
 // pixels. The renderer draws the world into a native-resolution target and upscales it by an integer.
 //
 // Loop (requestAnimationFrame): client.beginFrame → input.update → controller.update →
-// renderer.update → hud.update → app.render.
+// renderer.update → hud.update → app.render (the last three pause while the post-match screen covers the canvas).
 import { Application, TextureSource } from 'pixi.js';
 import { createHud } from '../hud/index';
 import { createInput } from '../input/index';
@@ -164,9 +164,12 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
       client.beginFrame(now);
       input.update(dt);
       controller.update(now, dt);
-      renderer.update(now);
-      hud.update(now);
-      app.render();
+      // The post-match screen hides the canvas completely: nothing to draw until the player looks around again.
+      if (st.finale?.stage !== 'results') {
+        renderer.update(now);
+        hud.update(now);
+        app.render();
+      }
     } catch (e) {
       console.error('[frame]', e);
     }

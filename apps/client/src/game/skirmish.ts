@@ -107,6 +107,11 @@ export function skirmishToConfig(setup: SkirmishSetup, seed: number): LocalMatch
   return { init, you: 0, bots: true };
 }
 
+/** The same players and rules on the same map once more (§3.3 Rematch): only the seed changes. */
+export function rematchConfig(config: LocalMatchConfig, seed = randomSeed()): LocalMatchConfig {
+  return { ...config, init: { ...config.init, seed } };
+}
+
 /** URL hooks for testing (§ task: ?skirmish=1&map=sandbox&bots=1&seed=123; ?bench=1000). */
 export interface UrlLaunch {
   skirmish: boolean;

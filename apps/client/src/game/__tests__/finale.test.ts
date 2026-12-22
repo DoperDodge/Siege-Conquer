@@ -225,6 +225,30 @@ describe('the stages (controller)', () => {
     expect(types(t.take())).toContain('PostMatch');
   });
 
+  it('keeps the first summary, and tells the menus when it comes after the end', () => {
+    const t = over();
+    let told = 0;
+    t.client.onUi(() => told++);
+    const push = (summary: unknown) => {
+      told = 0;
+      t.push((v) => {
+        v.phase = 'ended';
+        v.winnerTeam = 1;
+        v.you = { ...v.you, summary } as ViewSnapshot['you'];
+      });
+      return told;
+    };
+    push(null);
+    expect(t.client.summary).toBeNull();
+    const first = { players: [] };
+    expect(push(first)).toBeGreaterThan(0);
+    expect(t.client.summary).toBe(first);
+    // A server sends it with every snapshot, a local match only once.
+    expect(push({ players: [] })).toBe(0);
+    expect(push(null)).toBe(0);
+    expect(t.client.summary).toBe(first);
+  });
+
   it('survives an end with nobody left', () => {
     const t = over();
     t.push((v) => {

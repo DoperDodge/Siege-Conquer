@@ -7,7 +7,7 @@
 // rejoins on its own (§22.4); an older one, or one the player left, shows the Rejoin banner.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { loadSettings, saveSettings, type Settings } from '../game/settings';
-import { loadSkirmishSetup, randomSeed, saveSkirmishSetup, skirmishToConfig, type SkirmishSetup, type UrlLaunch } from '../game/skirmish';
+import { loadSkirmishSetup, randomSeed, rematchConfig, saveSkirmishSetup, skirmishToConfig, type SkirmishSetup, type UrlLaunch } from '../game/skirmish';
 import { online, useOnline } from '../net/onlineClient';
 import { handoffCodeFromUrl, joinCodeFromUrl, loadStoredMatch } from '../net/session';
 import { LobbyScreen } from './LobbyScreen';
@@ -113,10 +113,12 @@ export function App({ launch }: { launch: UrlLaunch }) {
     setSetup(s);
     saveSkirmishSetup(s);
   }, []);
-  const quitToMenu = useCallback(() => {
+  /** Leave an offline match; one started by the URL hooks doesn't start again on reload. */
+  const leaveMatch = useCallback((to: Screen) => {
     if (launch.skirmish || launch.bench) history.replaceState(null, '', location.pathname);
-    setScreen({ k: 'main' });
+    setScreen(to);
   }, [launch]);
+  const quitToMenu = useCallback(() => leaveMatch({ k: 'main' }), [leaveMatch]);
   const toOnline = useCallback(() => setScreen({ k: 'online' }), []);
   const linksDone = useCallback(() => setLinks(null), []);
 
@@ -138,9 +140,15 @@ export function App({ launch }: { launch: UrlLaunch }) {
     case 'settings':
       body = <SettingsScreen settings={settings} onChange={changeSettings} onBack={() => setScreen({ k: 'main' })} />;
       break;
-    case 'match':
+    case 'match': {
+      const { source } = screen;
+      // Rematch: the same players and rules on the same map, with another seed (§3.3 "reopens the same lobby").
+      const again = source.kind === 'local' && !source.bench ? () => setScreen({ k: 'match', source: { ...source, config: rematchConfig(source.config) }, id: ++matchSeq }) : undefined;
+      body = <MatchScreen key={screen.id} source={source} settings={settings} onSettingsChange={changeSettings} onQuit={quitToMenu} onRematch={again} onSetup={again && (() => leaveMatch({ k: 'skirmish' }))} />;
+      break;
+    }
     case 'remote':
-      body = <MatchScreen key={screen.id} source={screen.source} settings={settings} onSettingsChange={changeSettings} onQuit={screen.k === 'remote' ? toOnline : quitToMenu} />;
+      body = <MatchScreen key={screen.id} source={screen.source} settings={settings} onSettingsChange={changeSettings} onQuit={toOnline} />;
       break;
     case 'online':
       body = st.lobby ? (

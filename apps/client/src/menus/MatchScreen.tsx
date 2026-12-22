@@ -5,6 +5,7 @@
 // that moved to another device or a match that ended while away.
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { GameClient } from '../game/client';
+import { finaleTitle, type FinaleState } from '../game/finale';
 import { hudScaleFor, resolveLayout } from '../game/layout';
 import { mountMatch, type MatchHandle } from '../game/match';
 import type { Settings } from '../game/settings';
@@ -16,6 +17,7 @@ import type { LocalMatchConfig } from '../net/protocol';
 import { RemoteTransport } from '../net/remoteTransport';
 import type { MatchTransport, NetStatus } from '../net/transport';
 import { EndScreens } from './EndScreens';
+import { PostMatch, type ResultAction } from './PostMatch';
 import { handoffLink } from './lobbyText';
 import { OutdatedPanel, useTicker } from './onlineWidgets';
 import { Button, C, Panel, PixelText } from './pixel';
@@ -39,16 +41,17 @@ export interface MatchScreenProps {
   settings: Settings;
   onSettingsChange: (s: Settings) => void;
   onQuit: () => void;
+  /** After an offline match: the same one again, or back to its setup. */
+  onRematch?: () => void;
+  onSetup?: () => void;
 }
-
-const fmt = (n: number) => Math.floor(n / 1000).toLocaleString('en-US');
 
 function createTransport(source: MatchSource): MatchTransport {
   if (source.kind === 'remote') return new RemoteTransport(source.svc, { matchId: source.matchId });
   return createLocalTransport({ ...source.config, speed: source.speed ?? 1 }, { forceMainThread: source.noWorker });
 }
 
-export function MatchScreen({ source, settings, onSettingsChange, onQuit }: MatchScreenProps) {
+export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRematch, onSetup }: MatchScreenProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const clientRef = useRef<GameClient | null>(null);
   const [, rerender] = useReducer((x: number) => x + 1, 0);
@@ -110,8 +113,6 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit }: Matc
   const net = client?.status?.net ?? null;
   const ended = view?.phase === 'ended';
   const error = mountError ?? client?.status?.error ?? null;
-  const me = client?.info?.players[client.info.you];
-  const won = ended && view && client?.info && view.winnerTeam === client.info.team;
 
   const resume = () => {
     setShowSettings(false);
@@ -128,6 +129,17 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit }: Matc
   const leave = () => {
     remote?.svc.leaveMatch();
     onQuit();
+  };
+
+  /** The post-match screen (§3.3), kept while the player looks around. */
+  const results = (c: GameClient, f: FinaleState, shown: boolean) => {
+    if (!c.info || !c.view) return null;
+    const actions: ResultAction[] = [{ label: 'Look around', onClick: () => c.intents.emit({ t: 'PostMatch', show: 'look' }) }];
+    if (onRematch) actions.unshift({ label: 'Rematch', onClick: onRematch, primary: true });
+    if (onSetup) actions.splice(1, 0, { label: 'New setup', onClick: onSetup });
+    actions.push({ label: remote ? 'Leave' : 'Main menu', onClick: remote ? finish : onQuit, primary: !onRematch });
+    const placement = c.view.you.placement;
+    return <PostMatch info={c.info} sum={c.summary} {...finaleTitle(f, c.info, placement)} won={f.won} placement={placement} shown={shown} flash={!settings.reduceFlashing} actions={actions} />;
   };
 
   // The menu can also close from the keyboard (Esc → Menu intent): the next open starts at the main menu again.
@@ -219,18 +231,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit }: Matc
       )}
       {st?.menuOpen && showSettings && !blocked && <SettingsScreen settings={settings} onChange={onSettingsChange} onBack={() => setShowSettings(false)} overlay />}
       {st?.menuOpen && showHandoff && !blocked && remote && <HandoffPanel svc={remote.svc} onBack={() => setShowHandoff(false)} />}
-      {ended && view && client && <EndScreens client={client} results={
-        <div className="fp-overlay fp-center">
-          <Panel className="fp-menu">
-            <PixelText text={won ? 'Victory' : 'Defeated'} font="header" mul={2} color={won ? C.accent : C.red} />
-            <PixelText text={`${me?.name ?? 'You'}  #${view.you.placement || 1} of ${view.players.length}`} color={C.text} />
-            <PixelText text={`Kills ${view.you.stats.kills}  Lost ${view.you.stats.unitsLost}  Structures destroyed ${view.you.stats.structuresKilled}`} color={C.dim} />
-            <PixelText text={`Cash earned $${fmt(view.you.stats.cashEarned)}  Time ${Math.floor(view.matchSec / 60)}:${String(view.matchSec % 60).padStart(2, '0')}`} color={C.dim} />
-            <Button label="Look around" onClick={() => client.intents.emit({ t: 'PostMatch', show: 'look' })} wide />
-            <Button label="Return to menu" onClick={remote ? finish : onQuit} primary wide autoFocus />
-          </Panel>
-        </div>
-      } />}
+      {ended && client && <EndScreens client={client} results={(shown) => results(client, client.state.finale!, shown)} />}
     </div>
   );
 }

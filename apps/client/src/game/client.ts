@@ -65,7 +65,10 @@ export class GameClient {
   initialCamera: { x: number; y: number } | null = null;
   /** How many times the match stream was re-synchronized (reconnects). */
   resyncs = 0;
-  /** The post-match summary (§3.3), kept once received (a local match sends it only once). */
+  /**
+   * The post-match summary (§3.3). It never changes: the first one is kept, so the results screen works it out only
+   * once. A local match sends it a single time, a server with every snapshot after the end.
+   */
   summary: MatchSummary | null = null;
 
   /** Entity lookups for the newest snapshot (id → view). Rebuilt per snapshot; don't keep references across frames. */
@@ -385,14 +388,15 @@ export class GameClient {
       this.pendingEvents.push(e);
       this.applyEventToState(e, now);
     }
-    if (v.you.summary) this.summary = v.you.summary;
+    const summed = !this.summary && !!v.you.summary;
+    if (summed) this.summary = v.you.summary;
     const endedNow = v.phase === 'ended' && this.view?.phase !== 'ended';
     this.prevView = this.view;
     this.prevViewTime = this.viewTime;
     this.view = v;
     this.viewTime = now;
     for (const fn of this.viewFns.slice()) fn(v);
-    if (endedNow || this.prevView === null) this.notifyUi();
+    if (endedNow || summed || this.prevView === null) this.notifyUi();
   }
 
   private receiveStatus(s: TransportStatus): void {

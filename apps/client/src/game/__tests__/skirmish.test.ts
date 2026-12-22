@@ -2,7 +2,7 @@
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
 import { computeHudScale, detectLayout } from '../layout';
-import { DEFAULT_SKIRMISH, loadSkirmishSetup, parseUrlLaunch, saveSkirmishSetup, skirmishToConfig } from '../skirmish';
+import { DEFAULT_SKIRMISH, loadSkirmishSetup, parseUrlLaunch, rematchConfig, saveSkirmishSetup, skirmishToConfig } from '../skirmish';
 
 describe('skirmishToConfig', () => {
   it('builds an FFA vs bots match with you as player 0', () => {
@@ -25,6 +25,20 @@ describe('skirmishToConfig', () => {
     const cfg = skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'nope', bots: 7 }, 1);
     expect(cfg.init.mapId).toBe(DEFAULT_SKIRMISH.mapId);
     expect(cfg.init.players.length).toBeLessThanOrEqual(4);
+  });
+});
+
+describe('rematchConfig', () => {
+  it('is the same match with another seed, and leaves the old one alone', () => {
+    // Random factions stay the ones that were rolled: it is a rematch, not a new lobby.
+    const cfg = skirmishToConfig({ ...DEFAULT_SKIRMISH, bots: 3, faction: 'random', botLevel: 'hard' }, 42);
+    const before = structuredClone(cfg);
+    const again = rematchConfig(cfg, 7);
+    expect(again.init.seed).toBe(7);
+    expect({ ...again, init: { ...again.init, seed: 42 } }).toEqual(before);
+    expect(cfg).toEqual(before);
+    const seeds = new Set(Array.from({ length: 8 }, () => rematchConfig(cfg).init.seed));
+    expect(seeds.size).toBeGreaterThan(1);
   });
 });
 
