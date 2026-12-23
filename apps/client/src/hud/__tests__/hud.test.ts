@@ -571,6 +571,26 @@ describe('aim strip and player picker (D-CLIENT-29)', () => {
     expect(hud.hitTest(strip.x, strip.y)).toBe(false);
   });
 
+  it('iPad upright: the strip has room for its text over the control groups, and the chat stands on it (D-CLIENT-50)', () => {
+    const { client, state, hud, click, frame } = setup('tablet', 1640, 2212, 2, 3);
+    relics(client, ['orbital_strike']);
+    frame();
+    const l = hud.layout as DesktopLayout;
+    const common = hud['common']!;
+    const chatY = () => (common.chat as unknown as { anchor: { y: number } }).anchor.y;
+    expect(chatY()).toBe(l.chat.y);
+    click(l.relics[0], { pointerType: 'touch' });
+    frame();
+    const strip = { ...common.aim.rect! };
+    expect(strip.y + strip.h).toBeLessThan(l.groups[0].y);
+    expect(chatY() + 7).toBeLessThan(strip.y);
+    const [x, use] = [button(hud, 'aim-cancel'), button(hud, 'aim-use')];
+    expect(use.rect.x - (x.rect.x + x.rect.w)).toBeGreaterThanOrEqual(24 * 6);
+    click(x.rect, { pointerType: 'touch' });
+    frame();
+    expect([state.mode, common.aim.rect, chatY()]).toEqual(['normal', null, l.chat.y]);
+  });
+
   it('phone: RELIC → slot aims at the view centre; the card covers the build panel; USE fires', () => {
     const { t, client, state, hud, click, frame } = setup('phone', 2556, 1179, 3);
     relics(client, ['orbital_strike']);

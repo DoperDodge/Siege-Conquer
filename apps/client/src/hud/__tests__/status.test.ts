@@ -24,6 +24,8 @@ const SCREENS: [string, Layout, number, number, number][] = [
   ['tablet', 'tablet', 2732, 2048, 2],
   ['phone landscape', 'phone', 2532, 1170, 3],
   ['phone portrait', 'phone', 1170, 2532, 3],
+  ['tablet upright', 'tablet', 1640, 2212, 2],
+  ['small tablet upright', 'tablet', 1488, 2118, 2],
 ];
 
 function open(layout: Layout, w: number, h: number, dpr: number): Fx {

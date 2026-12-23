@@ -1,7 +1,7 @@
 // Pure HUD layout math (§18.2–§18.4, §19.1 rule 5 integer scaling): canvas + hudScale per screen size,
 // rect budgets per layout (desktop / tablet / phone, left-handed), cameo grid cells and scrolling.
 import { describe, expect, it } from 'vitest';
-import { computeHudScale, defaultZoom, hudScaleFor, NO_INSETS, phoneHudScale, PHONE_MIN_SHORT, screenHudScale, usableSize, type Insets } from '../../game/layout';
+import { computeHudScale, defaultZoom, hudScaleFor, NO_INSETS, phoneHudScale, PHONE_MIN_SHORT, screenHudScale, TABLET_MIN_SHORT, usableSize, type Insets } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import {
   CAMEO_H,
@@ -256,14 +256,101 @@ const PHONES: Phone[] = [
   ['iPhone SE portrait', 640, 1136, 2, NO_INSETS],
   ['iPhone SE landscape', 1136, 640, 2, NO_INSETS],
   ['small Android 1x', 360, 640, 1, NO_INSETS],
+  // A tablet's window beside another app gets the phone's HUD (D-CLIENT-50).
+  ['iPad, half the screen', 1180, 1492, 2, NO_INSETS],
+  ['iPad, a third of the screen', 750, 1492, 2, NO_INSETS],
   ...NOTCHED,
 ];
+
+/** Tablets as the browser gives them (physical px): upright, as an app, beside another app, lying down. */
+const TABLETS: Phone[] = [
+  ['iPad upright', 1640, 2212, 2, NO_INSETS],
+  ['iPad app upright', 1640, 2360, 2, strips(2, 0, 24, 0, 20)],
+  ['iPad mini upright', 1488, 2118, 2, NO_INSETS],
+  ['iPad Pro 13 upright', 2064, 2604, 2, NO_INSETS],
+  ['Galaxy Tab S9 upright', 1600, 2416, 2, NO_INSETS],
+  ['Galaxy Tab A8 upright', 1200, 1812, 1.5, NO_INSETS],
+  ['Pixel Fold upright', 1840, 2050, 2.625, NO_INSETS],
+  ['iPad beside another app', 1564, 1492, 2, NO_INSETS],
+  ['iPad', 2360, 1492, 2, NO_INSETS],
+  ['iPad mini', 2266, 1338, 2, NO_INSETS],
+  ['Pixel Fold', 2208, 1630, 2.625, NO_INSETS],
+];
+
+const tabletAt = (w: number, h: number, dpr: number, safe: Insets): DesktopLayout =>
+  computeLayout({ screenW: w, screenH: h, hudScale: screenHudScale('tablet', { w, h, dpr, safe }), layout: 'tablet', leftHanded: false, safe }) as DesktopLayout;
 
 /** Panels and buttons that are always there. Stacked, the power shares its lower border with the cash. */
 const apart = (l: PhoneLayout): Rect[] => staticRects(l).map((r) => (r === l.power && r.x === l.cash.x ? { ...r, h: r.h - 1 } : r));
 
 const phoneAt = (w: number, h: number, dpr: number, safe: Insets, leftHanded = false, map = false): PhoneLayout =>
   computeLayout({ screenW: w, screenH: h, hudScale: screenHudScale('phone', { w, h, dpr, safe }), layout: 'phone', leftHanded, safe, map }) as PhoneLayout;
+
+describe('tablets are as readable upright as lying down (D-CLIENT-50)', () => {
+  const at = (w: number, h: number, dpr: number, step = 0) => screenHudScale('tablet', { w, h, dpr, safe: NO_INSETS }, step);
+
+  it('about 1.5 CSS px per HUD px, as long as the short side keeps TABLET_MIN_SHORT HUD px', () => {
+    // An iPad, an iPad mini, an iPad 10.2: lying down, then upright, where §18.1 alone gives 2.
+    for (const [w, h] of [[2360, 1492], [2266, 1338], [2160, 1472], [1640, 2212], [1488, 2118], [1620, 2012]]) expect(at(w, h, 2), `${w}x${h}`).toBe(3);
+    // A big one lying down has more than that by §18.1, and keeps it.
+    expect([at(2752, 1916, 2), at(2064, 2604, 2)]).toEqual([4, 3]);
+    // Smaller ones get what fits (1 before), old ones with big pixels stay.
+    expect([at(1200, 1812, 1.5), at(1200, 1812, 2), at(800, 1176, 1)]).toEqual([2, 2, 1]);
+    for (const [name, w, h, dpr, safe] of TABLETS) {
+      const s = screenHudScale('tablet', { w, h, dpr, safe });
+      const u = usableSize({ w, h, safe });
+      const plain = computeHudScale(u.w, u.h);
+      expect(s, name).toBeGreaterThanOrEqual(plain);
+      expect(s === plain || Math.min(u.w, u.h) / s >= TABLET_MIN_SHORT, name).toBe(true);
+    }
+  });
+
+  it('the Settings step makes it smaller, and bigger where that fits', () => {
+    expect([at(1640, 2212, 2, -1), at(1640, 2212, 2, 1)]).toEqual([2, 3]);
+    expect([at(1200, 1812, 1.5, -1), at(1200, 1812, 1.5, 1)]).toEqual([1, 2]);
+    expect([at(2360, 1492, 2, -1), at(2360, 1492, 2, 1)]).toEqual([2, 4]); // as before
+    expect(at(800, 1176, 1, -1)).toBe(1);
+  });
+
+  it('the world zoom goes along', () => {
+    expect([defaultZoom(2360, 1492, 'tablet', 2), defaultZoom(1640, 2212, 'tablet', 2), defaultZoom(1200, 1812, 'tablet', 1.5)]).toEqual([3, 3, 2]);
+  });
+
+  it.each(TABLETS)('%s: every button has its place beside the sidebar, and the aim strip room for its text', (name, w, h, dpr, safe) => {
+    const l = tabletAt(w, h, dpr, safe);
+    const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.lock!, l.controls.pause, ...l.controls.speeds, l.controls.menu];
+    for (const r of [...furniture, l.aim]) expect(inside(l.view, r), JSON.stringify(r)).toBe(true);
+    expectInteger([...furniture, l.aim]);
+    expectNoOverlaps(furniture, name);
+    for (const r of furniture) {
+      expect(overlaps(r, l.aim)).toBe(false);
+      expect(overlaps(r, l.clearArea)).toBe(false);
+    }
+    // 88 px of it are ✗ and USE: two lines of 24 letters are left.
+    expect(l.aim.w).toBeGreaterThanOrEqual(236);
+    expect(l.clearArea.h).toBeGreaterThanOrEqual(200);
+  });
+
+  it('a PC has no lock button, and its strip stays beside the panel', () => {
+    for (const [, w, h] of SIZES) {
+      const l = layoutFor(w, h, 'desktop') as DesktopLayout;
+      expect(l.lock).toBeNull();
+      expect(l.aim.x).toBeGreaterThan(l.selection.x + l.selection.w);
+    }
+  });
+
+  it('where the aim strip stands over the control groups, the chat stands on it while it shows', () => {
+    const load = { strip: 0, alerts: 0, feed: 0, card: 0, aim: 0 };
+    const upright = tabletAt(1640, 2212, 2, NO_INSETS);
+    expect(upright.aim.y + upright.aim.h).toBeLessThan(upright.groups[0].y);
+    expect(feedAnchors(upright, load).chat).toEqual(upright.chat);
+    const { chat } = feedAnchors(upright, { ...load, aim: 34 });
+    expect(chat).toEqual({ ...upright.chat, y: chat.y });
+    expect(chat.y + 7).toBeLessThan(upright.aim.y + upright.aim.h - 34);
+    const lying = tabletAt(2360, 1492, 2, NO_INSETS);
+    expect(feedAnchors(lying, { ...load, aim: 34 }).chat).toEqual(lying.chat);
+  });
+});
 
 describe('phone HUD scale (D-CLIENT-25)', () => {
   it('is about 1.7 CSS px per HUD px, keeping the short side >= PHONE_MIN_SHORT HUD px', () => {
@@ -286,7 +373,7 @@ describe('phone HUD scale (D-CLIENT-25)', () => {
     }
   });
 
-  it('is at least the §18.1 scale on phones and leaves desktops and tablets alone', () => {
+  it('is at least the §18.1 scale on phones and leaves desktops and a tablet lying down alone', () => {
     for (const [, w, h, dpr] of PHONES) expect(hudScaleFor('phone', w, h, dpr)).toBeGreaterThanOrEqual(computeHudScale(w, h));
     expect(hudScaleFor('desktop', 1920, 1080, 1)).toBe(computeHudScale(1920, 1080));
     expect(hudScaleFor('tablet', 2732, 2048, 2)).toBe(computeHudScale(2732, 2048));
@@ -509,13 +596,15 @@ describe('where the Tactical View shows a map (§18.6, D-CLIENT-46)', () => {
     ['PC 2560x1440', 'desktop', 2560, 1440, 1, NO_INSETS, 10],
     ['PC 3840x2160', 'desktop', 3840, 2160, 2, NO_INSETS, 16],
     ['iPad lying down', 'tablet', 2360, 1640, 2, NO_INSETS, 13],
-    ['iPad upright', 'tablet', 1640, 2360, 2, NO_INSETS, 14],
+    ['iPad upright', 'tablet', 1640, 2360, 2, NO_INSETS, 12],
+    ['iPad mini upright', 'tablet', 1488, 2266, 2, NO_INSETS, 11],
     ['iPhone 13 upright', 'phone', 1170, 1992, 3, NO_INSETS, 12],
     ['iPhone 13 lying down', 'phone', 2532, 1026, 3, strips(3, 47, 0, 47, 13), 10],
     ['iPhone SE upright', 'phone', 750, 1104, 2, NO_INSETS, 6],
     ['iPhone SE lying down', 'phone', 1334, 660, 2, NO_INSETS, 6],
     ['Pixel 7 upright', 'phone', 1082, 2202, 2.625, NO_INSETS, 11],
   ];
+  const device = (name: string) => DEVICES.find((d) => d[0] === name)!;
   const options = ([, layout, w, h, dpr, safe]: Device, o: Partial<LayoutOptions> = {}): LayoutOptions => ({
     screenW: w,
     screenH: h,
@@ -585,12 +674,12 @@ describe('where the Tactical View shows a map (§18.6, D-CLIENT-46)', () => {
   });
 
   it('is never bigger than the first pixel zoom, whose tiles are 16 px', () => {
-    const v = mapView(options(DEVICES[5]), 40, 60);
+    const v = mapView(options(device('PC 3840x2160')), 40, 60);
     expect([v.k, v.still]).toEqual([16, true]);
   });
 
   it('scrolls a map that is too big for its 2 to 4 px per tile, round the middle of the part you can see', () => {
-    const lying = DEVICES[9];
+    const lying = device('iPhone 13 lying down');
     const l = phoneAt(lying[2], lying[3], lying[4], lying[5], false, true);
     const a = onScreen(l, l.clearArea);
     const v = mapView(options(lying), 256, 256);
@@ -598,17 +687,18 @@ describe('where the Tactical View shows a map (§18.6, D-CLIENT-46)', () => {
     expect(Math.abs(v.x - (a.x + a.w / 2))).toBeLessThanOrEqual(l.canvas.scale);
     expect(Math.abs(v.y - (a.y + a.h / 2))).toBeLessThanOrEqual(l.canvas.scale);
     // On a PC that is where the camera's point shows at every zoom.
-    const pc = options(DEVICES[3]);
+    const pc = options(device('PC 1920x1080'));
     expect(mapView(pc, 512, 512)).toEqual({ k: 3, still: false, ...viewFocus(pc) });
     expect(mapView({ ...pc, spectate: true }, 512, 512)).toEqual({ k: 3, still: false, ...viewFocus({ ...pc, spectate: true }) });
     // One that fits at that size stands still, like a small one.
-    expect(mapView(options(DEVICES[0]), 256, 256)).toMatchObject({ k: 2, still: true });
+    expect(mapView(options(device('PC 1280x720')), 256, 256)).toMatchObject({ k: 2, still: true });
   });
 });
 
 /** Every in-match layout: desktop and tablet on every size, every phone in both hands. */
 const ALL: [string, () => DesktopLayout | PhoneLayout][] = [
   ...SIZES.flatMap(([name, w, h]) => (['desktop', 'tablet'] as const).map((k): [string, () => DesktopLayout] => [`${k} ${name}`, () => layoutFor(w, h, k) as DesktopLayout])),
+  ...TABLETS.map(([name, w, h, dpr, safe]): [string, () => DesktopLayout] => [name, () => tabletAt(w, h, dpr, safe)]),
   ...PHONES.flatMap(([name, w, h, dpr, safe]) => [false, true].map((lh): [string, () => PhoneLayout] => [`${name}${lh ? ' left-handed' : ''}`, () => phoneAt(w, h, dpr, safe, lh)])),
 ];
 
@@ -677,7 +767,7 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
       const column = portrait || (phone && l.map);
       const pitch = l.alerts.itemH + 1;
       // Nothing on screen: the layout's own places.
-      const idle = feedAnchors(l, { strip: 0, alerts: 0, feed: 0, card: 0 });
+      const idle = feedAnchors(l, { strip: 0, alerts: 0, feed: 0, card: 0, aim: 0 });
       expect([idle.status, idle.alerts, idle.chat]).toEqual([l.status, l.alerts, l.chat]);
       expect([idle.feed.x, idle.feed.y]).toEqual([l.feed.x, l.feed.y]);
       const loads = [0, 1, 2].flatMap((rows) => [0, 1, 3].flatMap((alerts) => [0, 1, l.feed.maxLines].map((feed) => ({ rows, alerts, feed }))));
@@ -686,7 +776,7 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
         for (const { rows, alerts, feed } of loads) {
           if (card > 100 && rows) continue; // no room left for all of that
           const strip = statusHeight(rows);
-          const p = feedAnchors(l, { strip, alerts, feed, card: card && l.clearArea.y + 2 + card });
+          const p = feedAnchors(l, { strip, alerts, feed, card: card && l.clearArea.y + 2 + card, aim: 0 });
           const at = `${rows} rows, ${alerts} alerts, ${feed} feed lines${card ? `, a card of ${card} px` : ''}`;
           const shown = Math.min(alerts, p.alerts.maxItems);
           const boxes: Rect[] = [];
@@ -715,7 +805,9 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
           } else {
             expect(p.chat, at).toEqual(l.chat);
             expect(p.alerts.maxItems, at).toBe(l.alerts.maxItems);
-            expect(p.feed.y, at).toBe(l.feed.y);
+            // Only beside a strip on an upright iPad mini a line of the feed has no room: it goes under it.
+            const beside = l.view.w - STATUS_W - 9 >= FEED_MIN_W;
+            expect(p.feed.y, at).toBe(rows && !beside ? l.status.y + strip + 3 : l.feed.y);
           }
         }
       }
@@ -725,7 +817,7 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
   it('on phones portrait keeps two alerts under one or two rows, landscape one', () => {
     for (const [name, w, h, dpr, safe] of PHONES) {
       const l = phoneAt(w, h, dpr, safe);
-      const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0, card: 0 });
+      const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0, card: 0, aim: 0 });
       expect([1, 2].map((n) => at(n).alerts.maxItems), name).toEqual(h > w ? [2, 2] : [1, 1]);
       // With one row the newest chat line still ends above the command card.
       if (h > w) expect(at(1).chat.y + 7, name).toBeLessThanOrEqual(l.command.y);
@@ -742,6 +834,7 @@ describe('Orbital View layout (§4.1)', () => {
     ['iPad portrait', 2048, 2732, 2, NO_INSETS, 'tablet'],
     ['iPad app landscape', 2732, 2048, 2, strips(2, 0, 24, 0, 13), 'tablet'],
     ['iPad app portrait', 2048, 2732, 2, strips(2, 0, 24, 0, 20), 'tablet'],
+    ...TABLETS.map((p): [...Phone, Layout] => [...p, 'tablet']),
     ...PHONES.map((p): [...Phone, Layout] => [...p, 'phone']),
   ];
   for (const [name, w, h, dpr, safe, layout] of SCREENS) {

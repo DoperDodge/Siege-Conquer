@@ -26,7 +26,10 @@ export const WIDE: readonly [string, Layout, number, number][] = [
   ['PC', 'desktop', 640, 360],
   ['PC 4:3', 'desktop', 682, 512],
   ['iPad', 'tablet', 796, 531],
-  ['iPad upright', 'tablet', 683, 910],
+  ['iPad upright', 'tablet', 546, 737],
+  ['iPad mini upright', 'tablet', 496, 706],
+  ['iPad Pro upright', 'tablet', 683, 910],
+  ['the smallest window with a tablet’s HUD', 'tablet', 490, 490],
 ];
 export const PHONES: readonly [string, Layout, number, number][] = [
   ['iPhone 13 lying down', 'phone', 450, 197],
@@ -36,11 +39,13 @@ export const PHONES: readonly [string, Layout, number, number][] = [
   ['iPhone 13 app', 'phone', 234, 457],
   ['iPhone 13 mini', 'phone', 225, 377],
   ['Galaxy S7', 'phone', 205, 320],
+  ['iPad, half the screen', 'phone', 393, 497],
 ];
 /** Some of them for `setup`: layout, physical px and HUD scale. */
 export const SCREENS = [
   ['desktop', 1920, 1080, 3],
   ['tablet', 2388, 1593, 3],
+  ['tablet', 1488, 2118, 3],
   ['phone', 2250, 985, 5],
   ['phone', 1170, 1990, 5],
   ['phone', 985, 1600, 5],

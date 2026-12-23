@@ -12,7 +12,7 @@
 //    Tactical View the build panel and the minimap make room for the whole map (D-CLIENT-46).
 
 import { ZONE_NAMES } from '../game/br';
-import { NO_INSETS, tacticalTilePx, type Insets } from '../game/layout';
+import { NO_INSETS, TABLET_MIN_SHORT, tacticalTilePx, type Insets } from '../game/layout';
 import type { Layout } from '../game/settings';
 
 export interface Rect {
@@ -100,6 +100,8 @@ export const PHONE_ROWS = 3;
 export const TABS = ['CMD', 'IND', 'PWR', 'DEF', 'INF', 'VEH', 'AIR', 'SPC'] as const;
 /** Tallest the desktop / tablet aim strip gets (title, two status lines, the mouse help line). */
 export const AIM_MAX_H = 46;
+/** Its least width: a tablet's leaves 148 px between ✗ and USE then, two lines of 24 letters. */
+const AIM_MIN_W = 236;
 /** Mini-icons (cameo crops) for group selections and production queues (§18.7). */
 export const MINI_W = 20;
 export const MINI_H = 16;
@@ -394,7 +396,12 @@ export interface DesktopLayout {
   /** Commander Q / E (§17.3, §18.2). */
   cmdr: Rect[];
   relics: Rect[];
-  /** Aim strip (D-CLIENT-29): the most room it may take, above the commander / relic buttons; it grows up from the bottom. */
+  /** Ship lock for follow-camera flight (§17.3), tablets only. */
+  lock: Rect | null;
+  /**
+   * Aim strip (D-CLIENT-29): the most room it may take, above the commander / relic buttons (a narrow view: above the
+   * control groups, where the chat makes way); it grows up from the bottom.
+   */
   aim: Rect;
   /** Expanded materials list (floats left of the sidebar). */
   materialsList: Rect;
@@ -544,13 +551,18 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
   const bs = touch ? 28 : 22;
   const cx = selection.x + selection.w + 4;
   const cy = H - 2 - bs;
-  const cmdr = [rect(cx, cy, bs, bs), rect(cx + bs + 2, cy, bs, bs)];
-  const rx = cx + 2 * (bs + 2) + 4;
-  const relics = [rect(rx, cy, bs, bs), rect(rx + bs + 2, cy, bs, bs)];
+  const pair = (x: number, y: number) => [rect(x, y, bs, bs), rect(x + bs + 2, y, bs, bs)];
+  const pairW = 2 * (bs + 2) + 4;
+  const cmdr = pair(cx, cy);
+  // The relics beside them, then a tablet's ship lock. A small one upright has no room for all five: the relics go on top.
+  const stacked = touch && cx + 2 * pairW + bs > viewW - 2;
+  const relics = stacked ? pair(cx, cy - bs - 2) : pair(cx + pairW, cy);
+  const lock = touch ? rect(cx + (stacked ? 1 : 2) * pairW, cy, bs, bs) : null;
   const ch = touch ? 16 : 13;
   const controls = controlStrip(viewW - 2, 2, ch, touch ? 18 : 14, touch ? 20 : 16, touch ? 38 : 32);
   const listH = 4 + 13 * 9 + 2;
-  const aimW = Math.max(120, Math.min(touch ? 260 : 240, viewW - 4 - cx));
+  const aimRoom = viewW - 4 - cx;
+  const aim = aimRoom >= AIM_MIN_W ? rect(cx, cy - 3 - AIM_MAX_H, Math.min(touch ? 260 : 240, aimRoom), AIM_MAX_H) : rect(2, groups[0].y - 3 - AIM_MAX_H, Math.min(260, viewW - 4), AIM_MAX_H);
   return {
     kind,
     canvas,
@@ -570,7 +582,8 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     groups,
     cmdr,
     relics,
-    aim: rect(cx, cy - 3 - AIM_MAX_H, aimW, AIM_MAX_H),
+    lock,
+    aim,
     materialsList: rect(sidebar.rect.x - 2 - 112, Math.min(sidebar.materials.y - 2, H - 2 - listH), 112, listH),
     popupArea: rect(8, 20, viewW - 16, H - 40),
   };
@@ -580,14 +593,15 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
 export const STATUS_W = 200;
 
 /**
- * What is on screen where the alerts, chat and kill feed go: the status strip's height (HUD px), alerts, feed lines, and
- * how far down a structure's card at the top of the whole map reaches (0: none there; StructCard).
+ * What is on screen where the alerts, chat and kill feed go: the status strip's height (HUD px), alerts, feed lines, how
+ * far down a structure's card at the top of the whole map reaches (0: none there; StructCard), and the aim strip's height.
  */
 export interface FeedLoad {
   strip: number;
   alerts: number;
   feed: number;
   card: number;
+  aim: number;
 }
 
 /**
@@ -596,14 +610,16 @@ export interface FeedLoad {
  * Phones keep their column's bottom: the alerts give up slots (landscape keeps one, portrait two), then the chat under
  * them gives up its oldest lines, then it moves down. The kill feed is beside the strip and the alerts, as wide as they
  * leave it; in portrait (and over the whole map) it needs all the width, so it goes under those on screen. A spectator's
- * chat stays over the bar at the bottom: it only gives up its oldest lines, where all of that comes down to it.
+ * chat stays over the bar at the bottom: it only gives up its oldest lines, where all of that comes down to it. On an
+ * upright tablet the chat stands on the aim strip while that is over the control groups (D-CLIENT-50).
  */
 export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, load: FeedLoad): { status: StatusAnchor; alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
   const { alerts: a, canvas } = l;
   const phone = l.kind === 'phone' || (l.kind === 'spectate' && l.phone);
   const mirrored = (l.kind === 'phone' || l.kind === 'spectate') && l.mirrored;
   const portrait = phone && canvas.H > canvas.W;
-  const under = (over: number) => (l.kind === 'phone' ? chatUnder(l.chat, over) : l.chat);
+  const onAim = (l.kind === 'desktop' || l.kind === 'tablet') && load.aim > 0 && l.aim.y < l.groups[0].y ? load.aim + 3 : 0;
+  const under = (over: number) => (l.kind === 'phone' ? chatUnder(l.chat, over) : onAim ? { ...l.chat, y: l.chat.y - onAim } : l.chat);
   const pitch = a.itemH + 1;
   const end = a.y + a.maxItems * pitch;
   const from = load.card > 0 ? load.card + 3 : 0;
@@ -1151,7 +1167,8 @@ const ORBIT_LINE_H = 9;
 export function orbitLayout(canvas: HudCanvas, touch: boolean): OrbitLayout {
   const { W, H } = canvas;
   const m = ORBIT_MARGIN;
-  const bh = touch ? 24 : 18;
+  // For a finger; a tablet has room for more, which one with small HUD px needs (D-CLIENT-50).
+  const bh = !touch ? 18 : Math.min(W, H) >= TABLET_MIN_SHORT ? 32 : 24;
   const ch = touch ? 16 : 13;
   const sideW = ORBIT_SIDE_W;
   // Strip under the map: title + timer row, status row, buttons, two hint lines.

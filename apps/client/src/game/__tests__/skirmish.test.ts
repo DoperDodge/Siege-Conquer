@@ -1,7 +1,7 @@
 // Skirmish setup → MatchInit, URL test hooks, layout/HUD scale formulas (§17.0, §18.1).
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { computeHudScale, detectLayout } from '../layout';
+import { computeHudScale, detectLayout, deviceInfo } from '../layout';
 import { DEFAULT_SKIRMISH, loadSkirmishSetup, parseUrlLaunch, rematchConfig, saveSkirmishSetup, skirmishToConfig } from '../skirmish';
 
 describe('skirmishToConfig', () => {
@@ -96,6 +96,13 @@ describe('layout & scales', () => {
     expect(detectLayout({ touchPrimary: false, shortSide: 400 })).toBe('desktop');
     expect(detectLayout({ touchPrimary: true, shortSide: 390 })).toBe('phone');
     expect(detectLayout({ touchPrimary: true, shortSide: 834 })).toBe('tablet');
+  });
+  it('a tablet that shares its screen with another app goes by its window (D-CLIENT-50)', () => {
+    const iPad = (windowW: number) => detectLayout(deviceInfo(true, 820, 1180, windowW));
+    expect([iPad(820), iPad(1180), iPad(782)]).toEqual(['tablet', 'tablet', 'tablet']); // upright, lying down, two thirds
+    expect([iPad(590), iPad(375)]).toEqual(['phone', 'phone']);
+    expect(detectLayout(deviceInfo(true, 390, 844, 844))).toBe('phone');
+    expect(detectLayout(deviceInfo(false, 1920, 1080, 500))).toBe('desktop');
   });
   it('computes hudScale per §18.1 on physical pixels', () => {
     expect(computeHudScale(1920, 1080)).toBe(3);

@@ -53,7 +53,7 @@ function rules(layout: Layout, W: number, H: number, leftHanded = false, vote = 
     for (const alerts of [0, 1, 3]) {
       for (const feed of [0, 1, l.feed.maxLines]) {
         const strip = statusHeight(n);
-        const p = feedAnchors(l, { strip, alerts, feed, card: 0 });
+        const p = feedAnchors(l, { strip, alerts, feed, card: 0, aim: 0 });
         const shown = Math.min(alerts, p.alerts.maxItems);
         const boxes: Rect[] = [];
         if (n) boxes.push({ x: l.status.x, y: l.status.y, w: l.status.w, h: strip });

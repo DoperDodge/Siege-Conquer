@@ -45,7 +45,6 @@ import {
   type HudLayout,
   type OrbitLayout,
   type PhoneLayout,
-  type Rect,
   type SpectateLayout,
 } from './layout';
 import { OrbitHud } from './orbit';
@@ -118,7 +117,7 @@ export class HudImpl implements Hud {
   private kMap = false;
   private kVote = false;
   /** Height of the status strip the feeds are laid out for. */
-  private load: FeedLoad = { strip: 0, alerts: 0, feed: 0, card: 0 };
+  private load: FeedLoad = { strip: 0, alerts: 0, feed: 0, card: 0, aim: 0 };
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
   private lastNow = performance.now();
 
@@ -318,9 +317,7 @@ export class HudImpl implements Hud {
     d.top.layout(l);
     d.selection.layout(l);
     d.groups.layout(l.groups);
-    const last = l.relics[l.relics.length - 1];
-    const lock: Rect | null = d.kind === 'tablet' ? { x: last.x + last.w + 6, y: last.y, w: last.w, h: last.h } : null;
-    d.cmdr.layout(l.cmdr[0], l.cmdr[1], lock, l.relics);
+    d.cmdr.layout(l.cmdr[0], l.cmdr[1], l.lock, l.relics);
   }
 
   private layoutPhone(l: PhoneLayout): void {
@@ -355,12 +352,14 @@ export class HudImpl implements Hud {
     c.status.update(now);
     c.banner.update(now, this.phone?.card ?? null);
     c.arrow.update(now, c.banner.box);
+    c.aim.update(now);
     const load = this.load;
     const alerts = c.alerts.count(now);
     const feed = c.feed.count(now);
     const card = this.phone?.cardReach ?? 0;
-    if (c.status.height !== load.strip || alerts !== load.alerts || feed !== load.feed || card !== load.card) {
-      this.load = { strip: c.status.height, alerts, feed, card };
+    const aim = c.aim.rect?.h ?? 0;
+    if (c.status.height !== load.strip || alerts !== load.alerts || feed !== load.feed || card !== load.card || aim !== load.aim) {
+      this.load = { strip: c.status.height, alerts, feed, card, aim };
       this.layoutFeeds();
     }
     // The post-match screen covers the view: no lines shining through its backdrop. Nor around a phone's list of players.
@@ -369,7 +368,6 @@ export class HudImpl implements Hud {
     c.chat.update(now);
     c.alerts.update(now);
     c.scoreboard.update(now);
-    c.aim.update(now);
     c.picker.update(now);
     c.trade.update();
     c.info.update(now);

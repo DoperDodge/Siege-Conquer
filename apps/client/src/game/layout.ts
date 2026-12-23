@@ -23,8 +23,16 @@ export const NO_INSETS: Readonly<Insets> = { l: 0, t: 0, r: 0, b: 0 };
 export interface DeviceInfo {
   /** Primary pointer is coarse (touch-primary device). */
   touchPrimary: boolean;
-  /** Short side of the screen in CSS px (orientation-independent). */
+  /** Short side in CSS px (orientation-independent): the screen's, or the width of a narrower window (deviceInfo). */
   shortSide: number;
+}
+
+/**
+ * A tablet that shares its screen with another app can leave the game a window as narrow as a phone: then that counts
+ * (D-CLIENT-50). The window's height doesn't: an on-screen keyboard takes some of it.
+ */
+export function deviceInfo(touchPrimary: boolean, screenW: number, screenH: number, windowW: number): DeviceInfo {
+  return { touchPrimary, shortSide: Math.min(screenW, screenH, windowW) };
 }
 
 export function readDeviceInfo(): DeviceInfo {
@@ -33,7 +41,7 @@ export function readDeviceInfo(): DeviceInfo {
   const touchPrimary = mm('(pointer: coarse)') || (!mm('(pointer: fine)') && (navigator.maxTouchPoints ?? 0) > 0);
   const sw = window.screen?.width || window.innerWidth;
   const sh = window.screen?.height || window.innerHeight;
-  return { touchPrimary, shortSide: Math.min(sw, sh) };
+  return deviceInfo(touchPrimary, sw, sh, document.documentElement?.clientWidth || window.innerWidth);
 }
 
 /** §17.0: phone = touch-primary with short side < 600 CSS px; tablet = touch-primary otherwise; else desktop. */
@@ -68,9 +76,25 @@ export function phoneHudScale(physW: number, physH: number, dpr: number, step = 
   return s;
 }
 
-/** The HUD scale for a layout: phones by device pixel ratio (phoneHudScale), tablets and desktops by §18.1. */
+/**
+ * Tablets (D-CLIENT-50): §18.1's scale, which is about 1.5 CSS px per HUD px on an iPad lying down, but upright not less
+ * than that. There the formula asks for 640 HUD px across and gives a third less (text 7 CSS px high). The HUD of a
+ * tablet fits on a short side of TABLET_MIN_SHORT, so it gets as big as that allows.
+ */
+export const TABLET_CSS_PER_HUD_PX = 1.5;
+export const TABLET_MIN_SHORT = 490;
+
+export function tabletHudScale(physW: number, physH: number, dpr: number, step = 0): number {
+  const fits = Math.floor(Math.min(physW, physH) / TABLET_MIN_SHORT);
+  const base = Math.max(computeHudScale(physW, physH), Math.min(fits, Math.round((dpr > 0 ? dpr : 1) * TABLET_CSS_PER_HUD_PX)));
+  // A step up stops where the HUD no longer fits (or where §18.1's own would).
+  return Math.max(1, Math.min(base + step, Math.max(base, fits, computeHudScale(physW, physH, step))));
+}
+
+/** The HUD scale for a layout: phones and tablets go by the device pixel ratio too, desktops by §18.1 alone. */
 export function hudScaleFor(layout: Layout, physW: number, physH: number, dpr: number, step = 0): number {
-  return layout === 'phone' ? phoneHudScale(physW, physH, dpr, step) : computeHudScale(physW, physH, step);
+  if (layout === 'phone') return phoneHudScale(physW, physH, dpr, step);
+  return layout === 'tablet' ? tabletHudScale(physW, physH, dpr, step) : computeHudScale(physW, physH, step);
 }
 
 /** The part of a screen between the strips the HUD keeps clear: the HUD scale and the default zoom go by it. */
@@ -89,7 +113,7 @@ export function screenHudScale(layout: Layout, s: { w: number; h: number; dpr: n
  * screen: a tile is 21 CSS px, about 18 tiles across a portrait phone).
  */
 export function defaultZoom(physW: number, physH: number, layout: Layout = 'desktop', dpr = 1): number {
-  const s = layout === 'phone' ? phoneHudScale(physW, physH, dpr) - 1 : computeHudScale(physW, physH);
+  const s = hudScaleFor(layout, physW, physH, dpr) - (layout === 'phone' ? 1 : 0);
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
 }
 
