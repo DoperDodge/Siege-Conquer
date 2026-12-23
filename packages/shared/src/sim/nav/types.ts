@@ -112,14 +112,19 @@ export interface NavWorld {
   eff: Uint8Array;
   /** Structure blocking kind per tile (see grid.ts BK_*). */
   kind: Uint8Array;
-  /** Team-conditional flags per tile (TF_GATE, TF_VEIL). */
+  /** Team-conditional flags per tile (TF_GATE, TF_VEIL, TF_BEAM). */
   tflags: Uint8Array;
   /** Grace Veil owner team key per tile (team + 1), valid while graceActive. */
   veilTeam: Int8Array;
   veils: VeilDisc[];
   veilR: number;
+  /** Energy Barrier beams (§10.1): owner team key per tile (BEAM_ALL where two teams' beams cross), and what is marked. */
+  beamTeam: Int8Array;
+  beamTiles: number[];
+  beamsRev: number;
   clusterGates: Int32Array;
   clusterVeils: Int32Array;
+  clusterBeams: Int32Array;
   graceActive: boolean;
   veilSig: number;
   veilEpoch: number;

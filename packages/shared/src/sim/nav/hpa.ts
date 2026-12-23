@@ -8,7 +8,7 @@
 // All integer math, fixed iteration orders → deterministic.
 import type { World } from '../types';
 import { ABS_CAP, ABS_EXPANSION_COST, CLUSTER, DIAG_DEN, DIAG_NUM, ENTRANCE_SPLIT, INF, MAX_NODES, NODE_MASK, NODE_SHIFT } from './consts';
-import { clusterOfTile, clusterSensitive, teamBlocked } from './grid';
+import { TF_BEAM, TF_GATE, clusterOfTile, clusterSensitive, teamBlocked } from './grid';
 import { WORK, dijkstra, distAt, octileTiles } from './search';
 import type { Cluster, HpaGraph, NavLayer, NavWorld } from './types';
 // Imported constants snapshotted into module locals (hot loops; avoids live-binding getters).
@@ -239,12 +239,15 @@ export function compOf(nav: NavWorld, g: HpaGraph, tile: number): number {
 
 // ------------------------------------------------------------------------------------------ entrances & intra costs
 const pairs: number[] = [];
+/** Transitions per border: each cluster has room for MAX_NODES. */
+const MAX_PAIRS = MAX_NODES / 4;
 
 /**
  * Border transitions between cluster A and its east (south = false) or south (south = true) neighbor,
  * as flattened [tileInA, tileInB] pairs. Open runs shorter than ENTRANCE_SPLIT get one transition in
- * the middle, longer runs two (at the quarter points). Pure function of the tiles on both sides, so
- * both clusters derive the same transitions.
+ * the middle, longer runs two (at the quarter points). A gate or an Energy Barrier beam is a run of its own: other
+ * teams need the transitions beside it. Pure function of the tiles on both sides, so both clusters derive the same
+ * transitions.
  */
 function borderPairs(nav: NavWorld, layer: NavLayer, A: Cluster, south: boolean, out: number[]): void {
   out.length = 0;
@@ -252,20 +255,21 @@ function borderPairs(nav: NavWorld, layer: NavLayer, A: Cluster, south: boolean,
   const cost = layer.cost;
   const len = south ? A.x1 - A.x0 : A.y1 - A.y0;
   let runStart = -1;
+  let runKind = 0;
   for (let p = 0; p <= len; p++) {
-    let open = false;
+    let kind = 0; // 0 closed, 1 open, 2 open for some teams only
     if (p < len) {
       const a = south ? (A.y1 - 1) * W + A.x0 + p : (A.y0 + p) * W + A.x1 - 1;
-      open = cost[a] !== 0 && cost[south ? a + W : a + 1] !== 0;
+      const b = south ? a + W : a + 1;
+      if (cost[a] !== 0 && cost[b] !== 0) kind = ((nav.tflags[a] | nav.tflags[b]) & (TF_GATE | TF_BEAM)) === 0 ? 1 : 2;
     }
-    if (open) {
-      if (runStart < 0) runStart = p;
-      continue;
-    }
-    if (runStart < 0) continue;
+    if (kind === runKind) continue;
     const r0 = runStart;
     const r1 = p - 1;
-    runStart = -1;
+    const open = runKind !== 0;
+    runStart = p;
+    runKind = kind;
+    if (!open) continue;
     const rl = r1 - r0 + 1;
     if (rl < ENTRANCE_SPLIT) pushPair(nav, A, south, r0 + (rl >> 1), out);
     else {
@@ -276,6 +280,7 @@ function borderPairs(nav: NavWorld, layer: NavLayer, A: Cluster, south: boolean,
 }
 
 function pushPair(nav: NavWorld, A: Cluster, south: boolean, p: number, out: number[]): void {
+  if (out.length >= MAX_PAIRS * 2) return; // (only a border chopped up into more openings than that)
   const W = nav.w;
   const a = south ? (A.y1 - 1) * W + A.x0 + p : (A.y0 + p) * W + A.x1 - 1;
   out.push(a, south ? a + W : a + 1);

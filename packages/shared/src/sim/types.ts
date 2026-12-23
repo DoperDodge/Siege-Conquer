@@ -434,6 +434,8 @@ export interface Projectile {
   wkey?: string;
   /** Force-fired (splash also hits allies). */
   forced?: boolean;
+  /** Fired from or at an aircraft: Energy Barriers don't stop it (§10.1). Arcing shells pass over them anyway. */
+  high?: boolean;
 }
 
 /** 'relic': a Relic waiting on the ground (a cache relic nobody had room for, a cleared Relic Site, D-BR-6). */

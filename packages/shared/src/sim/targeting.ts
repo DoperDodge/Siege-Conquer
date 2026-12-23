@@ -13,6 +13,7 @@ import { DAMAGE_MATRIX } from '../data/damage';
 import { structureDef, unitDef } from '../data/registry';
 import type { WeaponDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
+import { beamCrossing, beams } from './beams';
 import { armorOf, isDamageable } from './damage';
 import { forUnitsInRadius } from './spatial';
 import { hasStatus } from './status';
@@ -162,7 +163,19 @@ export function highGroundBonusSub(world: World, ax: number, ay: number, target:
   return e[tileOf(world, target.x, target.y)] ? 0 : COMBAT.highGroundRangeBonus * SUB_PER_TILE;
 }
 
-/** Is the target within [minRange, range] of this weapon? */
+/** Does this shot pass over Energy Barriers (§10.1)? Shells in an arc do, and whatever flies or is aimed at the sky. */
+export function overBarriers(attacker: Entity, w: WeaponDef, target: Entity | null): boolean {
+  return !!w.projectile?.arc || isAirborne(attacker) || (!!target && isAirborne(target));
+}
+
+/** Does the beam of an enemy Energy Barrier keep this weapon from hitting the target from here? */
+export function behindBarrier(world: World, attacker: Entity, w: WeaponDef, target: Entity): boolean {
+  if (!beams(world).length || overBarriers(attacker, w, target)) return false;
+  const p = firePos(world, attacker);
+  return beamCrossing(world, attacker.owner, p.x, p.y, target.x, target.y) !== null;
+}
+
+/** Is the target within [minRange, range] of this weapon, with no Energy Barrier in between? */
 export function inWeaponRange(world: World, attacker: Entity, w: WeaponDef, target: Entity): boolean {
   const p = firePos(world, attacker);
   const d2 = apart2(world, attacker, target);
@@ -172,7 +185,7 @@ export function inWeaponRange(world: World, attacker: Entity, w: WeaponDef, targ
     const m = w.minRange * SUB_PER_TILE;
     if (d2 < m * m) return false;
   }
-  return true;
+  return !behindBarrier(world, attacker, w, target);
 }
 
 /** Is a ground point within [minRange, range] of this weapon? */

@@ -5,6 +5,7 @@ import { Checksum } from '../math/hash';
 import type { Command } from './commands';
 import { rebuildSpatial } from './spatial';
 import { applyCommands } from './systems/apply';
+import { barriers } from './systems/barriers';
 import { behavior } from './systems/behavior';
 import { combat } from './systems/combat';
 import { commander } from './systems/commander';
@@ -103,6 +104,7 @@ export function stepWorld(world: World): void {
     mapEvents(world);
   }
   matchflow(world); // phase transitions, elimination, victory
+  if (playing) barriers(world); // Energy Barrier beams, from what stands and has power now
   if (world.tick % 2 === 0 || !playing) vision(world); // 10 (every 2nd tick)
 }
 

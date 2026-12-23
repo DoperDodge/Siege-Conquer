@@ -1,9 +1,11 @@
 // Tile layers per movement class (§21.6: "one nav grid per movement class"), kept in sync with terrain
 // (§12.6 speed table, map.version, map.tempTerrain overrides), structures (world.occ + dirtyRects pushed by
-// occupy()) and Grace Veils (§5.1). Team-conditional blockers (gates, veils) are flags checked per team.
+// occupy()), Grace Veils (§5.1) and Energy Barrier beams (§10.1). Team-conditional blockers (gates, veils, beams)
+// are flags checked per team.
 import { structureDef } from '../../data/registry';
 import { T, TERRAIN, terrainSpeedPct } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
+import { beams, beamsRev } from '../beams';
 import { coreRadius } from '../systems/matchflow';
 import type { World } from '../types';
 import { CLUSTER, CLUSTER_SHIFT, COST_BASE, MAX_NODES } from './consts';
@@ -33,6 +35,9 @@ export function moveIndex(m: GroundMove): number {
 /** Team-conditional tile flags. */
 export const TF_GATE = 1;
 export const TF_VEIL = 2;
+export const TF_BEAM = 4;
+/** `beamTeam` of a tile where beams of two teams cross: closed to everybody. */
+const BEAM_ALL = 127;
 
 /** Structure blocking kinds per tile. */
 export const BK_NONE = 0;
@@ -102,6 +107,10 @@ function createNav(world: World): NavWorld {
     veilR: 0,
     clusterGates: new Int32Array(cw * ch),
     clusterVeils: new Int32Array(cw * ch),
+    clusterBeams: new Int32Array(cw * ch),
+    beamTeam: new Int8Array(n),
+    beamTiles: [],
+    beamsRev: -1,
     graceActive: false,
     veilSig: -1,
     veilEpoch: 0,
@@ -150,6 +159,7 @@ function createNav(world: World): NavWorld {
     const sid = world.occ[i];
     if (sid !== 0) setKind(world, nav, i, sid);
   }
+  applyBeams(world, nav);
   // Everything pushed before creation is already reflected.
   if (world.cache.dirtyRects) world.cache.dirtyRects.length = 0;
   restoreQueue(world, nav);
@@ -301,7 +311,37 @@ export function syncNav(world: World): NavWorld {
   if ((world.phase === 'grace') !== nav.graceActive || (nav.graceActive && nav.veilCheckTick !== world.tick)) {
     ensureVeil(world, nav);
   }
+  if (nav.beamsRev !== beamsRev(world)) applyBeams(world, nav);
   return nav;
+}
+
+/** Turn the tiles of the standing Energy Barrier beams into walls for the other teams (§10.1). */
+function applyBeams(world: World, nav: NavWorld): void {
+  nav.beamsRev = beamsRev(world);
+  const next = new Map<number, number>();
+  for (const b of beams(world)) {
+    const tk = b.team + 1;
+    for (const i of b.tiles) {
+      const other = next.get(i);
+      next.set(i, other === undefined || other === tk ? tk : BEAM_ALL);
+    }
+  }
+  for (const i of nav.beamTiles) {
+    if (next.has(i)) continue;
+    nav.tflags[i] &= ~TF_BEAM;
+    nav.beamTeam[i] = 0;
+    nav.clusterBeams[clusterOfTile(nav, i)]--;
+    retile(nav, i, true);
+  }
+  for (const [i, tk] of next) {
+    const had = (nav.tflags[i] & TF_BEAM) !== 0;
+    if (had && nav.beamTeam[i] === tk) continue;
+    if (!had) nav.clusterBeams[clusterOfTile(nav, i)]++;
+    nav.tflags[i] |= TF_BEAM;
+    nav.beamTeam[i] = tk;
+    retile(nav, i, true);
+  }
+  nav.beamTiles = [...next.keys()];
 }
 
 function diffTerrain(world: World, nav: NavWorld): void {
@@ -397,7 +437,7 @@ export function ensureVeil(world: World, nav: NavWorld): void {
 }
 
 // ------------------------------------------------------------------------------------------ passability
-/** Is a tile blocked for this team by an enemy gate or (during grace) an enemy veil? */
+/** Is a tile blocked for this team by an enemy gate, an enemy beam or (during grace) an enemy veil? */
 export function teamBlocked(world: World, nav: NavWorld, i: number, tk: number): boolean {
   const f = nav.tflags[i];
   if (f === 0) return false;
@@ -405,6 +445,7 @@ export function teamBlocked(world: World, nav: NavWorld, i: number, tk: number):
     const s = world.structures.get(world.occ[i]);
     if (s && teamKeyOf(world, s.owner) !== tk) return true;
   }
+  if ((f & TF_BEAM) !== 0 && nav.beamTeam[i] !== tk) return true;
   if ((f & TF_VEIL) !== 0 && nav.graceActive && nav.veilTeam[i] !== tk) return true;
   return false;
 }
@@ -415,9 +456,9 @@ export function openFor(world: World, nav: NavWorld, layer: NavLayer, i: number,
   return tk < 0 || nav.tflags[i] === 0 || !teamBlocked(world, nav, i, tk);
 }
 
-/** Does this cluster need team-masked intra costs (gates, or veils during grace)? */
+/** Does this cluster need team-masked intra costs (gates, beams, or veils during grace)? */
 export function clusterSensitive(nav: NavWorld, c: number): boolean {
-  return nav.clusterGates[c] > 0 || (nav.graceActive && nav.clusterVeils[c] > 0);
+  return nav.clusterGates[c] > 0 || nav.clusterBeams[c] > 0 || (nav.graceActive && nav.clusterVeils[c] > 0);
 }
 
 /** Is the tile thin ice / lava etc. — terrain def of the effective terrain. */

@@ -10,6 +10,7 @@
 //   anchor {x,y}     guard post of an idle unit (set when it goes idle)
 //   resume           the current order's movement was interrupted (engaging, taunt) and must be re-issued
 //   chasing, chaseAt a chase move is in progress / tick it was last issued
+//   breach {to,at}   to get at target `to`, first break Energy Barrier emitter `at` (no way round)
 //   leash {x,y}      where an attack-move / patrol engagement started
 //   approach         id of the thing an approach move was issued for (stopping short of it = unreachable)
 //   lastSeen {x,y}   last seen position of an attack order's target
@@ -23,6 +24,7 @@ import type { AbilityDef, UnitDef } from '../../data/types';
 import { isqrt, MILLI, secToTicks, SUB_PER_TILE } from '../../math/fixed';
 import { atan2Int, turnToward } from '../../math/trig';
 import { abilityCooldownLeft, castAbility } from '../abilities';
+import { beamCrossing, beams } from '../beams';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
 import { claimContested, grantPickup, ownVault } from '../pickups';
@@ -30,7 +32,7 @@ import { inMendRange, mends } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
-import { dist2ToRect, dist2ToTarget, findTarget, fromEdge, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
+import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
 import type { Entity, Order, Pickup, Structure, Unit, World } from '../types';
 import { teamCanSee } from '../visibility';
 import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox } from '../world';
@@ -76,6 +78,7 @@ function resetOrderState(world: World, u: Unit): void {
   delete fx.resume;
   delete fx.chasing;
   delete fx.chaseAt;
+  delete fx.breach;
   delete fx.leash;
   delete fx.approach;
   delete fx.lastSeen;
@@ -238,10 +241,13 @@ function inRangeOf(world: World, u: Unit, t: Entity): boolean {
   return false;
 }
 
-/** Can some weapon hit `t` at all, and is it outside every such weapon's minimum range? (Artillery can't fire point-blank.) */
-function hittable(u: Unit, t: Entity): boolean {
+/**
+ * Is `t` worth picking as a target: some weapon can hit it, it is outside that weapon's minimum range (artillery
+ * can't fire point-blank), and no enemy's Energy Barrier stands in between (its emitters are targets themselves)?
+ */
+function hittable(world: World, u: Unit, t: Entity): boolean {
   for (const w of weaponsOf(u)) {
-    if (!weaponCanHit(w, t)) continue;
+    if (!weaponCanHit(w, t) || behindBarrier(world, u, w, t)) continue;
     if (!w.minRange) return true;
     const m = w.minRange * SUB_PER_TILE;
     if (dist2ToTarget(u.x, u.y, t) >= m * m) return true;
@@ -260,7 +266,7 @@ function currentTarget(world: World, u: Unit): Entity | null {
 }
 
 function acquire(world: World, u: Unit, cx: number, cy: number, r: number, extra?: (e: Entity) => boolean): Entity | null {
-  return findTarget(world, u, cx, cy, r, 'nearest', extra ? (e) => hittable(u, e) && extra(e) : (e) => hittable(u, e));
+  return findTarget(world, u, cx, cy, r, 'nearest', extra ? (e) => hittable(world, u, e) && extra(e) : (e) => hittable(world, u, e));
 }
 
 /** Whoever hit this unit in the last 2 ticks, if it can shoot back. */
@@ -268,7 +274,7 @@ function retaliationTarget(world: World, u: Unit): Entity | null {
   if (u.lastDamagedTick < world.tick - 2 || !u.damageLog.length) return null;
   const rec = u.damageLog[u.damageLog.length - 1];
   const a = getEntity(world, rec.attacker);
-  return a && isValidTarget(world, u.owner, a) && hittable(u, a) ? a : null;
+  return a && isValidTarget(world, u.owner, a) && hittable(world, u, a) ? a : null;
 }
 
 function faceToward(u: Unit, x: number, y: number): void {
@@ -297,10 +303,39 @@ function chaseMove(world: World, u: Unit, t: Entity): void {
 }
 
 /**
- * Fight `t`: stop and face it once in range, otherwise chase it (if allowed). Returns false if it can neither
+ * What to shoot at to get at `t`: usually `t` itself. When an enemy's Energy Barrier is in between and the chase has
+ * found no way round, the nearer of its emitters, until it holds no beam any more.
+ */
+function breach(world: World, u: Unit, t: Entity): Entity {
+  const was = u.fx.breach as { to: number; at: number } | undefined;
+  const at = was?.to === t.id ? was.at : 0;
+  if (was) delete u.fx.breach;
+  if (!at && !(u.fx.chasing && !isMoving(u) && goalWasUnreachable(u))) return t;
+  const standing = beams(world);
+  if (!standing.length) return t;
+  const emitter = (id: number): Structure | undefined => {
+    const e = world.structures.get(id);
+    return e && isValidTarget(world, u.owner, e) ? e : undefined;
+  };
+  let e = standing.some((b) => b.a === at || b.b === at) ? emitter(at) : undefined;
+  if (!e) {
+    const hit = beamCrossing(world, u.owner, u.x, u.y, t.x, t.y);
+    if (!hit) return t;
+    const a = emitter(hit.beam.a);
+    const b = emitter(hit.beam.b);
+    e = a && b ? (dist2ToTarget(u.x, u.y, b) < dist2ToTarget(u.x, u.y, a) ? b : a) : (a ?? b);
+    if (!e) return t;
+  }
+  u.fx.breach = { to: t.id, at: e.id };
+  return e;
+}
+
+/**
+ * Fight `target`: stop and face it once in range, otherwise chase it (if allowed). Returns false if it can neither
  * shoot nor chase. Interrupting a move marks the order for `resume`.
  */
-function engage(world: World, u: Unit, t: Entity, chase: boolean): boolean {
+function engage(world: World, u: Unit, target: Entity, chase: boolean): boolean {
+  const t = breach(world, u, target);
   u.targetId = t.id;
   if (inRangeOf(world, u, t)) {
     if (isMoving(u)) {
@@ -780,7 +815,7 @@ function tauntTick(world: World, u: Unit): boolean {
   const tt = u.fx.taunt as { by: number; until: number } | undefined;
   if (!tt) return false;
   const w = tt.until >= world.tick ? world.units.get(tt.by) : undefined;
-  if (!w || !isValidTarget(world, u.owner, w) || !hittable(u, w)) {
+  if (!w || !isValidTarget(world, u.owner, w) || !hittable(world, u, w)) {
     delete u.fx.taunt;
     return false;
   }

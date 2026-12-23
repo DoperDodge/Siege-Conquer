@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { serialize } from 'node:v8';
 import '@fallpoint/shared'; // registers maps, factions and content
 import { attachBotInstances, attachBots } from '@fallpoint/shared/ai/runner';
+import { SUB_PER_TILE } from '@fallpoint/shared';
+import { benchCommander, placeUnit, run, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
+import { beams } from '@fallpoint/shared/sim/beams';
+import { issueMove } from '@fallpoint/shared/sim/nav';
 import { Sim } from '@fallpoint/shared/sim/sim';
 import { defaultSettings } from '@fallpoint/shared/sim/settings';
-import { WORLD_FORMAT } from '@fallpoint/shared/sim/world';
+import { placeBuilt } from '@fallpoint/shared/sim/systems/construction';
+import { spawnUnit, WORLD_FORMAT } from '@fallpoint/shared/sim/world';
 import { compressMatch, makeSnapshot, restoreMatch, serializeMatch, SNAPSHOT_FORMAT, SnapshotError } from '../persistence';
 import { firstDifference } from './harness';
 
@@ -63,6 +68,44 @@ describe('match snapshots', () => {
     expect(fights).toBeGreaterThan(50);
     // The strongest check: the whole worlds, caches included, are structurally identical.
     expect(firstDifference(restored.world, sim.world)).toBe(null);
+  });
+
+  it('keeps Energy Barriers standing, and rising ones rise on time', async () => {
+    const sim = testSim({ factions: ['bulwark', 'voltwrights'] });
+    const w = sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    wire(w, placeBuilt(w, 'geothermal_tap', 0, 72, 60));
+    const fence = (tx: number) => [100, 107].forEach((ty) => wire(w, placeBuilt(w, 'energy_barrier', 0, tx, ty)));
+    fence(100);
+    run(sim, 30);
+    fence(90);
+    // A tank that has to go around both, and a trooper whose rocket ends in the first.
+    const tank = spawnUnit(w, 'battle_tank', 1, 0, 0);
+    placeUnit(tank, 112, 103);
+    tank.fx.scripted = true;
+    issueMove(w, tank, 84 * SUB_PER_TILE, 103 * SUB_PER_TILE);
+    const trooper = spawnUnit(w, 'rocket_trooper', 1, 0, 0);
+    placeUnit(trooper, 104, 104);
+    sim.command(1, { t: 'attack_ground', units: [trooper.id], x: 98.5 * SUB_PER_TILE, y: 104.5 * SUB_PER_TILE });
+    run(sim, 5);
+    expect(beams(w)).toHaveLength(1);
+
+    const raw = serializeMatch(makeSnapshot('m4', w, [], null, 0), () => {});
+    const restored = Sim.fromWorld(restoreMatch(await compressMatch(raw)).world);
+    expect(beams(restored.world)).toEqual(beams(w));
+    let swallowed = 0;
+    for (let i = 0; i < 500; i++) {
+      const a = sim.step();
+      const b = restored.step();
+      expect(b).toEqual(a);
+      swallowed += a.filter((e) => e.t === 'fx' && e.id === 'shield_hit').length;
+      if (i % 20 === 19) expect(restored.checksum()).toBe(sim.checksum());
+    }
+    expect(beams(restored.world)).toHaveLength(2);
+    expect(swallowed).toBeGreaterThan(3);
+    expect(tank.x).toBeLessThan(90 * SUB_PER_TILE);
+    expect(firstDifference(restored.world, w)).toBe(null);
   });
 
   it('keeps the live bots working after a save', () => {

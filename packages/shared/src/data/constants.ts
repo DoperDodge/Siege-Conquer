@@ -227,6 +227,8 @@ export const DEFENSES = {
   energyBarrierMaxGap: 6,
   energyBarrierPairPU: 8,
   energyBarrierMinSatPct: 50,
+  /** EXT (D-BUILD-15): a beam rises this long after its emitters are ready. */
+  energyBarrierRaiseSec: 1,
   coolantFireRatePct: 130,
   // EXT (D-COMBAT-*): numbers the plan leaves open.
   /** Point Defense shoots down one projectile per this many ticks (× power satisfaction). */

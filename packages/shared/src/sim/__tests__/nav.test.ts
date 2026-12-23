@@ -3,6 +3,8 @@ import '../../index';
 import { T } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { findPath, goalWasUnreachable, isMoving, issueMove, navStats, passable, reachable, nearestPassable, stopMoving } from '../nav';
+import { MAX_NODES } from '../nav/consts';
+import type { NavWorld } from '../nav/types';
 import { coreRadius } from '../systems/matchflow';
 import { movement } from '../systems/movement';
 import { pathing } from '../systems/pathing';
@@ -201,6 +203,27 @@ describe('nav: paths', () => {
     expect(passable(w, 30 * W + 202, 'tracked', 1)).toBe(false);
     expect(passable(w, 30 * W + 203, 'foot', 1)).toBe(false);
     expect(mine.id && plan.id && gate.id).toBeTruthy();
+  });
+
+  it('finds the gaps between gates on the borders of a path cluster, however many there are', () => {
+    const sim = arena();
+    const w = sim.world;
+    const W = w.map.width;
+    // Cluster 144..159 x 48..63: P0's gates and gaps take turns along all four sides. Row 48 is closed elsewhere.
+    for (let x = 0; x < W; x++) if (x < 144 || x > 159) w.map.terrain[48 * W + x] = T.Cliff;
+    w.map.version++;
+    for (let x = 144; x < 160; x += 2) for (const y of [47, 63]) addStructure(w, 'gate', 0, x, y, 1, 'active');
+    for (let y = 50; y < 62; y += 2) for (const x of [143, 159]) addStructure(w, 'gate', 0, x, y, 0, 'active');
+    for (const pid of [0, 1]) {
+      const path = findPath(w, 'tracked', pid, sub(150), sub(20), sub(150), sub(90));
+      expect(path).not.toBeNull();
+      expect(path!.length).toBeLessThan(90);
+      for (const t of path!) expect(passable(w, t, 'tracked', pid)).toBe(true);
+    }
+    const nav = w.cache.nav as NavWorld;
+    const most = Math.max(...nav.layers.flatMap((l) => l?.graph?.clusters.map((c) => c.n) ?? []));
+    expect(most).toBeGreaterThan(20);
+    expect(most).toBeLessThanOrEqual(MAX_NODES);
   });
 
   it('plans long paths with HPA* (adjacent, passable, no corner cutting)', () => {

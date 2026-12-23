@@ -274,7 +274,9 @@ function compactQueue(nav: NavWorld): void {
 }
 
 // ------------------------------------------------------------------------------------------ serving one request
+/** No way to the goal, not even to a point closer to it (an enemy's gate or beam right in front of the unit). */
 function fail(u: Unit, st: NavState): void {
+  st.partial = true;
   st.active = false;
   st.mode = 0;
   clearPlan(u, st);

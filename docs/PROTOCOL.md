@@ -66,7 +66,7 @@ The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBB
   TTL refreshed every 20 s, `fp:code:<code>`, the `fp:lobbies` set) under a lease, so the browser lists
   every instance's lobbies and a redeploy keeps them (D-NET-17). Details: D-NET-11.
 - No joining a running match (it's a battle royale). Players who are out keep their seat and watch (§6);
-  the lobby's own spectator slots are still to come (M3e).
+  the lobby's own spectator slots come with the spectator tools of M6 (D-BR-30).
 - **Quick Play** (`QUICK_PLAY {mode: royale|classic|duel}`, D-NET-21) puts the player in the fullest open
   Quick Play lobby of that mode on this instance, or opens one (public, Random map, Normal fill bots,
   up to 8 players, Duel 2). It starts when full or when every human in it is ready (5 s countdown), or

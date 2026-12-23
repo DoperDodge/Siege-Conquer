@@ -12,12 +12,13 @@ import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
 import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { atan2Int } from '../../math/trig';
+import { beamCrossing } from '../beams';
 import { damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { mainSatisfaction, satisfactionOf } from '../grid';
 import { healBase, mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, statusTick } from '../status';
-import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
+import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, overBarriers, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
 import { modifyStat } from '../traits';
 import type { Entity, Projectile, Structure, Unit, World } from '../types';
 import { rankDamagePct } from '../veterancy';
@@ -162,6 +163,7 @@ function chainFrom(world: World, h: Hit, first: Unit): void {
       if (u.hp <= 0 || u.inside || hit.includes(u.id)) return;
       if (isAirborne(u) ? !h.air : !h.ground) return;
       if (!areEnemies(world, h.owner, u.owner) || !pvpAllowed(world, h.owner, u.owner)) return;
+      if (!isAirborne(u) && !isAirborne(cur) && beamCrossing(world, h.owner, cur.x, cur.y, u.x, u.y)) return;
       if (!best.u || d2 < best.d2 || (d2 === best.d2 && u.id < best.u.id)) {
         best.u = u;
         best.d2 = d2;
@@ -177,14 +179,25 @@ function chainFrom(world: World, h: Hit, first: Unit): void {
   }
 }
 
-/** Railgun pierce: every enemy (ground) entity within pierceHalfWidth of the beam, out to full range. */
+/** A shot that ends in the beam of an Energy Barrier (§10.1): nothing gets through. */
+function swallowed(world: World, at: { x: number; y: number; beam: { owner: number } }): void {
+  emit(world, { t: 'fx', id: 'shield_hit', x: at.x, y: at.y, owner: at.beam.owner });
+}
+
+/** Railgun pierce: every enemy (ground) entity within pierceHalfWidth of the beam, out to full range or an enemy's Energy Barrier. */
 function pierceBeam(world: World, h: Hit, x0: number, y0: number, tx: number, ty: number, rangeSub: number): void {
   const dx = tx - x0;
   const dy = ty - y0;
   const len = isqrt(dx * dx + dy * dy) || 1;
-  const ex = x0 + Math.trunc((dx * rangeSub) / len);
-  const ey = y0 + Math.trunc((dy * rangeSub) / len);
-  const steps = Math.max(1, Math.ceil(rangeSub / HALF_TILE));
+  let ex = x0 + Math.trunc((dx * rangeSub) / len);
+  let ey = y0 + Math.trunc((dy * rangeSub) / len);
+  const stop = beamCrossing(world, h.owner, x0, y0, ex, ey);
+  if (stop) {
+    ex = stop.x;
+    ey = stop.y;
+    swallowed(world, stop);
+  }
+  const steps = Math.max(1, Math.ceil(isqrt((ex - x0) * (ex - x0) + (ey - y0) * (ey - y0)) / HALF_TILE));
   const hw = Math.round(COMBAT.pierceHalfWidthTiles * SUB_PER_TILE);
   const ids: number[] = [];
   const victims: Entity[] = [];
@@ -218,19 +231,23 @@ function pierceBeam(world: World, h: Hit, x0: number, y0: number, tx: number, ty
 function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: Entity | null, px: number, py: number, multPct: number, forced: boolean): void {
   const from = firePos(world, shooter);
   const h = hitOf(shooter.id, shooter.owner, w, multPct, forced);
-  emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: px, y2: py, owner: shooter.owner });
+  const over = overBarriers(shooter, w, target);
+  // (An aimed shot has a clear line: inWeaponRange. One at the ground may end in a beam.)
+  const stop = w.pierce || w.projectile || over ? null : beamCrossing(world, shooter.owner, from.x, from.y, px, py);
+  emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: stop ? stop.x : px, y2: stop ? stop.y : py, owner: shooter.owner });
   if (w.pierce) {
     pierceBeam(world, h, from.x, from.y, px, py, weaponRangeSub(world, shooter, w));
     return;
   }
   if (w.projectile) {
-    spawnProjectile(world, h, w, key, from.x, from.y, target, px, py);
+    spawnProjectile(world, h, w, key, from.x, from.y, target, px, py, over);
     return;
   }
-  impact(world, h, target, px, py);
+  if (stop) swallowed(world, stop);
+  else impact(world, h, target, px, py);
 }
 
-function spawnProjectile(world: World, h: Hit, w: WeaponDef, key: string, x: number, y: number, target: Entity | null, tx: number, ty: number): void {
+function spawnProjectile(world: World, h: Hit, w: WeaponDef, key: string, x: number, y: number, target: Entity | null, tx: number, ty: number, high: boolean): void {
   const p = w.projectile!;
   const speed = Math.max(1, Math.round((p.speedTilesPerSec * SUB_PER_TILE) / 20));
   const dx = tx - x;
@@ -263,6 +280,7 @@ function spawnProjectile(world: World, h: Hit, w: WeaponDef, key: string, x: num
     totalTicks: ttl,
     mult: h.multPct,
     forced: h.forced || undefined,
+    high: high || undefined,
   });
 }
 
@@ -659,15 +677,18 @@ function advance(world: World, pr: Projectile): boolean {
   const dx = pr.tx - pr.x;
   const dy = pr.ty - pr.y;
   const d = isqrt(dx * dx + dy * dy);
-  if (d <= pr.speed || pr.ttl <= 0) {
-    pr.x = pr.tx;
-    pr.y = pr.ty;
-    land(world, pr);
+  const lands = d <= pr.speed || pr.ttl <= 0;
+  const nx = lands ? pr.tx : pr.x + Math.trunc((dx * pr.speed) / d);
+  const ny = lands ? pr.ty : pr.y + Math.trunc((dy * pr.speed) / d);
+  const stop = pr.high ? null : beamCrossing(world, pr.owner, pr.x, pr.y, nx, ny, !lands);
+  if (stop) {
+    swallowed(world, stop);
     return true;
   }
-  pr.x += Math.trunc((dx * pr.speed) / d);
-  pr.y += Math.trunc((dy * pr.speed) / d);
-  return false;
+  pr.x = nx;
+  pr.y = ny;
+  if (lands) land(world, pr);
+  return lands;
 }
 
 function land(world: World, pr: Projectile): void {
