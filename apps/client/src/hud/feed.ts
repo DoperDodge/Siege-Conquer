@@ -3,17 +3,23 @@
 //    shown for FEED_TTL_MS; shadowed text, not a panel, so it never blocks clicks on the world. Connection
 //    changes (LINK LOST / RECONNECTED / CARETAKER AI / ABANDONED, §22.4) appear there too;
 //  - chat (bottom-left on desktop, under the alerts on phones): the last lines, newest lowest;
-//  - centre banners (state.banners: WEAPONS FREE, eliminations, placement...) in the 7×9 header font;
+//  - centre banners (state.banners: WEAPONS FREE, eliminations, placement...) in the 7×9 header font, and between them
+//    the player's medals (state.medals, game/medals.ts), each with its picture;
 //  - alerts list (state.alerts, newest first): tap / click jumps the camera there (PanTo; Backspace is
 //    the keyboard JumpAlert). Fresh alerts flash for a moment (unless Settings.reduceFlashing).
+import { MEDALS } from '@fallpoint/shared/data/medals';
 import { P } from '@fallpoint/shared/data/palette';
 import { SUB_PER_PX } from '@fallpoint/shared';
-import { Container } from 'pixi.js';
+import { Container, Sprite } from 'pixi.js';
+import { medalShown } from '../game/medals';
+import type { BannerEntry, MedalEntry } from '../game/state';
+import { MEDAL_GLINTS, MEDAL_H, MEDAL_W } from '../render/medals';
 import { defName, type HudCtx } from './context';
 import { FEED_LINE_H, overlaps, type AlertAnchor, type FeedAnchor, type Rect } from './layout';
 import { alertHasPos, alertText, fitNames, killFeedSegments } from './model';
 import { INK, Solid } from './panel';
 import { FONT_METRICS, PixelText, fitWidth, textWidth, type TextSegment } from './text';
+import { medalTexture } from './textures';
 import type { Button } from './widgets';
 
 export const FEED_TTL_MS = 10_000;
@@ -142,24 +148,35 @@ export class ChatFeed {
 
 /** A banner's second line, below the title's top (HUD px). */
 const BANNER_SUB_Y = 13;
+/** From a medal's picture to its text. */
+const MEDAL_GAP = 4;
+/** A medal drops in from this high up (HUD px), one px every so many ms; then the glint starts, in steps this long. */
+const MEDAL_DROP = { px: 8, msPerPx: 20 };
+const MEDAL_GLINT = { atMs: 350, stepMs: 35 };
 
 /**
- * Big short messages in the middle of the view. A phone's structure card may be open there: they go beside it or above
- * it, or over it on a plate where there is no room.
+ * Big short messages in the middle of the view, and the player's medals while there are none. A phone's structure card
+ * may be open there: they go beside it or above it (a medal without its reason, if need be), or over it on a plate where
+ * there is no room.
  */
 export class Banner {
   readonly view = new Container();
   private readonly plate = new Solid(P.ink);
+  private readonly picture = new Sprite();
   private readonly title = new PixelText({ font: 'header', color: INK.accent, shadow: P.ink, align: 'center' });
   private readonly sub = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
-  private shown: object | null = null;
+  private shown: BannerEntry | MedalEntry | null = null;
+  /** How far above its place the picture still is. */
+  private drop = 0;
   private at = { cx: 0, y: 0 };
   private area: Rect | null = null;
   private readonly rect: Rect = { x: 0, y: 0, w: 0, h: 0 };
 
   constructor(private readonly ctx: HudCtx) {
     this.view.eventMode = 'none';
-    this.view.addChild(this.plate, this.title, this.sub);
+    this.picture.eventMode = 'none';
+    this.picture.visible = false;
+    this.view.addChild(this.plate, this.picture, this.title, this.sub);
     ctx.layers.base.addChild(this.view);
   }
 
@@ -170,56 +187,84 @@ export class Banner {
     this.place(null);
   }
 
-  /** The text on screen now, or null. */
+  /** What is on screen now, or null. */
   get box(): Rect | null {
     return this.shown ? this.rect : null;
   }
 
-  private place(card: Rect | null): void {
-    const { title, sub, at, area, rect: r } = this;
-    r.w = Math.max(textWidth(title.text, 'header'), textWidth(sub.text));
-    r.h = sub.text ? BANNER_SUB_Y + FONT_METRICS.body.capH : FONT_METRICS.header.capH;
-    r.x = at.cx - (r.w >> 1);
+  /** A box of this size in the usual place, or beside or above the card there. False: no room, it lies over the card. */
+  private fit(w: number, h: number, card: Rect | null): boolean {
+    const { at, area, rect: r } = this;
+    r.w = w;
+    r.h = h;
+    r.x = at.cx - (w >> 1);
     r.y = at.y;
-    let over = !!card && overlaps(r, card);
-    if (over && area) {
-      const from = card!.x + card!.w + 6;
-      const right = area.x + area.w - from;
-      const left = card!.x - 6 - area.x;
-      const above = card!.y - 6 - r.h;
-      if (Math.max(left, right) >= r.w) {
-        r.x = right >= left ? from + ((right - r.w) >> 1) : area.x + ((left - r.w) >> 1);
-        over = false;
-      } else if (above >= area.y) {
-        r.y = above;
-        over = false;
-      }
-    }
-    const cx = r.x + (r.w >> 1);
-    title.position.set(cx, r.y);
-    sub.position.set(cx, r.y + BANNER_SUB_Y);
-    this.plate.place(r.x - 4, r.y - 3, over ? r.w + 8 : 0, r.h + 6);
+    if (!card || !overlaps(r, card)) return true;
+    if (!area) return false;
+    const from = card.x + card.w + 6;
+    const right = area.x + area.w - from;
+    const left = card.x - 6 - area.x;
+    const above = card.y - 6 - h;
+    if (Math.max(left, right) >= w) r.x = right >= left ? from + ((right - w) >> 1) : area.x + ((left - w) >> 1);
+    else if (above >= area.y) r.y = above;
+    else return false;
+    return true;
+  }
+
+  private place(card: Rect | null): void {
+    const { title, sub, picture, rect: r } = this;
+    const lead = picture.visible ? MEDAL_W + MEDAL_GAP : 0;
+    const name = textWidth(title.text, 'header');
+    const w = lead + Math.max(name, textWidth(sub.text));
+    const h = lead ? MEDAL_H : sub.text ? BANNER_SUB_Y + FONT_METRICS.body.capH : FONT_METRICS.header.capH;
+    let clear = this.fit(w, h, card);
+    const brief = !clear && lead > 0 && this.fit(lead + name, h, card);
+    if (brief) clear = true;
+    else if (!clear) this.fit(w, h, card);
+    const x = r.x + (lead || w >> 1);
+    title.position.set(x, r.y + (brief ? (h - FONT_METRICS.header.capH) >> 1 : 0));
+    sub.position.set(x, r.y + BANNER_SUB_Y);
+    sub.visible = !brief;
+    picture.position.set(r.x, r.y - this.drop);
+    this.plate.place(r.x - 4, r.y - 3, clear ? 0 : r.w + 8, r.h + 6);
   }
 
   /** `card`: the panel open over the view now, if any. */
   update(now: number, card: Rect | null = null): void {
-    const list = this.ctx.st.banners;
-    let cur = null;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].until > now) {
-        cur = list[i];
-        break;
-      }
-    }
+    const { st } = this.ctx;
+    const list = st.banners;
+    let cur: BannerEntry | MedalEntry | null = null;
+    for (let i = list.length - 1; i >= 0 && !cur; i--) if (list[i].until > now) cur = list[i];
+    cur ??= medalShown(st);
+    const medal = cur && 'id' in cur ? cur : null;
     if (cur !== this.shown) {
       this.shown = cur;
       this.view.visible = !!cur;
+      this.picture.visible = !!medal;
       if (cur) {
-        this.title.setText(cur.text.toUpperCase());
-        this.sub.setText((cur.sub ?? '').toUpperCase());
+        const [title, sub] = 'id' in cur ? this.medalText(cur) : [cur.text, cur.sub ?? ''];
+        this.title.setAlign(medal ? 'left' : 'center');
+        this.sub.setAlign(medal ? 'left' : 'center');
+        this.title.setText(title.toUpperCase());
+        this.sub.setText(sub.toUpperCase());
       }
     }
+    if (medal) this.animate(medal, now - medal.since);
     if (cur) this.place(card);
+  }
+
+  /** Yours: what it is for. Of somebody you watch: whose it is. */
+  private medalText(m: MedalEntry): [string, string] {
+    const { client } = this.ctx;
+    const { name, why } = MEDALS[m.id];
+    return [name, m.player === client.self ? why : this.ctx.nameOf(m.player)];
+  }
+
+  private animate(m: MedalEntry, ms: number): void {
+    const calm = this.ctx.st.settings.reduceFlashing;
+    const glint = Math.floor((ms - MEDAL_GLINT.atMs) / MEDAL_GLINT.stepMs);
+    this.drop = calm ? 0 : Math.max(0, MEDAL_DROP.px - Math.floor(ms / MEDAL_DROP.msPerPx));
+    this.picture.texture = medalTexture(m.id, calm || glint < 0 || glint >= MEDAL_GLINTS ? -1 : glint);
   }
 }
 

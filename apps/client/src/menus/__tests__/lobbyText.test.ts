@@ -19,7 +19,7 @@ describe('lobby text', () => {
   it('offers every §14.2 setting with its defaults among the options', () => {
     const rows = settingRows();
     const keys = rows.map((r) => r.key);
-    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
+    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
       expect(keys).toContain(k);
     }
     const d = defaultSettings();

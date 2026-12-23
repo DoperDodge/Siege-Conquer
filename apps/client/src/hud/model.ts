@@ -10,6 +10,7 @@
 //  - selection grouping for the mini-icon grid (§18.7)
 import { MATERIALS, TICK_RATE } from '@fallpoint/shared';
 import type { MaterialId, QueueCategory } from '@fallpoint/shared';
+import { MEDALS, type MedalId } from '@fallpoint/shared/data/medals';
 import type { BuildableView, PlayerStatus, PowerView, QueueView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { PowerItem } from '../game/powers';
 
@@ -359,7 +360,7 @@ const PRESENCE_TEXT = { online: ' RECONNECTED', offline: ' LINK LOST', caretaker
  * "VICTIM ELIMINATED #5" (by KILLER). `nameOf` resolves player ids; `thing` resolves def ids.
  */
 export function killFeedSegments(
-  e: { killer: number; victim: number; what: string; eliminated?: boolean; placement?: number; presence?: 'online' | 'offline' | 'caretaker' | 'abandoned' },
+  e: { killer: number; victim: number; what: string; eliminated?: boolean; placement?: number; presence?: 'online' | 'offline' | 'caretaker' | 'abandoned'; medal?: boolean },
   nameOf: (pid: number) => string,
   thing: (def: string) => string,
 ): FeedSegment[] {
@@ -367,6 +368,11 @@ export function killFeedSegments(
   if (e.presence) {
     out.push({ text: nameOf(e.victim), player: e.victim });
     out.push({ text: PRESENCE_TEXT[e.presence], player: -1 });
+    return out;
+  }
+  if (e.medal) {
+    out.push({ text: nameOf(e.victim), player: e.victim });
+    out.push({ text: `: ${(MEDALS[e.what as MedalId]?.name ?? e.what).toUpperCase()}`, player: -1 });
     return out;
   }
   if (e.eliminated) {

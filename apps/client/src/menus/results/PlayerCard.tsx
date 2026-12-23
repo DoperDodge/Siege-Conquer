@@ -1,11 +1,13 @@
-// Everything about one player's match (§3.3): their best unit, what they were best at, and all their numbers.
+// Everything about one player's match (§3.3): their best unit, what they were best at, their medals, and all their numbers.
 import { FACTIONS } from '@fallpoint/shared';
 import { CAMEO_NAME, CAMEO_W, cameoKey, cropImage, findFrame, type IndexedImage } from '@fallpoint/shared/art/index';
+import { MEDALS } from '@fallpoint/shared/data/medals';
 import { useMemo } from 'react';
 import { getArt } from '../../assets/art';
 import { fmtDistance, money, pct, peakOf, short } from '../../game/postmatch';
 import { fmtClock, fmtInt } from '../../hud/model';
 import { defName } from '../../hud/context';
+import { MEDAL_W, medalPicture } from '../../render/medals';
 import { C, PixelImage, PixelText, Swatch } from '../pixel';
 import { awardIcon } from './icons';
 import { fitName } from './layout';
@@ -31,6 +33,7 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
   const from = [FACTIONS[r.faction].name, m.teams ? `Team ${r.team + 1}` : '', r.bot ? 'Bot' : ''].filter(Boolean).join(', ');
   const more: [string, string][] = [
     ['Survived', fmtClock(s.survivedSec)],
+    ['Cores destroyed', fmtInt(s.cores)],
     ['Cash earned', money(s.cashEarned / 1000)],
     ['Materials', fmtInt(s.materialsEarned / 1000)],
     ['Peak army', money(peakOf(m.series.army[i]))],
@@ -45,6 +48,13 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
         <PixelText text={place} color={C.dim} className="fp-rend" nowrap />
       </div>
       <PixelText text={from} color={C.dim} maxW={w} />
+      {s.medals.length > 0 && (
+        <div className="fp-rshelf">
+          {s.medals.map((a) => (
+            <PixelImage key={a.id} img={medalPicture(a.id, 'whole')} label={MEDALS[a.id].name} />
+          ))}
+        </div>
+      )}
       {s.mvp && (
         <div className="fp-rmvp">
           {cameo && <PixelImage img={cameo} ramp={m.ramps[r.id]} />}
@@ -67,6 +77,19 @@ export function PlayerCard({ m, id, w }: { m: ResultsModel; id: number; w: numbe
           </div>
         );
       })}
+      {s.medals.length > 0 && <PixelText text="Medals" color={C.dim} />}
+      {s.medals.map((a) => (
+        <div key={a.id} className="fp-raward">
+          <PixelImage img={medalPicture(a.id, 'disc')} />
+          <div className="fp-rstack fp-rwhen">
+            <div className="fp-rwho">
+              <PixelText text={MEDALS[a.id].name} color={C.accent} nowrap />
+              <PixelText text={fmtClock(a.sec)} color={C.dim} className="fp-rend" nowrap />
+            </div>
+            <PixelText text={MEDALS[a.id].why} color={C.text} maxW={w - MEDAL_W - 4} />
+          </div>
+        </div>
+      ))}
       <table className="fp-rlosses">
         <thead>
           <tr>

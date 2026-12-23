@@ -16,6 +16,7 @@ import { FINALE, FINALE_GLIDE_PX, FINALE_LOWER, finaleShot, finaleWinner, result
 import { entitiesInRect } from './hittest';
 import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
+import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
@@ -168,12 +169,13 @@ export class GameController {
     this.expire(now);
   }
 
-  /** Marks, banners and alerts go away on their own. */
+  /** Marks, banners, medals and alerts go away on their own. */
   private expire(now: number): void {
     const st = this.st;
     prune(st.markers, (m: MarkerEntry) => now - m.time < MARKER_TTL_MS);
     prune(st.banners, (b) => b.until > now);
     prune(st.alerts, (a) => now - a.time < ALERT_TTL_MS);
+    medalTurn(st, now);
   }
 
   private sendCmdrIfChanged(fx: number, fy: number, boost: boolean, extra?: Partial<Extract<Command, { t: 'cmdr' }>>): void {

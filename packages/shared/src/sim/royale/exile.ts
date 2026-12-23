@@ -17,6 +17,7 @@ import { addMaterial } from '../resources';
 import { swapCommanderTier } from '../systems/construction';
 import { abandonBase, eliminate } from '../systems/matchflow';
 import type { Player, Structure, Unit, World } from '../types';
+import { giveMedals } from './medals';
 import { NEUTRAL } from '../types';
 import { addStructure, emit, markStructuresChanged, matchSec, removeStructure, spawnUnit, vox } from '../world';
 
@@ -106,6 +107,7 @@ function reboot(world: World, p: Player, site: Structure): void {
   p.cameraY = core.y;
   markStructuresChanged(world, p.id);
   vox(world, p.id, 'Core rebooted.');
+  giveMedals(world, p.id, ['back_from_the_dead']);
   emit(world, { t: 'fx', id: 'core_reboot', x: core.x, y: core.y, owner: p.id, r: core.w });
 }
 

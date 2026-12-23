@@ -103,6 +103,7 @@ export function settingRows(): SettingRow[] {
     { key: 'exileProtocol', label: 'Exile Protocol', options: [false, true], format: onOff },
     { key: 'mostWanted', label: 'Most Wanted', options: [false, true], format: onOff },
     { key: 'battleSmoke', label: 'Battle Smoke', options: [false, true], format: onOff },
+    { key: 'medals', label: 'Medals', options: [false, true], format: onOff },
     { key: 'dropIntel', label: 'Drop intel', options: O.dropIntel, format: (v) => INTEL[v as string] ?? String(v) },
     { key: 'uniqueFactions', label: 'Unique factions', options: [false, true], format: onOff },
     { key: 'fog', label: 'Fog of war', options: O.fog, format: (v) => FOG[v as string] ?? String(v) },

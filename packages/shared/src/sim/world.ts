@@ -44,7 +44,7 @@ export const RNG_STREAMS = ['mapgen', 'drop', 'locator', 'combat', 'caches', 're
  * its entities, caches or the bots' state would make an older snapshot restore wrongly: the server then
  * refuses to restore matches saved by an older build instead of running them on a mismatched state.
  */
-export const WORLD_FORMAT = 7;
+export const WORLD_FORMAT = 8;
 
 export function emptyMaterials(): Record<MaterialId, number> {
   const m = {} as Record<MaterialId, number>;
@@ -135,6 +135,8 @@ function createPlayer(p: PlayerInit, settings: LobbySettings): Player {
       materialsEarned: 0,
       commands: 0,
       history: [],
+      coreKills: [],
+      medals: [],
       territory: [],
     },
     fx: {},

@@ -4,6 +4,7 @@
 //  - HP in whole points, time in ticks (20/s)
 // Entities live in id-ordered Maps (insertion order = id order, ids never reused), so iteration is deterministic.
 
+import type { MedalId } from '../data/medals';
 import type { FactionId, MapDef, MaterialId, StatusId } from '../data/types';
 import type { Rng } from '../math/prng';
 import type { LobbySettings } from './settings';
@@ -93,6 +94,10 @@ export interface PlayerStats {
   /** Sampled every 10 s: [tick, cash, materialValue, armyValue]. */
   history: number[][];
   mvpUnit?: { def: string; kills: number };
+  /** Ticks at which enemy Cores fell to this player. */
+  coreKills: number[];
+  /** Medals in the order they were earned (data/medals.ts). */
+  medals: { id: MedalId; tick: number }[];
   dropX?: number;
   dropY?: number;
   /** Territory size samples for the conquest timelapse. */
@@ -463,6 +468,8 @@ export interface Pickup {
   expiresTick: number;
   /** Claim channel progress. */
   claim: { by: number; progress: number; total: number } | null;
+  /** Who destroyed the Core a Vault fell out of (−1 = nobody). */
+  by?: number;
   /** Owner who created it (vault victim, wreck owner) for flavor/kill-feed. */
   from: number;
 }
@@ -476,6 +483,8 @@ export type SimEvent =
   | { t: 'alert'; to: number; kind: string; x: number; y: number }
   | { t: 'banner'; to: number; text: string; sub?: string }
   | { t: 'eliminated'; player: number; by: number; placement: number }
+  /** A medal (data/medals.ts). `open`: everybody hears about it, else only the player's own team. */
+  | { t: 'medal'; player: number; id: MedalId; open?: boolean }
   | { t: 'chat'; from: number; text: string; team: boolean }
   /** Map ping from a player to their team (§18). */
   | { t: 'ping'; from: number; x: number; y: number }

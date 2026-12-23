@@ -4,9 +4,11 @@
 // check, cross...), joystick rings, lookups of the shared 8×8 / 12×12 icon sheets, and mini-icons
 // (cameo crops, §18.7 group grid / production queue).
 import { cameoKey, createImage, iconKey, outline, setPx, type IndexedImage } from '@fallpoint/shared/art/index';
+import type { MedalId } from '@fallpoint/shared/data/medals';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import { Rectangle, Texture } from 'pixi.js';
 import { getArt, indexedTexture } from '../assets/art';
+import { medalImage } from '../render/medals';
 import { stringImage } from '../render/shapes';
 import { MINI_H, MINI_W } from './layout';
 import { wipeCovered } from './model';
@@ -49,6 +51,11 @@ export function arrowImage(dir: number, color: number): IndexedImage {
 
 export function arrowTexture(dir: number, color: number): Texture {
   return cached(`arrow:${dir}:${color}`, () => arrowImage(dir, color));
+}
+
+/** A medal in step `glint` of its glint (−1 = none). */
+export function medalTexture(id: MedalId, glint: number): Texture {
+  return cached(`medal:${id}:${glint}`, () => medalImage(id, glint));
 }
 
 /** Clock-wipe frames: steps per full turn (§18.3 producing cameos, §18.7 ability cooldowns). */

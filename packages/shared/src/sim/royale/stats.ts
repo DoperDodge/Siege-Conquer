@@ -3,6 +3,7 @@
 // scoreboard; plus the conquest timelapse: who holds each cell of a coarse grid at the first tick after touchdown,
 // every 30 s, and on every tick someone is eliminated (so the last frame shows the winner alone).
 import { STATS } from '../../data/constants';
+import type { MedalId } from '../../data/medals';
 import { secToTicks } from '../../math/fixed';
 import { buildAreaMask } from '../buildarea';
 import type { World } from '../types';
@@ -96,6 +97,10 @@ export interface SummaryPlayer {
   apm: number;
   /** The unit with the most kills. */
   mvp: { def: string; kills: number } | null;
+  /** Enemy Cores destroyed. */
+  cores: number;
+  /** In the order they were earned, with the match second. */
+  medals: { id: MedalId; sec: number }[];
   /** Where the Core first landed (tile of its centre), −1 if it never did. */
   dropX: number;
   dropY: number;
@@ -137,6 +142,8 @@ export function matchSummary(world: World): MatchSummary {
       materialsEarned: s.materialsEarned,
       apm: Math.round((s.commands * 60) / Math.max(60, survivedSec)),
       mvp: s.mvpUnit ? { def: s.mvpUnit.def, kills: s.mvpUnit.kills } : null,
+      cores: s.coreKills.length,
+      medals: s.medals.map((m) => ({ id: m.id, sec: Math.floor((m.tick - td) / 20) })),
       dropX: s.dropX ?? -1,
       dropY: s.dropY ?? -1,
       survivedSec,

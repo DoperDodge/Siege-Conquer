@@ -2,6 +2,7 @@ import { cachesTick } from '../royale/caches';
 import { exileTick } from '../royale/exile';
 import { exposureTick } from '../royale/exposure';
 import { locatorTick } from '../royale/locator';
+import { medalsTick } from '../royale/medals';
 import { relaunchTick } from '../royale/relaunch';
 import { relicsTick } from '../royale/relics';
 import { battleSmokeTick } from '../royale/smoke';
@@ -12,8 +13,8 @@ import type { World } from '../types';
 
 /**
  * System 9 (§21.3): battle royale systems (§13): Locator pulses (§6), Orbital Caches, Relic Sites and running
- * relic effects, Core Relaunch, Exile Protocol and salvage of derelicts, Most Wanted, Battle Smoke, Exposure and
- * the post-match stats (graphs and conquest timelapse). Runs during grace and weapons free.
+ * relic effects, Core Relaunch, Exile Protocol and salvage of derelicts, Most Wanted, Battle Smoke, Exposure, medals
+ * and the post-match stats (graphs and conquest timelapse). Runs during grace and weapons free.
  * (Superweapon charging: M4.)
  */
 export function royale(world: World): void {
@@ -25,5 +26,6 @@ export function royale(world: World): void {
   mostWantedTick(world);
   battleSmokeTick(world);
   exposureTick(world);
+  medalsTick(world);
   statsTick(world);
 }

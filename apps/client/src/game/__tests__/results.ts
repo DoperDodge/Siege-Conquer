@@ -72,6 +72,8 @@ export function makeResults(m: MadeMatch): { info: MatchInfo; sum: MatchSummary 
       materialsEarned: 0,
       apm: 0,
       mvp: null,
+      cores: 0,
+      medals: [],
       dropX: -1,
       dropY: -1,
       survivedSec: lived,

@@ -492,6 +492,13 @@ export class GameClient {
           st.banners.push({ text: this.player(e.player)?.name ?? `P${e.player + 1}`, sub: `ELIMINATED #${e.placement} OF ${this.info?.players.length ?? 0}`, time: now, until: now + BANNER_MS });
         }
         break;
+      case 'medal':
+        if (e.player === this.me) st.medals.push({ player: e.player, id: e.id, since: -1 });
+        else {
+          st.killFeed.push({ killer: -1, victim: e.player, what: e.id, big: true, medal: true, time: now });
+          if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
+        }
+        break;
       case 'chat':
         st.chat.push({ from: e.from, text: e.text, team: e.team, time: now });
         if (st.chat.length > CHAT_MAX) st.chat.shift();

@@ -18,6 +18,8 @@ export interface LobbySettings {
   exileProtocol: boolean;
   mostWanted: boolean;
   battleSmoke: boolean;
+  /** Medals for special deeds (docs/IDEAS.md #3). */
+  medals: boolean;
   dropIntel: 'hidden' | 'flares' | 'full';
   uniqueFactions: boolean;
   fog: 'standard' | 'explored' | 'off';
@@ -52,6 +54,7 @@ export function defaultSettings(overrides: Partial<LobbySettings> = {}): LobbySe
     exileProtocol: true,
     mostWanted: true,
     battleSmoke: true,
+    medals: true,
     dropIntel: 'hidden',
     uniqueFactions: false,
     fog: 'standard',

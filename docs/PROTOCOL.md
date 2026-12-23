@@ -138,7 +138,7 @@ Sections, each prefixed by a presence bitmask:
 | fog | when it changed: run-length list over tiles whose state changed (skip, run, 2-bit states) |
 | buildable / severed | when changed: XOR against the previous bitset, run-length coded |
 | tilePatches | varint list |
-| events | value codec list. An `fx` between two points of which the viewer sees only one is cut where their sight ends; `cut` (`from` or `to`) names that end (D-NET-29) |
+| events | value codec list. An `fx` between two points of which the viewer sees only one is cut where their sight ends; `cut` (`from` or `to`) names that end (D-NET-29). A `medal {player, id, open?}` reaches its player's team, and everyone else only if it is `open` (D-BR-31) |
 | you (private) | top-level keys whose value changed, value-coded; `buildables` diffs per entry |
 
 ## 6. Interest management (§21.5)

@@ -3,6 +3,7 @@ import { DEFENSES, HEAL_HP_COUNTED } from '../../data/constants';
 import { allStructureDefs, structureDef } from '../../data/registry';
 import { T } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
+import { damageEntity } from '../damage';
 import { applyStatus, canAct, hasStatus, statusSpeedPct, statusStacks } from '../status';
 import { placeBuilt } from '../systems/construction';
 import { findTarget, inWeaponRange, weaponRangeSub, weaponsOf } from '../targeting';
@@ -321,6 +322,13 @@ describe('combat: turrets & defenses (§10.2)', () => {
     expect(w.structures.has(mine.id)).toBe(false);
     expect(foe.maxHp - foe.hp).toBe(360); // 300 explosive × 1.2 vs heavy
     expect(friend.hp).toBe(100);
+    // It did its job; only one that gets shot is a lost building.
+    expect(w.players[0].stats.structuresLost).toBe(0);
+    const other = placeBuilt(w, 'landmine', 0, FX + 6, FY);
+    damageEntity(w, other, 1000, { type: 'explosive', attackerId: foe.id, attackerOwner: 1 });
+    run(sim, 1);
+    expect(w.structures.has(other.id)).toBe(false);
+    expect(w.players[0].stats.structuresLost).toBe(1);
   });
 });
 

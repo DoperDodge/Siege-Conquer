@@ -287,6 +287,12 @@ describe('kill feed lines (§13.10)', () => {
     ]);
     expect(killFeedSegments({ killer: -1, victim: 1, what: 'presence', presence: 'caretaker' }, name, thing).map((s) => s.text).join('')).toBe('FOE: CARETAKER AI');
   });
+  it('a medal: whose it is and what it is called (D-CLIENT-44)', () => {
+    expect(killFeedSegments({ killer: -1, victim: 1, what: 'double_kill', medal: true }, name, thing)).toEqual([
+      { text: 'FOE', player: 1 },
+      { text: ': DOUBLE KILL', player: -1 },
+    ]);
+  });
   it('Most Wanted and Exile lines (§13.5, §13.6) read as sentences, not "X → Y\'S THING"', () => {
     const wanted = killFeedSegments({ killer: -1, victim: 1, what: 'most_wanted' }, name, thing);
     expect(wanted).toEqual([

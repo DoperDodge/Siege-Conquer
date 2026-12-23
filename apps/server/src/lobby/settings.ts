@@ -38,6 +38,7 @@ export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: b
   s.exileProtocol = bool(o.exileProtocol, cur.exileProtocol);
   s.mostWanted = bool(o.mostWanted, cur.mostWanted);
   s.battleSmoke = bool(o.battleSmoke, cur.battleSmoke);
+  s.medals = bool(o.medals, cur.medals);
   s.dropIntel = pick(O.dropIntel, o.dropIntel, cur.dropIntel);
   s.uniqueFactions = bool(o.uniqueFactions, cur.uniqueFactions);
   s.fog = pick(O.fog, o.fog, cur.fog);

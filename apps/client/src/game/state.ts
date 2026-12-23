@@ -7,6 +7,7 @@
 
 import type { SidebarTab } from '@fallpoint/shared';
 import type { PlanSpec } from '@fallpoint/shared';
+import type { MedalId } from '@fallpoint/shared/data/medals';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
 import type { AimState } from './aim';
 import type { FinaleState } from './finale';
@@ -94,11 +95,21 @@ export interface BannerEntry {
   until: number;
 }
 
+/** A medal of the player whose view this is (data/medals.ts): on screen, or waiting for its turn (game/medals.ts). */
+export interface MedalEntry {
+  player: number;
+  id: MedalId;
+  /** performance.now() when it came on screen, −1 while it waits. */
+  since: number;
+}
+
 export interface KillFeedEntry {
   killer: number;
   victim: number;
+  /** What fell (a def id), or the medal `victim` has earned. */
   what: string;
   big: boolean;
+  medal?: boolean;
   eliminated?: boolean;
   placement?: number;
   /** A connection change of `victim` (§22.4: LINK LOST / back / Caretaker / Abandoned) instead of a kill. */
@@ -161,6 +172,7 @@ export interface ClientState {
   /** Index into `alerts` for repeated Backspace presses (−1 = newest next). */
   alertCursor: number;
   banners: BannerEntry[];
+  medals: MedalEntry[];
   killFeed: KillFeedEntry[];
   chat: ChatLine[];
   markers: MarkerEntry[];
@@ -228,6 +240,7 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     alerts: [],
     alertCursor: -1,
     banners: [],
+    medals: [],
     killFeed: [],
     chat: [],
     markers: [],
@@ -264,7 +277,7 @@ export function lookOnly(st: Pick<ClientState, 'finale' | 'spectate'>): boolean 
   return st.finale !== null || st.spectate !== null;
 }
 
-/** Put away whatever playing left open: a building to place, a power being aimed, the selection, marks and alerts. */
+/** Put away whatever playing left open: a building to place, a power being aimed, the selection, marks, alerts and medals. */
 export function putAway(st: ClientState): void {
   st.placement = null;
   st.mode = 'normal';
@@ -277,6 +290,7 @@ export function putAway(st: ClientState): void {
   st.overlays.ranges = false;
   st.markers.length = 0;
   st.alerts.length = 0;
+  st.medals.length = 0;
   setSelection(st, []);
 }
 

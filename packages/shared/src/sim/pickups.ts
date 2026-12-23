@@ -9,9 +9,10 @@ import { satisfactionOf } from './grid';
 import { addCash, addMaterial } from './resources';
 import { storeOf } from './store';
 import { forUnitsInRadius } from './spatial';
+import { giveMedals } from './royale/medals';
 import { canAct } from './status';
 import type { Pickup, PickupKind, Structure, World } from './types';
-import { emit, newId, teamOf } from './world';
+import { areEnemies, emit, newId, teamOf } from './world';
 
 /** Loot piles (dropped commander cargo) last this long (D-DEATHS-6). */
 export const LOOT_PILE_SEC = 120;
@@ -66,9 +67,11 @@ export function spawnLoot(world: World, x: number, y: number, cash: number, mats
   return spawn(world, 'loot', x, y, cash, mats, LOOT_PILE_SEC * 20, from);
 }
 
-/** Spawn a Core Vault (§13.4): never expires, beacon visible to everyone for 30 s. */
-export function spawnVault(world: World, x: number, y: number, cash: number, mats: Partial<Record<MaterialId, number>>, from: number): Pickup | null {
-  return spawn(world, 'vault', x, y, cash, mats, 0, from, VAULT_BEACON_SEC * 20);
+/** Spawn a Core Vault (§13.4): never expires, beacon visible to everyone for 30 s. `by`: who destroyed the Core (−1 = nobody). */
+export function spawnVault(world: World, x: number, y: number, cash: number, mats: Partial<Record<MaterialId, number>>, from: number, by = -1): Pickup | null {
+  const pk = spawn(world, 'vault', x, y, cash, mats, 0, from, VAULT_BEACON_SEC * 20);
+  if (pk) pk.by = by;
+  return pk;
 }
 
 /**
@@ -135,6 +138,7 @@ export function grantPickup(world: World, pk: Pickup, pid: number): void {
   addCash(world, p, pk.cash, source);
   for (const [m, v] of Object.entries(pk.materials)) addMaterial(world, p, m as MaterialId, v ?? 0, source);
   emit(world, { t: 'fx', id: 'pickup', x: pk.x, y: pk.y, owner: pid });
+  if (pk.kind === 'vault' && (pk.by ?? -1) >= 0 && areEnemies(world, pk.by!, pid)) giveMedals(world, pid, ['grave_robber']);
 }
 
 /** Salvager: collect the nearest wreck within range into its Grid's store (Bank on the Main Grid). */

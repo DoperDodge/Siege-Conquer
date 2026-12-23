@@ -301,6 +301,9 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-rstack { display: flex; flex-direction: column; gap: calc(var(--px) * 2); min-width: 0; }
 .fp-rmvp, .fp-raward { display: flex; align-items: center; gap: calc(var(--px) * 4); }
 .fp-raward { align-items: flex-start; }
+.fp-rshelf { display: flex; flex-wrap: wrap; gap: calc(var(--px) * 3); }
+.fp-rwhen { flex: 1; }
+.fp-rwhen > .fp-rwho { flex-wrap: wrap; }
 .fp-rlosses { border-collapse: collapse; width: 100%; }
 .fp-rlosses th, .fp-rlosses td { padding: 0 0 calc(var(--px) * 3); }
 .fp-rlosses tr > :not(:first-child) { padding-left: calc(var(--px) * 4); width: calc(var(--px) * 33); }

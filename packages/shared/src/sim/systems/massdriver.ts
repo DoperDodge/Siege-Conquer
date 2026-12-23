@@ -6,6 +6,7 @@ import { isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { BUNDLE, driverRoutes, gridNeeds, pickCargo } from '../drivers';
 import { gridOf, mainGrid, satisfactionOf, type GridInfo } from '../grid';
 import { addCash, addMaterial } from '../resources';
+import { giveMedals } from '../royale/medals';
 import { canAct } from '../status';
 import { BUFFER_MILLI, storeFor } from '../store';
 import type { CargoId, Player, Projectile, Structure, World } from '../types';
@@ -136,6 +137,7 @@ export function bundleDown(world: World, pr: Projectile, by: number): void {
   if (pirate) {
     if (mat === 'gold') addCash(world, pirate, Math.floor(loot * ECON.coreGoldValue), 'loot');
     else addMaterial(world, pirate, mat, loot, 'loot');
+    giveMedals(world, by, ['highwayman']);
   }
   emit(world, { t: 'fx', id: 'bundle_down', x: pr.x, y: pr.y, owner: pr.owner });
   // Both sides hear about it, now and then.

@@ -13,6 +13,7 @@ import { addCash } from '../resources';
 import type { Entity, Player, Structure, Unit, World } from '../types';
 import { awardXp, costValueMilli, unitValueMilli, veterancySelfRepair } from '../veterancy';
 import { startExile } from '../royale/exile';
+import { coreBroken, unitKilled } from '../royale/medals';
 import { bountyPct, netWorthMilli, worths } from '../royale/wanted';
 import { brExtrasEnabled } from '../settings';
 import { areEnemies, emit, removeStructure, removeUnit, vox } from '../world';
@@ -107,12 +108,14 @@ function creditKill(world: World, credit: Credit, victim: Entity): void {
   const kp = world.players[credit.owner];
   if (victim.kind === 'structure') kp.stats.structuresKilled++;
   else kp.stats.kills++;
+  if (victim.kind !== 'unit') return;
   const ku = world.units.get(credit.id);
-  if (ku && victim.kind === 'unit') {
+  if (ku) {
     ku.kills++;
     const mvp = kp.stats.mvpUnit;
     if (!mvp || ku.kills > mvp.kills) kp.stats.mvpUnit = { def: ku.def, kills: ku.kills };
   }
+  unitKilled(world, credit.owner, victim, ku);
 }
 
 // ------------------------------------------------------------------------------------------ ejection
@@ -239,9 +242,9 @@ function structureDied(world: World, s: Structure): void {
   }
   if (s.owner >= 0 && !s.derelict) {
     const p = world.players[s.owner];
-    p.stats.structuresLost++;
     addRebuildGhost(world, s);
     if (!s.fx.detonated) {
+      p.stats.structuresLost++; // a landmine that went off did its job
       if (s.def === 'core_tower') vox(world, s.owner, 'Core Tower lost.', 2);
       else alertOnce(world, s.owner, 'Structure lost.', 'structure_lost', s.x, s.y, 10);
     }
@@ -269,6 +272,7 @@ function coreDestroyed(world: World, core: Structure, credit: Credit): void {
     const take = Math.floor(cash0 * ECON.eliminationCashFrac);
     p.cash -= take;
     addCash(world, world.players[credit.owner], take, 'elimination');
+    coreBroken(world, credit.owner, pid);
   }
   if (brExtrasEnabled(world.settings)) {
     const vaultCash = Math.floor(cash0 / 2);
@@ -282,7 +286,7 @@ function coreDestroyed(world: World, core: Structure, credit: Credit): void {
       }
     }
     p.cash = Math.max(0, p.cash - vaultCash);
-    spawnVault(world, core.x, core.y, vaultCash, mats, pid);
+    spawnVault(world, core.x, core.y, vaultCash, mats, pid, credit.owner);
   }
   p.stats.structuresLost++;
   if (credit.owner >= 0) world.players[credit.owner].stats.structuresKilled++;

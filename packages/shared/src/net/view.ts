@@ -38,7 +38,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 13;
+export const VIEW_VERSION = 14;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -1124,6 +1124,9 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
         if (e.big || involved(e.killer) || involved(e.victim)) out.push(e);
         break;
       }
+      case 'medal':
+        if (e.open || world.players[e.player]?.team === team) out.push(e);
+        break;
       case 'eliminated':
       case 'presence':
         out.push(e);
