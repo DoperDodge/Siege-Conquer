@@ -408,6 +408,11 @@ export const AI = {
   captureNearTiles: 6,
   /** Somebody else holds the site, or the Engineer died on the way: look again after this long (seconds). */
   captureLostSec: 300,
+  /** Overcharge Surges: a squad like one for a cache goes to the Derrick within `surgeTiles` of home if it can be there with
+   *  `surgeLeastSec` (seconds) to go. Its Engineer waits this far (tiles) from it until the way is free. */
+  surgeTiles: 60,
+  surgeLeastSec: 30,
+  surgeWaitTiles: 8,
   /** The commander fetches Core Vaults anywhere while their beacon is up and within `staleVaultTiles` of itself later on
    *  (somebody else may have it by then), caches and Relics only within `cmdrJobTiles` of the Core. It stops within
    *  `cmdrClaimTiles` of them (claims reach 1 tile) and turns back below `cmdrJobHpPct` % of its HP. */

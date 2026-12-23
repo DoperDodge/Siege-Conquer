@@ -1,10 +1,10 @@
 // Lobby screen helpers (§14.2, §18.8): option lists, labels, colour and faction picks, the READY line.
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { defaultSettings } from '@fallpoint/shared/sim/settings';
+import { defaultSettings, type LobbySettings } from '@fallpoint/shared/sim/settings';
 import type { LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
 import { cleanNickname } from '../OnlineScreen';
-import { clock, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, rematchLabel, rematchNews, settingRows, slotLabel, slotTags, takenFactions } from '../lobbyText';
+import { clock, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, rematchLabel, rematchNews, rowsFor, settingRows, slotLabel, slotTags, takenFactions } from '../lobbyText';
 import { wrapLines } from '../pixel';
 
 function slot(index: number, o: Partial<LobbySlot> = {}): LobbySlot {
@@ -19,7 +19,7 @@ describe('lobby text', () => {
   it('offers every §14.2 setting with its defaults among the options', () => {
     const rows = settingRows();
     const keys = rows.map((r) => r.key);
-    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
+    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'surges', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
       expect(keys).toContain(k);
     }
     const d = defaultSettings();
@@ -32,6 +32,17 @@ describe('lobby text', () => {
     expect(rows.find((r) => r.key === 'locatorIntervalSec')!.options).toEqual([90, 120, 150, 180, 210, 240]);
     expect(rows.find((r) => r.key === 'abandonMin')!.format(0)).toBe('Never');
     expect(rows.find((r) => r.key === 'gameSpeed')!.options.map((v) => rows.find((r) => r.key === 'gameSpeed')!.format(v))).toEqual(['0.75x', '1.0x', '1.25x']);
+  });
+
+  it('leaves out what a mode has no use for (§14.1)', () => {
+    const gone = (o: Partial<LobbySettings>) => {
+      const shown = rowsFor(defaultSettings(o)).map((r) => r.key);
+      return settingRows().map((r) => r.key).filter((k) => !shown.includes(k));
+    };
+    for (const mode of ['royale', 'squads', 'custom'] as const) expect(gone({ mode }), mode).toEqual([]);
+    expect(gone({ mode: 'classic' })).toEqual(['orbitalCaches', 'surges', 'mostWanted', 'battleSmoke']);
+    expect(gone({ mode: 'duel' })).toEqual(['teams', 'orbitalCaches', 'surges', 'mostWanted', 'battleSmoke']);
+    expect(gone({ spectators: false })).toEqual(['spectatorDelaySec']);
   });
 
   it('lists maps with Random first and caps players by map', () => {

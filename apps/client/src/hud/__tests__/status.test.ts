@@ -514,6 +514,34 @@ describe('radar', () => {
     expect(seen(5, 5, prep).has(P.orange)).toBe(true);
     expect(seen(39, 29).has(P.aquaLight)).toBe(false);
     expect(seen(5, 5).has(P.orange)).toBe(false);
+    // The Derrick of an Overcharge Surge at (50, 50): framed as soon as it is announced, lit up while it pays more.
+    const surge = (from: number) => (v: ViewSnapshot) => void (v.you.surge = { tx: 50, ty: 50, w: 2, h: 2, from: v.tick + from, until: v.tick + from + 1800 });
+    expect([seen(49, 49, surge(600)).has(P.lavender), seen(50, 50, surge(600)).has(P.white)]).toEqual([true, false]);
+    expect([seen(49, 49, surge(0)).has(P.lavender), seen(50, 50, surge(0)).has(P.white)]).toEqual([true, true]);
+    expect(seen(49, 49, surge(-1800)).has(P.lavender)).toBe(false);
+  });
+});
+
+describe('the Derrick of an Overcharge Surge (D-CLIENT-45)', () => {
+  it('says when it pays more and for how long, whoever has it; the others don\'t', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const well = (id: number, owner: number, tx: number) => struct(id, owner, 'derrick', tx, 30, 2, 2, { hp: 2000, maxHp: 2000 });
+    const says = (id: number, owner: number, from: number) => {
+      push(f, (v) => {
+        v.structures.push(well(90, owner, 30), well(91, owner, 40));
+        v.you.surge = { tx: 30, ty: 30, w: 2, h: 2, from: v.tick + from, until: v.tick + from + 1800 };
+      });
+      f.client.intents.emit({ t: 'Select', id });
+      f.frame();
+      return [f.hud['desktop']!.selection['info'].text, entitySpec(f.hud.ctx, f.client.structures.get(id)!, false).lines!.map((l) => l.text).find((t) => t.includes('SURGE')) ?? ''];
+    };
+    for (const owner of [-1, 0, 1]) {
+      expect(says(90, owner, 24 * 20)).toEqual(['HP 2,000/2,000  SURGE IN 0:24', 'POWER SURGE IN 0:24: PAYS $30/S FOR 1:30']);
+      expect(says(90, owner, -18 * 20)).toEqual(['HP 2,000/2,000  PAYS $30/S: 1:12', 'POWER SURGE: PAYS $30/S FOR ANOTHER 1:12']);
+      expect(says(90, owner, -1800)).toEqual(['HP 2,000/2,000', '']);
+      expect(says(91, owner, 0)).toEqual(['HP 2,000/2,000', '']);
+    }
+    expect(alertText('surge')).toBe('POWER SURGE');
   });
 });
 
@@ -611,6 +639,14 @@ describe('Mass Drivers and outposts (D-CLIENT-43)', () => {
     const drill = says(80, [struct(80, 0, 'mechanical_drill', 30, 20, 2, 2, away)], holds({ iron: 12 }));
     expect(drill.detail.split('\n')[0]).toBe('HOLDS 12 IRON');
     expect(drill.detail.split('\n')).toHaveLength(2);
+    // What the Grid means nothing to isn't cut off from it: a Derrick pays and a wall stands without. A node links others.
+    const line = (def: string, w: number) => says(80, [struct(80, 0, def, 30, 20, w, w, { hp: 100, maxHp: 100, ...away })]);
+    for (const [def, w] of [['derrick', 2], ['copper_wall', 1], ['core_tower', 2]] as const) {
+      expect(line(def, w).line, def).toBe('');
+      expect(line(def, w).card, def).not.toContain('ISOLATED FROM THE GRID');
+    }
+    expect(line('power_node', 1).line).toBe('ISOLATED');
+    expect(line('power_node', 1).card).toContain('ISOLATED FROM THE GRID');
     const home = says(80, [depot({})], holds({ iron: 1200 }));
     expect(home.line + home.detail).toBe('');
   });

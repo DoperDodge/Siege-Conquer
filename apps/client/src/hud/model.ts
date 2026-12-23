@@ -226,6 +226,7 @@ const ALERT_TEXT: Record<string, string> = {
   supply: 'SUPPLY LIMIT',
   locator: 'LOCATOR SWEEP DETECTED',
   cache: 'CACHE INCOMING',
+  surge: 'POWER SURGE',
   exposure: 'EXPOSURE IN 60 S',
   enemy_core_spotted: 'ENEMY CORE SPOTTED',
   veil_spotted: 'VEIL SPOTTED',

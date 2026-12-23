@@ -9,7 +9,7 @@
 import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
-import { conducts, spareLinks } from './placerules';
+import { conducts, missesGrid, spareLinks } from './placerules';
 import { modifyStat } from './traits';
 import type { Structure, World } from './types';
 import { vox, emit } from './world';
@@ -144,15 +144,15 @@ function recomputeGrids(world: World, c: GridCache): void {
       c.main.set(s.owner, g.id);
     }
   }
-  // Announcements: a working structure that left / rejoined the Main Grid.
+  // Announcements: a working structure that is worse off without the Main Grid left / rejoined it.
   const isolated = new Map<number, Structure>();
   const restored = new Set<number>();
   for (const g of c.grids.values()) {
     for (const s of g.members) {
       const was = wasMain.get(s.id);
-      if (was === undefined) continue;
-      if (was && !g.main && !isolated.has(s.owner)) isolated.set(s.owner, s);
-      if (!was && g.main) restored.add(s.owner);
+      if (was === undefined || was === g.main || !missesGrid(structureDef(s.def))) continue;
+      if (g.main) restored.add(s.owner);
+      else if (!isolated.has(s.owner)) isolated.set(s.owner, s);
     }
   }
   for (const [pid, s] of isolated) {

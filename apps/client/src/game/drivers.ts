@@ -3,12 +3,18 @@
 import { MASS_DRIVER, MILLI, PX_PER_TILE, SUB_PER_TILE, hasStructureDef, structureDef } from '@fallpoint/shared';
 import { SF, footprintOf, mainGridId, plannedGrid, type OutpostView, type StructureView } from '@fallpoint/shared/net/index';
 import { BUNDLE, driverRoutes, gridNeeds, pickCargo, type DriverNode } from '@fallpoint/shared/sim/drivers';
+import { missesGrid } from '@fallpoint/shared/sim/placerules';
 import type { CargoId } from '@fallpoint/shared/sim/types';
 import type { GameClient } from './client';
 import type { ClientState, PlacementState } from './state';
 
 export function isDriverDef(defId: string): boolean {
   return hasStructureDef(defId) && !!structureDef(defId).flags?.includes('massDriver');
+}
+
+/** Is `s` of yours cut off from your Main Grid, and worse off for it (§8.5)? */
+export function cutOff(s: StructureView): boolean {
+  return (s.flags & SF.ISOLATED) !== 0 && hasStructureDef(s.def) && missesGrid(structureDef(s.def));
 }
 
 /** From the middle of the driver that sends to the middle of the one that catches, world px. */

@@ -15,7 +15,7 @@ import { FOG_LUT, P, PALETTE_RGBA32, type RampDef } from '@fallpoint/shared/data
 import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { rampOf } from '../assets/art';
-import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
+import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
 import type { GameClient } from '../game/client';
 import { effectiveScale } from '../game/layout';
 import { cameraAnchor, lookOnly } from '../game/state';
@@ -263,6 +263,13 @@ export class Radar {
     // Where your Relaunch comes down (§13.8).
     const spot = landingSpotOf(v);
     if (spot) this.revealFrame(spot.tx, spot.ty, CORE_SIZE, CORE_SIZE, P.aquaLight, blink);
+    // The Overcharge Surge (docs/IDEAS.md #1): its Derrick framed in violet, and lit up once it pays more.
+    const surge = v.you.surge;
+    const stage = surgeStage(surge, v.tick);
+    if (surge && stage) {
+      this.revealFrame(surge.tx, surge.ty, surge.w, surge.h, P.lavender, blink);
+      if (stage === 'on') this.fill(Math.floor(surge.tx / k), Math.floor(surge.ty / k), Math.floor((surge.tx + surge.w - 1) / k), Math.floor((surge.ty + surge.h - 1) / k), blink ? P.white : P.lavender);
+    }
     // Unit blips; commanders 2×2 (own in white).
     for (const u of v.units) {
       if (u.flags & UF.INSIDE) continue;

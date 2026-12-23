@@ -14,7 +14,7 @@ const count = (px: Uint8Array, from = 0, to = px.length) => {
 
 describe('cache beacon column (§13.2)', () => {
   it('is solid below its fade, dithered out toward the top, in the variant’s three shades', () => {
-    for (const variant of [0, 1, 2]) {
+    for (const variant of [0, 1, 2, 3]) {
       for (const frame of [0, 1]) {
         const img = beaconColumnImage(variant, frame);
         expect([img.w, img.h]).toEqual([COLUMN_W, COLUMN_H]);

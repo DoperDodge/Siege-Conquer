@@ -20,6 +20,8 @@ export interface LobbySettings {
   battleSmoke: boolean;
   /** Medals for special deeds (docs/IDEAS.md #3). */
   medals: boolean;
+  /** Overcharge Surges at Derricks (docs/IDEAS.md #1). */
+  surges: boolean;
   dropIntel: 'hidden' | 'flares' | 'full';
   uniqueFactions: boolean;
   fog: 'standard' | 'explored' | 'off';
@@ -55,6 +57,7 @@ export function defaultSettings(overrides: Partial<LobbySettings> = {}): LobbySe
     mostWanted: true,
     battleSmoke: true,
     medals: true,
+    surges: true,
     dropIntel: 'hidden',
     uniqueFactions: false,
     fog: 'standard',

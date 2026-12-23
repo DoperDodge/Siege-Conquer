@@ -25,7 +25,7 @@ import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius } from '../game/aim';
 import { fencePreview } from '../game/barriers';
-import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
+import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
 import { isDriverDef, shownDriverLines } from '../game/drivers';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
@@ -303,6 +303,15 @@ export class TacticalView {
       this.place(this.blip('beacon', P.steel, P.ink), ox + Math.floor((sm.x / SUB_PER_PX) * ppw), oy + Math.floor((sm.y / SUB_PER_PX) * ppw), bu, W, H);
     }
 
+    // The Overcharge Surge (docs/IDEAS.md #1): its Derrick in a blinking violet frame with a light on it.
+    const sg = view.you.surge;
+    const stage = surgeStage(sg, view.tick);
+    if (sg && stage) {
+      const [x, y, w, h] = [ox + sg.tx * k, oy + sg.ty * k, sg.w * k, sg.h * k];
+      this.goal(x, y, w, h, bu, blink, P.violet, P.lavender);
+      this.place(this.blip('beacon', stage === 'on' && blink ? P.white : P.lavender, P.ink), Math.round(x + w / 2), Math.round(y + h / 2), bu, W, H);
+    }
+
     // Cache / vault beacons; an inbound cache's spot flashes (§13.2).
     for (const pk of view.pickups) {
       if (!pk.beacon && !pk.relic) continue;
@@ -388,10 +397,10 @@ export class TacticalView {
     layer.end();
   }
 
-  /** A place of yours to reach: an aqua box with a blinking frame 2 px out. */
-  private goal(x: number, y: number, w: number, h: number, bu: number, blink: boolean): void {
-    this.outline(x, y, w, h, P.aqua);
-    if (blink) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, P.aquaLight);
+  /** A place to reach, of yours in aqua: a box with a blinking frame 2 px out. */
+  private goal(x: number, y: number, w: number, h: number, bu: number, blink: boolean, color: number = P.aqua, light: number = P.aquaLight): void {
+    this.outline(x, y, w, h, color);
+    if (blink) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, light);
   }
 
   /** Dots from (x0, y0) to (x1, y1) (screen px) that march as `step` grows; only the ones on screen. */

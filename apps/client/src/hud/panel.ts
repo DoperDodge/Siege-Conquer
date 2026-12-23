@@ -46,6 +46,8 @@ export const INK = {
   bad: P.salmon,
   warn: P.amber,
   info: P.sky,
+  /** An Overcharge Surge, as it is marked on the map. */
+  surge: P.lavender,
   shadow: P.ink,
 } as const;
 

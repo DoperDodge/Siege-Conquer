@@ -451,6 +451,12 @@ export const EXILE = {
   salvageReward: { steel: 300, circuits: 100 } as Partial<Record<MaterialId, number>>,
   cutoffSec: { S: 1800, M: 1800, L: 2700, XL: 3600 } as Record<SizeClass, number>,
 };
+/**
+ * Overcharge Surges (EXT, docs/IDEAS.md #1, D-BR-32): the first one is announced this long after Weapons Free, starts
+ * `warnSec` later and lasts `lastSec`; meanwhile that Derrick pays `payMult` times as much ($2,700 in all, about what a
+ * cache holds). With the usual 5:00 of grace they fall between the cache waves of Small and Medium maps.
+ */
+export const SURGE = { firstSec: 180, everySec: 240, warnSec: 30, lastSec: 90, payMult: 5 };
 export const MOST_WANTED = { startSec: 720, intervalSec: 480, minAlive: 4, revealSec: 15, bountyMult: 1.5, bountyDurationSec: 180 };
 export const BATTLE_SMOKE = { damageThreshold: 1500, areaTiles: 12, windowSec: 8, fuzzTiles: 5, markerSec: 20, checkEveryTicks: 10 };
 /** Post-match stats sampling (§3.3): income/army history and map control every 10 s; a territory frame for the

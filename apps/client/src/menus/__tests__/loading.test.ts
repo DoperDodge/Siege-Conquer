@@ -47,18 +47,22 @@ describe('the loading screen', () => {
       expect(wrapText(tip.toUpperCase(), 160, FONT_5x7).length, tip).toBeLessThanOrEqual(5);
       for (const ch of tip.toUpperCase()) expect(ch === ' ' || FONT_5x7.glyphs.has(ch.codePointAt(0)!), `${ch} in "${tip}"`).toBe(true);
     }
-    const bare: Partial<LobbySettings> = { orbitalCaches: 'off', exileProtocol: false, battleSmoke: false, graceSec: 0, skipDrop: true };
-    const classic = new Set<string>();
-    for (let seed = 0; seed < 200; seed++) classic.add(loadingTip(info({ seed, settings: bare })));
-    expect([...classic].filter((t) => /cache|derelict|smoke|hurt each other|locked in/i.test(t))).toEqual([]);
-    expect(classic.size).toBeGreaterThan(4);
+    const tips = (settings: Partial<LobbySettings>) => {
+      const all = new Set<string>();
+      for (let seed = 0; seed < 200; seed++) all.add(loadingTip(info({ seed, settings })));
+      return [...all];
+    };
+    const bare = tips({ orbitalCaches: 'off', surges: false, exileProtocol: false, battleSmoke: false, graceSec: 0, skipDrop: true });
+    expect(bare.filter((t) => /cache|surg|derelict|smoke|hurt each other|locked in/i.test(t))).toEqual([]);
+    expect(bare.length).toBeGreaterThan(4);
+    // Classic Conquest and Duels have none of the battle-royale extras, whatever their switches say (§14.1).
+    expect([...seen].filter((t) => /cache|surg|vault|smoke/i.test(t))).toHaveLength(4);
+    for (const mode of ['classic', 'duel'] as const) expect(tips({ mode }).filter((t) => /cache|surg|vault|smoke/i.test(t)), mode).toEqual([]);
     // The Iron Caravan drives; its Core never takes off (§13.8).
     const caravan = info().players.map((p) => ({ ...p, faction: 'iron_caravan' as const }));
     for (let seed = 0; seed < 200; seed++) expect(loadingTip(info({ seed, players: caravan }))).not.toMatch(/take off/);
     expect([...seen].some((t) => /take off/.test(t))).toBe(true);
     // The numbers are the match's own.
-    const long = new Set<string>();
-    for (let seed = 0; seed < 200; seed++) long.add(loadingTip(info({ seed, settings: { graceSec: 480 } })));
-    expect([...long].some((t) => t.includes('8:00'))).toBe(true);
+    expect(tips({ graceSec: 480 }).some((t) => t.includes('8:00'))).toBe(true);
   });
 });

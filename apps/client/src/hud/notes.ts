@@ -1,12 +1,13 @@
 // What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
-// Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3). Short for the selection panel, in full for the
-// info card.
-import { DEFENSES, MASS_DRIVER } from '@fallpoint/shared';
+// Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and what a Derrick pays during a surge, whoever has
+// it (docs/IDEAS.md #1). Short for the selection panel, in full for the info card.
+import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE } from '@fallpoint/shared';
 import type { StructureView } from '@fallpoint/shared/net/index';
 import { barrierTrouble } from '../game/barriers';
+import { surgeStage } from '../game/br';
 import type { GameClient } from '../game/client';
 import { driverState, holdings } from '../game/drivers';
-import { fmtInt } from './model';
+import { fmtClock, fmtInt } from './model';
 import { INK } from './panel';
 import { textWidth } from './text';
 
@@ -48,9 +49,21 @@ function driverNote(client: GameClient, s: StructureView): Note | null {
   return { text: next, full: !mat ? way : `${way}. NEXT: ${ready ? mat : next}`, color: INK.info };
 }
 
+function surgeNote(client: GameClient, s: StructureView): Note | null {
+  const v = client.view;
+  const g = v?.you.surge;
+  if (!v || !g || g.tx !== s.tx || g.ty !== s.ty) return null;
+  const stage = surgeStage(g, v.tick);
+  if (!stage) return null;
+  const left = (tick: number) => fmtClock(Math.ceil((tick - v.tick) / TICK_RATE));
+  const pay = `PAYS $${ECON.derrickPerSec * SURGE.payMult}/S`;
+  if (stage === 'soon') return { text: `SURGE IN ${left(g.from)}`, full: `POWER SURGE IN ${left(g.from)}: ${pay} FOR ${fmtClock((g.until - g.from) / TICK_RATE)}`, color: INK.surge };
+  return { text: `${pay}: ${left(g.until)}`, full: `POWER SURGE: ${pay} FOR ANOTHER ${left(g.until)}`, color: INK.surge };
+}
+
 /** What is worth knowing about `s`, or null. */
 export function buildingNote(client: GameClient, s: StructureView): Note | null {
-  return barrierNote(client, s) ?? driverNote(client, s);
+  return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s);
 }
 
 /** "HOLDS 120 IRON, 30 COPPER" for a building on an isolated Grid of yours, else ''. Within `w` px: the rest is counted. */

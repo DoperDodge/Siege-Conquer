@@ -1,7 +1,7 @@
 // Battle-royale display rules shared by the world view, the Tactical View and the radar (§6.2, §13.1, §13.2, §13.6,
 // §13.7). Pure functions of the view: how bright a Locator ping is and its sonar echo, Deep Scan army pips, which
-// Cores are revealed and why, a cache's mini drop, Battle Smoke fading, and the colorblind pattern markers (§18.9)
-// that stand in for a faction emblem at a ping's centre (D-CLIENT-27).
+// Cores are revealed and why, a cache's mini drop, the stage of a surge, Battle Smoke fading, and the colorblind
+// pattern markers (§18.9) that stand in for a faction emblem at a ping's centre (D-CLIENT-27).
 import { LOCATOR, TICK_MS, TICK_RATE } from '@fallpoint/shared';
 import type { PickupView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
 
@@ -82,6 +82,13 @@ export function cacheDropHeight(landTick: number, rt: number): number {
   return Math.round(MINI_DROP_H * (1 - p * p));
 }
 
+// ------------------------------------------------------------------------------------------ Overcharge Surges (docs/IDEAS.md #1)
+/** Is the Derrick of a surge about to pay more ('soon') or doing so ('on') at this tick? Null without one. */
+export function surgeStage(g: PrivateState['surge'], tick: number): 'soon' | 'on' | null {
+  if (!g || tick >= g.until) return null;
+  return tick < g.from ? 'soon' : 'on';
+}
+
 // ------------------------------------------------------------------------------------------ Battle Smoke (§13.7)
 /** Smoke markers thin out over their last SMOKE_FADE_TICKS. */
 export const SMOKE_FADE_TICKS = 5 * TICK_RATE;
@@ -114,6 +121,9 @@ export const MARKER_GLYPHS: readonly (readonly string[])[] = [
 
 /** "!" for superweapon detections. */
 export const THREAT_GLYPH: readonly string[] = ['..#..', '..#..', '..#..', '.....', '..#..'];
+
+/** Lightning for an Overcharge Surge (5×7). */
+export const BOLT_GLYPH: readonly string[] = ['...#.', '..##.', '.##..', '#####', '..##.', '.##..', '.#...'];
 
 /** "$" for a Most Wanted bounty (5×7). */
 export const BOUNTY_GLYPH: readonly string[] = ['..#..', '.####', '#.#..', '.###.', '..#.#', '####.', '..#..'];

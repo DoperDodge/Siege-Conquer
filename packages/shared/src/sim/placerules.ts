@@ -21,6 +21,11 @@ export function needsGrid(d: StructureDef): boolean {
   return !!(d.powerUse || d.extractor || d.crafter || d.storage || d.powerGen || d.batteryPU || d.waterStorage || d.produces);
 }
 
+/** Is it worse off without the Main Grid? What needs the Grid is, and the nodes others hang on; not a wall or a Derrick. */
+export function missesGrid(d: StructureDef): boolean {
+  return needsGrid(d) || !!d.node;
+}
+
 /** Does it carry the Grid (§8.5)? Everything but walls, landmines and field works. */
 export function conducts(d: StructureDef): boolean {
   return !d.flags?.some((f) => f === 'wall' || f === 'landmine' || f === 'fieldWork');

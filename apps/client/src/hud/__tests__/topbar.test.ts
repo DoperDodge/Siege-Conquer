@@ -1,14 +1,17 @@
-// Top bar (§18.5): battle-royale countdowns (Exposure, Orbital Caches) and the fit rule that leaves out the least
+// Top bar (§18.5): battle-royale countdowns (Exposure, Orbital Caches, surges) and the fit rule that leaves out the least
 // important timers when the bar runs out of room (phones).
 import '@fallpoint/shared';
 import { defaultSettings, type LobbySettings } from '@fallpoint/shared';
 import type { MatchInfo, PickupView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { HudCtx } from '../context';
+import { INK } from '../panel';
 import { textWidth } from '../text';
 import { TopText, brCountdowns, segmentsWidth } from '../topbar';
 
 const TOUCHDOWN = 652;
+/** No countdown at all. */
+const NONE = { exposure: -1, cache: -1, airborne: false, surge: -1, surging: false };
 
 function info(o: Partial<LobbySettings> = {}): MatchInfo {
   return { mapId: 'scrapyard_bowl', settings: defaultSettings({ mapId: 'scrapyard_bowl', ...o }) } as unknown as MatchInfo;
@@ -31,9 +34,9 @@ function view(tick: number, o: Partial<ViewSnapshot> = {}, you: Partial<PrivateS
 describe('battle-royale countdowns (§18.5)', () => {
   it('nothing before touchdown or after the match', () => {
     for (const phase of ['drop', 'landing', 'ended'] as const) {
-      expect(brCountdowns(info({ exposure: true }), view(100, { phase }))).toEqual({ exposure: -1, cache: -1, airborne: false });
+      expect(brCountdowns(info({ exposure: true }), view(100, { phase }))).toEqual(NONE);
     }
-    expect(brCountdowns(null, view(1000))).toEqual({ exposure: -1, cache: -1, airborne: false });
+    expect(brCountdowns(null, view(1000))).toEqual(NONE);
   });
 
   it('Exposure counts down from touchdown to the map’s time (Bowl: 30:00), then reads 0', () => {
@@ -47,13 +50,23 @@ describe('battle-royale countdowns (§18.5)', () => {
 
   it('the next cache wave lands at 6:45 after touchdown, then every 4:00 (Bowl, normal)', () => {
     const first = TOUCHDOWN + (360 + 45) * 20;
-    expect(brCountdowns(info(), view(TOUCHDOWN))).toEqual({ exposure: -1, cache: 405, airborne: false });
+    expect(brCountdowns(info(), view(TOUCHDOWN))).toEqual({ ...NONE, cache: 405 });
     expect(brCountdowns(info(), view(first + 1)).cache).toBe(240);
     // Announced: the airborne cache's own landing tick wins (and the timer turns bright).
-    expect(brCountdowns(info(), view(first - 100, { pickups: [cache(1, first - 30), cache(2, first - 60)] }))).toEqual({ exposure: -1, cache: 2, airborne: true });
+    expect(brCountdowns(info(), view(first - 100, { pickups: [cache(1, first - 30), cache(2, first - 60)] }))).toEqual({ ...NONE, cache: 2, airborne: true });
     // Landed caches don't count.
     expect(brCountdowns(info(), view(first + 1, { pickups: [cache(1, first)] })).airborne).toBe(false);
     expect(brCountdowns(info({ orbitalCaches: 'off' }), view(TOUCHDOWN)).cache).toBe(-1);
+  });
+
+  it('an Overcharge Surge counts down to its start, then to its end', () => {
+    const from = 20_000;
+    const surge = { tx: 10, ty: 47, w: 2, h: 2, from, until: from + 1800 };
+    const at = (tick: number) => {
+      const { surge: sec, surging } = brCountdowns(info(), view(tick, {}, { surge }));
+      return [sec, surging];
+    };
+    expect([at(from - 600), at(from - 1), at(from), at(from + 1799), at(from + 1800)]).toEqual([[30, false], [1, false], [90, true], [1, true], [-1, false]]);
   });
 });
 
@@ -79,6 +92,19 @@ describe('top bar fit', () => {
     // 20 652 ticks = 17:12; the next wave after 8 752 + 2·4 800 lands at 23 152 (2:05 away).
     expect(t.text.text).toBe('17:12  EXPOSURE IN 13:20  1 ALIVE  LOC 1:40  CACHE 2:05  SW 3:20  CHRONO 0:10  NANITE 0:20');
     expect(t.update()).toBe(false); // nothing changed
+  });
+
+  it('says when a surge starts, and how long it lasts once it has, in the colour of its mark on the map', () => {
+    const from = TOUCHDOWN + 20 * 1000;
+    const text = (tick: number) => {
+      const t = top(view(tick, {}, { surge: { tx: 10, ty: 47, w: 2, h: 2, from, until: from + 1800 } }), info({ orbitalCaches: 'off' }));
+      t.update();
+      expect(t.text['segs']!.find((s) => s.text.includes('SURGE'))?.color ?? INK.surge).toBe(INK.surge);
+      return t.text.text;
+    };
+    expect(text(from - 24 * 20)).toMatch(/ {2}SURGE IN 0:24$/);
+    expect(text(from + 18 * 20)).toMatch(/ {2}SURGE 1:12$/);
+    expect(text(from + 1800)).not.toContain('SURGE');
   });
 
   it('leaves out the least important timers first (cache countdown, Nanite, Chrono, Locator; the superweapon last)', () => {

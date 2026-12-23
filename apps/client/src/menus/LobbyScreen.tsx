@@ -25,7 +25,7 @@ import {
   maxPlayersOptions,
   modeName,
   nextFreeColor,
-  settingRows,
+  rowsFor,
   slotLabel,
   slotTags,
   takenFactions,
@@ -249,13 +249,13 @@ function MapPanel({ lobby }: { lobby: LobbyState }) {
 
 function SettingsPanel({ lobby, editable, onChange }: { lobby: LobbyState; editable: boolean; onChange: (s: Partial<LobbySettings>) => void }) {
   const s = lobby.settings;
-  const rows = settingRows();
+  const rows = rowsFor(s);
   if (!editable) {
     const lines: [string, string][] = [
       ['Mode', modeName(s.mode)],
       ['Map', mapName(s.mapId)],
       ['Max players', String(s.maxPlayers)],
-      ...rows.filter((r) => r.key !== 'spectatorDelaySec' || s.spectators).map((r): [string, string] => [r.label, r.format(s[r.key])]),
+      ...rows.map((r): [string, string] => [r.label, r.format(s[r.key])]),
     ];
     return (
       <div className="fp-settings">
@@ -277,8 +277,6 @@ function SettingsPanel({ lobby, editable, onChange }: { lobby: LobbyState; edita
       <OptionRow label="Map" value={s.mapId} options={lobbyMapIds()} format={mapName} onChange={(mapId) => onChange({ mapId })} />
       {s.mode !== 'duel' && <OptionRow label="Max players" value={s.maxPlayers} options={playerOptions} onChange={(maxPlayers) => onChange({ maxPlayers })} />}
       {rows.map((r) => {
-        if (r.key === 'spectatorDelaySec' && !s.spectators) return null;
-        if (r.locked?.(s)) return null;
         const opts = r.options.includes(s[r.key]) ? r.options : [s[r.key], ...r.options];
         return <OptionRow key={r.key} label={r.label} value={s[r.key] as unknown} options={opts} format={r.format} onChange={(v) => onChange({ [r.key]: v } as Partial<LobbySettings>)} />;
       })}

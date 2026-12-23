@@ -581,6 +581,8 @@ export interface World {
   /** Battle Smoke markers (§13.7): x, y fuzzed (what players see), cx, cy the fight's true center. */
   smokeMarkers: { x: number; y: number; cx: number; cy: number; untilTick: number }[];
   exposure: boolean;
+  /** The Overcharge Surge announced or under way (royale/surge.ts): a Derrick, and from which tick until which. */
+  surge: { site: number; from: number; until: number } | null;
   /**
    * Conquest timelapse (§3.3, §13.1): at touchdown, every 30 s and at the end, who holds each cell of a coarse
    * grid (`cell`×`cell` tiles, `w`×`h` cells, at most 128 a side). A frame is run-length encoded as

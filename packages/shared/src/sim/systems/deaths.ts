@@ -18,7 +18,7 @@ import { bountyPct, netWorthMilli, worths } from '../royale/wanted';
 import { brExtrasEnabled } from '../settings';
 import { areEnemies, emit, removeStructure, removeUnit, vox } from '../world';
 import { addRebuildGhost } from './construction';
-import { eliminate } from './matchflow';
+import { eliminate, freeSite } from './matchflow';
 
 const MILLI = 1000;
 
@@ -217,9 +217,8 @@ function commanderDied(world: World, p: Player, u: Unit, _credit: Credit): void 
 function structureDied(world: World, s: Structure): void {
   const d = structureDef(s.def);
   const credit = creditOf(world, s);
-  // Neutral map sites (derricks, vaults, relic sites...) are never destroyed in M1; royale owns their rules (M3).
-  if (d.hidden && s.owner < 0 && s.def !== 'core') {
-    s.hp = 1;
+  if (s.site) {
+    siteFell(world, s, credit);
     return;
   }
   if (s.def === 'core' && s.owner >= 0) {
@@ -254,6 +253,22 @@ function structureDied(world: World, s: Structure): void {
     emit(world, { t: 'fx', id: 'collapse', x: s.x, y: s.y, owner: s.owner, r: Math.max(s.w, s.h) });
   }
   removeStructure(world, s);
+}
+
+/** The map's sites (Derricks, Comms Towers...) are there to change hands (§13.1): shot down, one is nobody's again (D-BR-33). */
+function siteFell(world: World, s: Structure, credit: Credit): void {
+  const old = s.owner;
+  if (old < 0) {
+    s.hp = 1;
+    return;
+  }
+  creditKill(world, credit, s);
+  world.players[old].stats.structuresLost++;
+  alertOnce(world, old, 'Structure lost.', 'structure_lost', s.x, s.y, 10);
+  emit(world, { t: 'kill', killer: credit.owner, victim: old, what: s.def });
+  emit(world, { t: 'fx', id: 'collapse', x: s.x, y: s.y, owner: old, r: Math.max(s.w, s.h) });
+  s.hp = s.maxHp >> 1;
+  freeSite(world, s);
 }
 
 /**

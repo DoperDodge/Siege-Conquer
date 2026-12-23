@@ -2,7 +2,7 @@
 // Derricks, and the commander's own trips to Core Vaults.
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS } from '../../data/ai';
-import { CACHES, RELIC_SITE } from '../../data/constants';
+import { CACHES, RELIC_SITE, SURGE } from '../../data/constants';
 import type { FactionId } from '../../data/types';
 import { MILLI, SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { spawnCache, spawnRelicPickup, spawnVault, VAULT_BEACON_SEC } from '../../sim/pickups';
@@ -10,7 +10,7 @@ import type { Sim } from '../../sim/sim';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { SimEvent, Structure, World } from '../../sim/types';
 import { removeStructure, spawnUnit } from '../../sim/world';
-import { benchCommander, collect, commander, core, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { benchCommander, collect, commander, core, moveCore, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { armyValue } from '../army';
 import { newErrands, updateKnown, type Errands } from '../errands';
 import { army, botSim, peek } from './helpers';
@@ -263,6 +263,126 @@ describe('Engineers', () => {
     run(sim, 20 * T);
     expect(eng.hp).toBeGreaterThan(0);
     expect(tiles(eng, c)).toBeLessThan(AI.gatherTiles + 2);
+  });
+});
+
+describe('Overcharge Surges', () => {
+  /** P0's bot with 8 riflemen and 2 tanks at home (too few for a wave), 20 tiles from a Derrick that is about to surge. */
+  function surge(owner = -1, engineer = true) {
+    const s = botSim('normal', 0, { ...three, keepNeutrals: true, cores: [[52, 112], [190, 190], [190, 60]] });
+    const w = s.sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    const c = core(s.sim, 0);
+    const wells = errands(s.bot).sites.filter((q) => q.type === 'derrick').sort((a, b) => tiles(a, c) - tiles(b, c));
+    for (const d of wells.slice(1)) removeStructure(w, w.structures.get(d.id)!); // the others are out of this test
+    errands(s.bot).sites = [wells[0]];
+    const well = w.structures.get(wells[0].id)!;
+    well.owner = owner;
+    const units = [...army(s.sim, 0, 'rifleman', 8, c.tx + 8, c.ty + 6), ...army(s.sim, 0, 'battle_tank', 2, c.tx + 8, c.ty + 9)];
+    const eng = engineer ? spawnUnit(w, 'engineer', 0, 0, 0) : null;
+    if (eng) placeUnit(eng, c.tx + 2, c.ty + 7);
+    w.timers.surgeNext = 1e9;
+    w.surge = { site: well.id, from: w.tick + SURGE.warnSec * T, until: w.tick + (SURGE.warnSec + SURGE.lastSec) * T };
+    return { ...s, w, c, well, units, eng, end: w.surge.until, squad: () => errands(s.bot).list.find((e) => e.kind === 'surge') };
+  }
+
+  it('part of the army and an Engineer go for a free one, hold it while it pays and come home', () => {
+    const { sim, w, c, well, units, eng, end, squad } = surge();
+    run(sim, 3 * BOT_LEVELS.normal.thinkTicks);
+    const e = squad()!;
+    expect(e).toMatchObject({ target: well.id });
+    expect(e.units).toContain(eng!.id);
+    const troops = units.filter((u) => e.units.includes(u.id));
+    expect(armyValue(w, w.players[0], troops)).toBeGreaterThanOrEqual(AI.squadMin);
+    expect(troops.length).toBeLessThan(units.length);
+    run(sim, SURGE.warnSec * T);
+    expect(well.owner).toBe(0);
+    expect(w.units.has(eng!.id)).toBe(false); // spent on it
+    while (w.tick < end - 2) {
+      sim.step();
+      if (w.tick % T === 0) for (const u of troops) expect(tiles(u, well), u.def).toBeLessThan(9);
+    }
+    run(sim, 10 * T);
+    expect(squad()).toBeUndefined();
+    for (const u of troops) expect(tiles(u, c), u.def).toBeLessThan(AI.musterTiles);
+  });
+
+  it('they shoot up an enemy\'s until the Engineer can take it; he keeps out of the fight', () => {
+    const { sim, w, well, eng, end } = surge(1);
+    const guards = army(sim, 1, 'rifleman', 2, well.tx - 4, well.ty);
+    while (w.tick < end && well.owner !== 0) {
+      sim.step();
+      if (guards.some((u) => u.hp > 0)) expect(tiles(eng!, well)).toBeGreaterThan(5);
+    }
+    expect(well.owner).toBe(0);
+    expect(guards.every((u) => u.hp <= 0)).toBe(true);
+    expect((end - w.tick) / T).toBeGreaterThan(20);
+    expect(well.hp * 100).toBeGreaterThan(well.maxHp * 30); // not shot to pieces
+  });
+
+  it('they guard their own, without the Engineer', () => {
+    const { sim, w, well, units, end, squad } = surge(0);
+    run(sim, SURGE.warnSec * T);
+    const e = squad()!;
+    const troops = units.filter((u) => e.units.includes(u.id));
+    expect(e.units).toEqual(troops.map((u) => u.id));
+    for (const u of troops) expect(tiles(u, well), u.def).toBeLessThan(9);
+    const raid = army(sim, 1, 'rifleman', 2, well.tx + 8, well.ty + 6);
+    sim.command(1, { t: 'move', units: raid.map((u) => u.id), x: well.x, y: well.y, attackMove: true });
+    run(sim, 20 * T);
+    expect(raid.every((u) => u.hp <= 0)).toBe(true);
+    expect([well.owner, w.tick < end]).toEqual([0, true]);
+  });
+
+  it('trains an Engineer for it if there is none', () => {
+    const { sim, w, c, well, end } = surge(1, false);
+    rich(w, 0);
+    wire(w, placeBuilt(w, 'barracks', 0, c.tx + 6, c.ty));
+    while (w.tick < end && well.owner !== 0) sim.step();
+    expect(well.owner).toBe(0);
+  });
+
+  it('gives this one up for good when it meets a clearly stronger force', () => {
+    const { sim, bot, w, well, units, end, squad } = surge(1);
+    army(sim, 1, 'battle_tank', 6, well.tx - 3, well.ty + 3).forEach((u) => (u.stance = 'hold'));
+    run(sim, 3 * BOT_LEVELS.normal.thinkTicks);
+    expect(squad()).toBeDefined();
+    while (w.tick < end && squad()) sim.step();
+    expect(w.tick).toBeLessThan(end - 60 * T);
+    while (w.tick < end) {
+      sim.step();
+      expect(squad()).toBeUndefined();
+    }
+    expect(units.filter((u) => u.hp > 0).length).toBeGreaterThanOrEqual(units.length - 3);
+    expect(errands(bot).list).toHaveLength(0);
+  });
+
+  it('leaves one far from home alone, and one that is nearly over', () => {
+    const far = surge();
+    const site = errands(far.bot).sites[0];
+    const { w, well, c } = far;
+    for (const u of far.units) u.stance = 'hold';
+    moveCore(w, 0, site.tx + AI.surgeTiles, site.ty);
+    expect(tiles(c, well)).toBeGreaterThan(AI.surgeTiles);
+    const late = surge();
+    late.w.surge!.until = late.w.tick + 35 * T;
+    for (const s of [far, late]) {
+      for (let i = 0; i < 10; i++) {
+        run(s.sim, 10);
+        expect(s.squad()).toBeUndefined();
+      }
+    }
+  });
+
+  it('runs home when the base needs it', () => {
+    const { sim, w, c, squad } = surge(0);
+    run(sim, 10 * T);
+    expect(squad()).toBeDefined();
+    army(sim, 1, 'battle_tank', 4, c.tx - 9, c.ty + 1);
+    see(w);
+    run(sim, 3 * BOT_LEVELS.normal.thinkTicks);
+    expect(squad()).toBeUndefined();
   });
 });
 

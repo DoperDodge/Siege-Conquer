@@ -9,6 +9,7 @@ import type { MatchInfo, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { nextCacheLandingTick } from '@fallpoint/shared/sim/royale/caches';
 import { exposureAtSec } from '@fallpoint/shared/sim/royale/exposure';
 import { P } from '@fallpoint/shared/data/palette';
+import { surgeStage } from '../game/br';
 import type { HudCtx } from './context';
 import type { ControlRects, DesktopLayout } from './layout';
 import { aliveCount, fmtClock, secondsUntil } from './model';
@@ -56,10 +57,11 @@ export function composeRows(rows: readonly (readonly TextSegment[])[], out: Text
 
 /**
  * Battle-royale countdowns for the top bar (§18.5), seconds (−1 = none): Exposure (0 once it hit, §13.1), the next
- * Orbital Cache landing (an announced wave's own tick, else the lobby's schedule, §13.2; `airborne` once announced).
+ * Orbital Cache landing (an announced wave's own tick, else the lobby's schedule, §13.2; `airborne` once announced), and
+ * the Overcharge Surge (docs/IDEAS.md #1): until it starts, or until it ends once it is `surging`.
  */
-export function brCountdowns(info: MatchInfo | null, v: ViewSnapshot): { exposure: number; cache: number; airborne: boolean } {
-  const out = { exposure: -1, cache: -1, airborne: false };
+export function brCountdowns(info: MatchInfo | null, v: ViewSnapshot): { exposure: number; cache: number; airborne: boolean; surge: number; surging: boolean } {
+  const out = { exposure: -1, cache: -1, airborne: false, surge: -1, surging: false };
   if (!info || (v.phase !== 'grace' && v.phase !== 'live')) return out;
   const def = hasMapDef(info.mapId) ? mapDef(info.mapId) : null;
   if (info.settings.exposure && def) out.exposure = v.exposure ? 0 : secondsUntil(v.touchdownTick + exposureAtSec(def) * TICK_RATE, v.tick);
@@ -70,14 +72,20 @@ export function brCountdowns(info: MatchInfo | null, v: ViewSnapshot): { exposur
   out.airborne = land >= 0;
   if (land < 0 && def) land = nextCacheLandingTick(info.settings, def, v.touchdownTick, v.tick);
   out.cache = land >= 0 ? secondsUntil(land, v.tick) : -1;
+  const g = v.you.surge;
+  const stage = surgeStage(g, v.tick);
+  if (g && stage) {
+    out.surging = stage === 'on';
+    out.surge = secondsUntil(out.surging ? g.until : g.from, v.tick);
+  }
   return out;
 }
 
 /** Top-bar text as coloured segments; rebuilt only when one of its numbers changes. */
 export class TopText {
   readonly text: PixelText;
-  private readonly vals = new Float64Array(18).fill(NaN);
-  private readonly next = new Float64Array(18);
+  private readonly vals = new Float64Array(20).fill(NaN);
+  private readonly next = new Float64Array(20);
   private readonly segs: TextSegment[] = [];
   private readonly timers: TopTimer[] = [];
   private maxW = Infinity;
@@ -141,6 +149,8 @@ export class TopText {
     next[15] = chrono;
     next[16] = nanite;
     next[17] = this.maxW;
+    next[18] = br.surge;
+    next[19] = br.surging ? 1 : 0;
     let changed = false;
     for (let i = 0; i < next.length; i++) {
       if (this.vals[i] !== next[i]) {
@@ -180,6 +190,7 @@ export class TopText {
     timers.length = 0;
     if (loc >= 0) timers.push({ text: you.locatorPaused ? `LOC HOLD ${fmtClock(loc)}` : `LOC ${fmtClock(loc)}`, color: you.locatorPaused ? INK.warn : INK.info, prio: 4 });
     if (br.cache >= 0) timers.push({ text: `CACHE ${fmtClock(br.cache)}`, color: br.airborne ? INK.accent : INK.dim, prio: br.airborne ? 3 : 1 });
+    if (br.surge >= 0) timers.push({ text: `SURGE ${br.surging ? '' : 'IN '}${fmtClock(br.surge)}`, color: INK.surge, prio: 3 });
     if (sw >= 0) timers.push({ text: sw > 0 ? `SW ${fmtClock(sw)}` : 'SW READY', color: sw > 0 ? INK.warn : INK.bad, prio: 5 });
     if (chrono >= 0) timers.push({ text: `CHRONO ${fmtClock(chrono)}`, color: INK.good, prio: 2 });
     if (nanite >= 0) timers.push({ text: `NANITE ${fmtClock(nanite)}`, color: INK.good, prio: 2 });

@@ -38,7 +38,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 14;
+export const VIEW_VERSION = 15;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -441,6 +441,9 @@ export interface PrivateState {
   sweepReadyTick: number;
   /** Battle Smoke markers everyone sees (§13.7), fuzzed positions in sub-units. */
   smoke: { x: number; y: number; untilTick: number }[];
+  /** The Overcharge Surge announced or under way (docs/IDEAS.md #1), everybody's: the Derrick's tiles, from which tick
+   *  until which it pays more. Whose it is, everybody has to see for themselves. */
+  surge: { tx: number; ty: number; w: number; h: number; from: number; until: number } | null;
   /** Grace Veils (§5.1): your team's, and those whose edge it has seen. Centres in sub-units; the radius is
    *  `MatchInfo.coreRadius`. Empty outside the grace period. */
   veils: { owner: number; x: number; y: number }[];
@@ -1340,6 +1343,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     locatorPaused: locatorStalled(world, p),
     sweepReadyTick: p.abilityReady.sweep ?? 0,
     smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
+    surge: surgeView(world),
     veils: shownVeils(world, p.team),
     beams: shownBeams(world, state.scratch),
     outposts: outposts(world, p.id),
@@ -1357,6 +1361,12 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     summary: world.phase === 'ended' ? summaryOf(world) : null,
     spectate: null,
   };
+}
+
+function surgeView(world: World): PrivateState['surge'] {
+  const g = world.surge;
+  const s = g && world.structures.get(g.site);
+  return s ? { tx: s.tx, ty: s.ty, w: s.w, h: s.h, from: g.from, until: g.until } : null;
 }
 
 function outposts(world: World, pid: number): OutpostView[] {

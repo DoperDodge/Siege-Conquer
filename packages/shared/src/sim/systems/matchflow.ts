@@ -283,9 +283,20 @@ export function aliveTeams(world: World): Set<number> {
   return t;
 }
 
+/** A captured site of the map is nobody's again, for whoever sends the next Engineer. */
+export function freeSite(world: World, s: Structure): void {
+  const old = s.owner;
+  s.owner = NEUTRAL;
+  s.capture = null;
+  s.targetId = 0;
+  s.repairing = false;
+  s.damageLog = [];
+  markStructuresChanged(world, old);
+}
+
 /**
  * The player's base goes down with their Core (§13.4, §13.5): plans and unfinished construction vanish, finished
- * structures turn Derelict (neutral; commanders salvage them, Engineers capture them).
+ * structures turn Derelict (neutral; commanders salvage them, Engineers capture them), captured sites go back to the map.
  */
 export function abandonBase(world: World, pid: number): void {
   const p = world.players[pid];
@@ -294,7 +305,8 @@ export function abandonBase(world: World, pid: number): void {
   for (const s of doomed) removeStructure(world, s);
   p.coreUpgrade = null;
   for (const s of world.structures.values()) {
-    if (s.owner === pid && s.def !== 'core') {
+    if (s.owner === pid && s.site) freeSite(world, s);
+    else if (s.owner === pid && s.def !== 'core') {
       s.owner = NEUTRAL;
       s.derelict = true;
       s.linked = true;

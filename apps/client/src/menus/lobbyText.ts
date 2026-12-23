@@ -4,7 +4,7 @@ import { FACTIONS, FACTION_IDS, mapDef, type FactionId, type MapDef } from '@fal
 import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, lobbyMaps, MAX_PLAYERS_RANGE, maxPlayersFor, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
 import { paletteHex, PLAYER_RAMPS, rampById } from '@fallpoint/shared/data/palette';
 import type { LobbyFaction, LobbyRow, LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
-import type { GameMode, LobbySettings } from '@fallpoint/shared/sim/settings';
+import { brExtrasEnabled, type GameMode, type LobbySettings } from '@fallpoint/shared/sim/settings';
 
 /** Production builds talk to a production server, which offers only the real maps (no sandbox). */
 const PRODUCTION = import.meta.env?.PROD === true;
@@ -67,8 +67,8 @@ export interface SettingRow {
   label: string;
   options: readonly unknown[];
   format: (v: unknown) => string;
-  /** Shown but fixed by the mode (e.g. Duel is always 2 players, FFA). */
-  locked?: (s: LobbySettings) => boolean;
+  /** Left out where it changes nothing: the mode fixes it, or has no use for it (§14.1). */
+  unused?: (s: LobbySettings) => boolean;
 }
 
 const onOff = (v: unknown) => (v ? 'On' : 'Off');
@@ -76,6 +76,8 @@ const titled = (v: unknown) => {
   const s = String(v);
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
+/** Classic Conquest and Duels have none of the battle-royale extras (§3.2). */
+const classic = (s: LobbySettings) => !brExtrasEnabled(s);
 const TEAMS: Record<string, string> = { ffa: 'Free for all', '2s': 'Teams of 2', '3s': 'Teams of 3', '4s': 'Teams of 4', custom: 'Custom teams' };
 const INTEL: Record<string, string> = { hidden: 'Hidden', flares: 'Anonymous flares', full: 'Full' };
 const FOG: Record<string, string> = { standard: 'Standard', explored: 'Explored map', off: 'Off' };
@@ -93,16 +95,17 @@ const range = (lo: number, hi: number, step = 1): number[] => {
 export function settingRows(): SettingRow[] {
   const O = LOBBY_OPTIONS;
   return [
-    { key: 'teams', label: 'Teams', options: O.teams, format: (v) => TEAMS[v as string] ?? String(v), locked: (s) => s.mode === 'duel' },
+    { key: 'teams', label: 'Teams', options: O.teams, format: (v) => TEAMS[v as string] ?? String(v), unused: (s) => s.mode === 'duel' },
     { key: 'startingResources', label: 'Starting resources', options: O.startingResources, format: titled },
     { key: 'graceSec', label: 'Grace period', options: GRACE_STEPS_SEC, format: (v) => clock(v as number) },
     { key: 'locatorIntervalSec', label: 'Locator interval', options: range(LOCATOR_RANGE[0], LOCATOR_RANGE[1], 30), format: (v) => clock(v as number) },
     { key: 'exposure', label: 'Exposure', options: [false, true], format: onOff },
-    { key: 'orbitalCaches', label: 'Orbital Caches', options: O.orbitalCaches, format: titled },
+    { key: 'orbitalCaches', label: 'Orbital Caches', options: O.orbitalCaches, format: titled, unused: classic },
+    { key: 'surges', label: 'Power Surges', options: [false, true], format: onOff, unused: classic },
     { key: 'superweapons', label: 'Superweapons', options: [false, true], format: onOff },
     { key: 'exileProtocol', label: 'Exile Protocol', options: [false, true], format: onOff },
-    { key: 'mostWanted', label: 'Most Wanted', options: [false, true], format: onOff },
-    { key: 'battleSmoke', label: 'Battle Smoke', options: [false, true], format: onOff },
+    { key: 'mostWanted', label: 'Most Wanted', options: [false, true], format: onOff, unused: classic },
+    { key: 'battleSmoke', label: 'Battle Smoke', options: [false, true], format: onOff, unused: classic },
     { key: 'medals', label: 'Medals', options: [false, true], format: onOff },
     { key: 'dropIntel', label: 'Drop intel', options: O.dropIntel, format: (v) => INTEL[v as string] ?? String(v) },
     { key: 'uniqueFactions', label: 'Unique factions', options: [false, true], format: onOff },
@@ -111,12 +114,17 @@ export function settingRows(): SettingRow[] {
     { key: 'gameSpeed', label: 'Game speed', options: O.gameSpeed, format: (v) => `${(v as number).toFixed(2).replace(/0$/, '')}x` },
     { key: 'fillBots', label: 'Fill with bots', options: O.fillBots, format: titled },
     { key: 'spectators', label: 'Spectators', options: [false, true], format: onOff },
-    { key: 'spectatorDelaySec', label: 'Spectator delay', options: O.spectatorDelaySec, format: (v) => `${v as number} s` },
+    { key: 'spectatorDelaySec', label: 'Spectator delay', options: O.spectatorDelaySec, format: (v) => `${v as number} s`, unused: (s) => !s.spectators },
     { key: 'pausesPerPlayer', label: 'Pauses per player', options: range(PAUSES_RANGE[0], PAUSES_RANGE[1]), format: String },
     { key: 'caretakerMin', label: 'Caretaker AI after', options: O.caretakerMin, format: (v) => `${v as number} min` },
     { key: 'abandonMin', label: 'Abandon after', options: O.abandonMin, format: (v) => ((v as number) === 0 ? 'Never' : `${v as number} min`) },
     { key: 'visibility', label: 'Visibility', options: O.visibility, format: (v) => (v === 'private' ? 'Private (code only)' : 'Public') },
   ];
+}
+
+/** The rows that change something in a match with these settings. */
+export function rowsFor(s: LobbySettings): SettingRow[] {
+  return settingRows().filter((r) => !r.unused?.(s));
 }
 
 // ------------------------------------------------------------------------------------------ slots

@@ -23,6 +23,7 @@ import {
   pingBright,
   pingIsThreat,
   smokeStage,
+  surgeStage,
   type PingView,
 } from '../br';
 
@@ -92,6 +93,16 @@ describe('Orbital Cache mini drop (§13.2)', () => {
     }
     expect(cacheDropHeight(500, 500 - MINI_DROP_TICKS + 1)).toBeGreaterThan(MINI_DROP_H - 2); // a slow start
     expect(cacheDropHeight(500, 499)).toBeLessThan(MINI_DROP_H / 10);
+  });
+});
+
+describe('Overcharge Surges (D-BR-32)', () => {
+  it('are announced, then under way from the first tick that pays until the last', () => {
+    const g = { tx: 10, ty: 47, w: 2, h: 2, from: 600, until: 2400 };
+    expect(surgeStage(null, 100)).toBeNull();
+    expect([0, 599].map((t) => surgeStage(g, t))).toEqual(['soon', 'soon']);
+    expect([600, 2399].map((t) => surgeStage(g, t))).toEqual(['on', 'on']);
+    expect(surgeStage(g, 2400)).toBeNull();
   });
 });
 

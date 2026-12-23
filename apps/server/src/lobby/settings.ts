@@ -34,6 +34,7 @@ export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: b
   s.locatorIntervalSec = intIn(o.locatorIntervalSec, LOCATOR_RANGE, cur.locatorIntervalSec);
   s.exposure = bool(o.exposure, cur.exposure);
   s.orbitalCaches = pick(O.orbitalCaches, o.orbitalCaches, cur.orbitalCaches);
+  s.surges = bool(o.surges, cur.surges);
   s.superweapons = bool(o.superweapons, cur.superweapons);
   s.exileProtocol = bool(o.exileProtocol, cur.exileProtocol);
   s.mostWanted = bool(o.mostWanted, cur.mostWanted);

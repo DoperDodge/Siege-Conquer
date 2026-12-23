@@ -20,6 +20,7 @@ import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type Structure
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { selectionActions, type SelAction } from '../game/actions';
+import { cutOff } from '../game/drivers';
 import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
 import { actionTooltip, leadLine, type LeadLines } from './actions';
@@ -665,7 +666,7 @@ export class SelectionPanel {
       else if (own && flags & SF.OFF) add('OFF', INK.dim);
       else if (own && flags & SF.LOW_POWER) add('LOW POWER', INK.warn);
       else if (note) add(note.text, note.color);
-      else if (own && flags & SF.ISOLATED) add('ISOLATED', INK.warn);
+      else if (own && cutOff(st)) add('ISOLATED', INK.warn);
       if (own && flags & SF.STALLED) add('STALLED', INK.bad);
       if (own && flags & SF.PRIMARY) add('PRIMARY');
     }

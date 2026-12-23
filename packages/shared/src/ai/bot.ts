@@ -49,7 +49,7 @@ import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
 import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, isArmyDef, isGuardDef, rangeOn, type Sight, strength, turretDpsOn, turretWorth } from './army';
 import { coreTile, findSpot, nodeSpotToward, type Spot, spotOpen, type SpotQuery, type TileSet, withMargin } from './base';
-import { captureTarget, newErrands, pickJob, runErrands, updateKnown, type Crew, type Errands, type KnownPickup } from './errands';
+import { newErrands, pickJob, runErrands, updateKnown, wantsEngineer, type Crew, type Errands, type KnownPickup } from './errands';
 import { billFor, type Bill } from './growth';
 import { type Circle, type Fix, isExact, nearestSmoke, newIntel, pickFoe, searchPoint, updateIntel } from './intel';
 import { relicUse } from './relics';
@@ -1094,9 +1094,9 @@ export class Bot {
     if (refinery && this.countUnits(world, p, 'constructor_drone') < AI.drones && !produceBlocked(world, p, drone) && this.affordable(world, p, 'unit', drone, this.reserve(world, p))) {
       this.cmd({ t: 'produce', def: drone, count: 1 });
     }
-    // An Engineer for the Derrick near home: it pays for itself in about a minute.
+    // An Engineer for the Derrick near home (it pays for itself in about a minute), or for the squad at one that surges.
     const eng = factionUnitId(p.faction, 'engineer');
-    if (this.countUnits(world, p, 'engineer') === 0 && !produceBlocked(world, p, eng) && this.affordable(world, p, 'unit', eng) && captureTarget(this.crew(world, p), this.errands)) {
+    if (this.countUnits(world, p, 'engineer') === 0 && !produceBlocked(world, p, eng) && this.affordable(world, p, 'unit', eng) && wantsEngineer(this.crew(world, p), this.errands)) {
       this.cmd({ t: 'produce', def: eng, count: 1 });
     }
     if (this.oldVein && this.homeVein()) this.callHarvesters(world);

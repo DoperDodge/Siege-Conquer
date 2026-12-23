@@ -7,6 +7,7 @@
 import { factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { cutOff } from '../game/drivers';
 import { isPowerId, spcPowers } from '../game/powers';
 import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
@@ -228,7 +229,7 @@ export function entitySpec(ctx: HudCtx, x: UnitView | StructureView, isUnit: boo
     else if (s.state === 'building') lines.push({ text: `BUILDING ${Math.floor(s.progress / 10)}%`, color: INK.info });
     else if (s.state === 'selling') lines.push({ text: 'SELLING', color: INK.warn });
     if (own && s.flags & SF.LOW_POWER) lines.push({ text: 'LOW POWER', color: INK.warn });
-    if (own && s.flags & SF.ISOLATED) lines.push({ text: 'ISOLATED FROM THE GRID', color: INK.warn });
+    if (own && cutOff(s)) lines.push({ text: 'ISOLATED FROM THE GRID', color: INK.warn });
     const note = buildingNote(c, s);
     if (note) lines.push({ text: note.full, color: note.color });
     const holds = holdingsText(c, s);

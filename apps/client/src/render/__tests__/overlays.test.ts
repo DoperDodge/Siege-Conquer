@@ -2,6 +2,7 @@
 import '@fallpoint/shared';
 import { P } from '@fallpoint/shared/data/palette';
 import { allStructureDefs, allUnitDefs } from '@fallpoint/shared';
+import { SF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { PlacementState } from '../../game/state';
 import { OverlayLayer, bracketColor, bracketLen, buildAreaEdges, weaponRangePx } from '../overlays';
@@ -38,6 +39,23 @@ describe('buildAreaEdges', () => {
 
   it('returns nothing for an empty area', () => {
     expect(buildAreaEdges(new Uint8Array(16), 4, 4).length).toBe(0);
+  });
+});
+
+describe('the Grid overlay', () => {
+  it('outlines what is cut off from the Main Grid, not what has no use for it', () => {
+    const amber = (def: string, w: number) => {
+      const f = renderSetup(artFor([def], true));
+      f.push((v) => void v.structures.push({ ...v.structures.find((s) => s.def === 'barracks' && s.owner === 0)!, id: 80, def, tx: 30, ty: 30, w, h: w, gridId: 80, flags: SF.OWN | SF.ISOLATED }));
+      f.st.overlays.grid = true;
+      f.st.settings.reduceFlashing = true; // no blinking
+      f.rc.cull = { x0: -4000, y0: -4000, x1: 4000, y1: 4000 };
+      const o = new OverlayLayer();
+      o.draw(f.rc);
+      return paint(o.layer.container).within(30 * 16, 30 * 16, (30 + w) * 16 - 1, (30 + w) * 16 - 1, [P.amber]);
+    };
+    for (const [def, w] of [['depot', 2], ['power_node', 1]] as const) expect(amber(def, w), def).toBeGreaterThan(20);
+    for (const [def, w] of [['derrick', 2], ['copper_wall', 1], ['core_tower', 2]] as const) expect(amber(def, w), def).toBe(0);
   });
 });
 

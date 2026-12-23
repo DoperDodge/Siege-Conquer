@@ -66,11 +66,13 @@ describe('M3 end-to-end: four bots play a Royale match', () => {
       if (!heard('Core rebooted.').has(e.player)) expect(end).toBeLessThanOrEqual(e.tick + EXILE.durationSec * T + 1);
     }
 
-    // They play the layer on top: Locators, caches or Vaults, Guardians at home, and every one of them fights.
+    // They play the layer on top: Locators, caches or Vaults, Guardians at home, and every one of them fights: a kill for
+    // every two minutes of war it was in (in 16 matches the least was one a minute; whoever is out early has fewer).
     for (const p of w.players) {
+      const war = ((p.eliminatedTick < 0 ? w.tick : p.eliminatedTick) - start) / MIN - w.settings.graceSec / 60;
       expect([...built[p.id]].some((d) => d === 'locator_array') || p.eliminatedTick < start + 10 * MIN, `P${p.id} Locator`).toBe(true);
       expect(built[p.id].has('guardian_bay'), `P${p.id} Guardians`).toBe(true);
-      expect(p.stats.kills, `P${p.id} kills`).toBeGreaterThan(20);
+      expect(p.stats.kills, `P${p.id} kills in ${Math.round(war)} min of war`).toBeGreaterThan(war / 2);
     }
     expect(heard('Cache secured.').size + heard('Relic acquired.').size + heard('Reinforcements have arrived.').size).toBeGreaterThan(1);
   });

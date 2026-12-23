@@ -4,7 +4,7 @@
 // (§8.3), Mass Drivers (massdriver.ts), Harvesters (harvest.ts), Exchange trades (§8.8).
 // Command handlers: exchange (and harvest, in harvest.ts).
 
-import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, MATERIAL_VALUE } from '../../data/constants';
+import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, MATERIAL_VALUE, SURGE } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { MaterialId, StructureDef } from '../../data/types';
@@ -12,6 +12,7 @@ import { MILLI } from '../../math/fixed';
 import { allGrids, ensureGrids, mainGrid } from '../grid';
 import { adjacentRubberTrees } from '../placerules';
 import { addCash, addMaterial } from '../resources';
+import { surging } from '../royale/surge';
 import { BUFFER_MILLI, storeFor, type Store } from '../store';
 import { modifyIncome, modifyStat } from '../traits';
 import type { Structure, World } from '../types';
@@ -328,7 +329,7 @@ function stipendAndDerricks(world: World): void {
   for (const s of world.structures.values()) {
     if (s.owner < 0 || s.state !== 'active' || structureRole(s.def) !== 'derrick') continue;
     const p = world.players[s.owner];
-    if (p.alive) addCash(world, p, derrick, 'derrick');
+    if (p.alive) addCash(world, p, surging(world, s) ? derrick * SURGE.payMult : derrick, 'derrick');
   }
 }
 

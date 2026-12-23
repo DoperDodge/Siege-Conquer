@@ -10,6 +10,9 @@
 //    corner brackets closing in on it; the pod falls the last 1.2 s (the mini drop) with a streak and a growing
 //    shadow. Once down, a dimmer column rises from the pod's light. Vault beacons (§13.4) the same, in gold.
 //    Claim progress (where you see it) as a green ring filling clockwise from the top.
+//  - The Overcharge Surge (docs/IDEAS.md #1), in violet over its Derrick: a light like a cache's, brackets and a bolt. While
+//    it is announced the light blinks, the brackets close in and a spark jumps now and then; under way, lightning
+//    plays about the Derrick all the time.
 //  - Battle Smoke (§13.7): dithered smoke puffs rising from the fuzzed spot, thinning over the marker's last 5 s.
 //  - Revealed Cores: red corner brackets on enemy Cores under Exposure (§13.1); gold brackets and a "$" bounty tag
 //    on the Most Wanted player's Core, or on its last-seen ghost once the 15 s reveal ends (§13.6).
@@ -25,6 +28,7 @@ import type { ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import {
+  BOLT_GLYPH,
   BOUNTY_GLYPH,
   MARKER_GLYPHS,
   MINI_DROP_H,
@@ -39,6 +43,7 @@ import {
   pingBright,
   pingIsThreat,
   smokeStage,
+  surgeStage,
   type CoreReveal,
 } from '../game/br';
 import { commanderPos, exileSites, nearestSite, type ExileSite } from '../game/status';
@@ -51,12 +56,14 @@ export const COLUMN_W = 5;
 export const COLUMN_H = 56;
 /** Rows over which a light column fades out at its top (ordered dither, §19.1 rule 8). */
 export const COLUMN_FADE = 24;
-/** Column shades [core, sides, edges]: 0 an inbound cache, 1 a landed one, 2 a Vault. */
+/** Column shades [core, sides, edges]: 0 an inbound cache, 1 a landed one, 2 a Vault, 3 a surge. */
 const COLUMN_COLORS: readonly (readonly [number, number, number])[] = [
   [P.white, P.paleYellow, P.yellow],
   [P.paleYellow, P.yellow, P.amber],
   [P.yellow, P.amber, P.orange],
+  [P.white, P.lavender, P.violet],
 ];
+const COLUMN_SURGE = 3;
 /** How far above a pickup's anchor its light sits (the column starts there once the pod is down). */
 const LIGHT_LIFT: Readonly<Record<string, number>> = { cache: 15, vault: 20 };
 
@@ -76,6 +83,49 @@ export function beaconColumnImage(variant: number, frame: number): IndexedImage 
     }
   }
   return { w, h, px };
+}
+
+/** Lightning about a Derrick (2×2 tiles with ARC_PAD px of room round it): where its bolts run in each frame, in px from
+ *  the footprint's corner. Its tip stands 3 px above the footprint. */
+export const ARC_PAD = 8;
+const ARC_SIZE = 32;
+const TIP: readonly [number, number] = [16, -3];
+const ARCS: readonly (readonly (readonly [readonly [number, number], readonly [number, number]])[])[] = [
+  [[TIP, [3, 29]], [[32, 28], [33, 6]]],
+  [[TIP, [31, 14]]],
+  [[TIP, [28, 29]], [[-1, 28], [-2, 6]]],
+  [[TIP, [0, 14]]],
+  [[TIP, [31, 20]], [TIP, [3, 29]]],
+  [[TIP, [28, 29]], [[4, 33], [27, 33]]],
+];
+export const ARC_FRAMES = ARCS.length;
+
+/** One frame of it: jagged white bolts with violet kinks. */
+export function surgeArcsImage(frame: number): IndexedImage {
+  const w = ARC_SIZE + 2 * ARC_PAD;
+  const px = new Uint8Array(w * w).fill(TRANSPARENT);
+  const put = (x: number, y: number, c: number): void => {
+    x += ARC_PAD;
+    y += ARC_PAD;
+    if (x >= 0 && y >= 0 && x < w && y < w && px[y * w + x] !== P.white) px[y * w + x] = c;
+  };
+  let seed = frame * 7919 + 17;
+  const jag = (n: number): number => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 16) % (2 * n + 1) - n;
+  ARCS[frame % ARC_FRAMES].forEach(([a, b], k) => {
+    const steps = 5;
+    let [x0, y0] = a;
+    for (let i = 1; i <= steps; i++) {
+      const last = i === steps;
+      const x1 = Math.round(a[0] + ((b[0] - a[0]) * i) / steps) + (last ? 0 : jag(3));
+      const y1 = Math.round(a[1] + ((b[1] - a[1]) * i) / steps) + (last ? 0 : jag(2));
+      const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+      for (let j = 0; j <= n; j++) put(Math.round(x0 + ((x1 - x0) * j) / n), Math.round(y0 + ((y1 - y0) * j) / n), P.white);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1]]) put(x1 + dx, y1 + dy, k ? P.violet : P.lavender);
+      x0 = x1;
+      y0 = y1;
+    }
+  });
+  return { w, h: w, px };
 }
 
 /** A smoke puff of radius r (canvas (2r+1)²): dark core, grey body, a lit top-left; `thin` keeps half (Bayer). */
@@ -109,6 +159,7 @@ export function chipImage(glyph: readonly string[], color: number): IndexedImage
 
 const GLYPH_THREAT = MARKER_GLYPHS.length;
 const GLYPH_BOUNTY = MARKER_GLYPHS.length + 1;
+const GLYPH_BOLT = MARKER_GLYPHS.length + 2;
 
 // ------------------------------------------------------------------------------------------ layer
 export class BrMarks {
@@ -120,6 +171,7 @@ export class BrMarks {
   };
   private readonly box = (x: number, y: number, w: number, h: number): void => this.rect(x, y, w, h, this.runColor);
   private readonly columns: Texture[] = [];
+  private readonly arcs: Texture[] = [];
   private readonly puffs = new Map<number, Texture>();
   private readonly chips = new Map<number, Texture>();
   /** Dotted reach boxes by size (w · 4096 + h). */
@@ -141,6 +193,7 @@ export class BrMarks {
       this.drawCores(ctx, v);
       this.drawChannels(ctx, v);
       this.drawBeacons(ctx, v, rt);
+      this.drawSurge(ctx, v, rt);
       this.drawPings(ctx, v, rt);
     }
     layer.end();
@@ -196,7 +249,7 @@ export class BrMarks {
     const k = glyph * 256 + color;
     let t = this.chips.get(k);
     if (!t) {
-      const rows = glyph === GLYPH_THREAT ? THREAT_GLYPH : glyph === GLYPH_BOUNTY ? BOUNTY_GLYPH : markerGlyph(glyph);
+      const rows = glyph === GLYPH_THREAT ? THREAT_GLYPH : glyph === GLYPH_BOUNTY ? BOUNTY_GLYPH : glyph === GLYPH_BOLT ? BOLT_GLYPH : markerGlyph(glyph);
       t = indexedTexture(chipImage(rows, color));
       this.chips.set(k, t);
     }
@@ -281,6 +334,30 @@ export class BrMarks {
       const streak = Math.min(24, (h >> 1) + 4);
       this.rect(x, y - h - 17 - streak, 1, streak, P.white);
     }
+  }
+
+  /** The Overcharge Surge over its Derrick (docs/IDEAS.md #1). */
+  private drawSurge(ctx: RenderCtx, v: ViewSnapshot, rt: number): void {
+    const g = v.you.surge;
+    const stage = surgeStage(g, rt);
+    if (!g || !stage) return;
+    const x = g.tx * PX_PER_TILE;
+    const y = g.ty * PX_PER_TILE;
+    const w = g.w * PX_PER_TILE;
+    const h = g.h * PX_PER_TILE;
+    if (!this.boxOnScreen(ctx, x - 16, y - COLUMN_H - 24, w + 32, h + COLUMN_H + 40)) return;
+    const { now } = ctx;
+    const calm = ctx.st.settings.reduceFlashing;
+    const on = stage === 'on';
+    const s = on || calm ? 4 : 3 + 2 * (3 - (Math.floor(now / 160) & 3));
+    this.corners(x - s, y - s, x + w + s - 1, y + h + s - 1, 7, P.lavender);
+    const cx = x + (w >> 1);
+    const foot = y + TIP[1] - 1;
+    if (on || calm || (now % 1000) < 500) this.layer.tex(this.column(COLUMN_SURGE, calm ? 0 : Math.floor(now / 140) & 1), cx - (COLUMN_W >> 1), foot - COLUMN_H + 1);
+    this.layer.tex(this.chip(GLYPH_BOLT, P.white), cx - 3, foot - COLUMN_H - 9);
+    if (!on && (calm || now % 1200 >= 200)) return;
+    const f = Math.floor(now / (calm ? 500 : 90)) % ARC_FRAMES;
+    this.layer.tex((this.arcs[f] ??= indexedTexture(surgeArcsImage(f))), x + ((w - ARC_SIZE) >> 1) - ARC_PAD, y + ((h - ARC_SIZE) >> 1) - ARC_PAD);
   }
 
   /** Claim progress 0..1000 as a green ring filling clockwise from the top over a dotted slate one. */
@@ -409,9 +486,11 @@ export class BrMarks {
     for (const t of this.boxes.values()) t.destroy(true);
     this.boxes.clear();
     for (const t of this.columns) t.destroy(true);
+    for (const t of this.arcs) t?.destroy(true);
     for (const t of this.puffs.values()) t.destroy(true);
     for (const t of this.chips.values()) t.destroy(true);
     this.columns.length = 0;
+    this.arcs.length = 0;
     this.puffs.clear();
     this.chips.clear();
     this.ctx = null;

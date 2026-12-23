@@ -21,7 +21,7 @@ import { PLACE_BLOCKED, PLACE_NO_GRID, SF } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { fencePreview } from '../game/barriers';
-import { isDriverDef, shownDriverLines } from '../game/drivers';
+import { cutOff, isDriverDef, shownDriverLines } from '../game/drivers';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { healthColor, healthFill } from './anim';
@@ -313,7 +313,7 @@ export class OverlayLayer {
       const x = s.tx * PX_PER_TILE;
       const y = s.ty * PX_PER_TILE;
       if ((s.flags & SF.LOW_POWER) !== 0 && (d.powerUse ?? 0) > 0) this.outline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, P.brightRed);
-      else if (s.flags & SF.ISOLATED) this.outline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, P.amber);
+      else if (cutOff(s)) this.outline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, P.amber);
     }
   }
 

@@ -96,6 +96,22 @@ describe('economy (§8)', () => {
     expect(vox).toContain('Outpost isolated.');
   });
 
+  it('a Core Tower that loses touch with the Grid is no news: it needs none', () => {
+    const sim = testSim();
+    const w = sim.world;
+    const c = core(sim);
+    const depot = placeBuilt(w, 'depot', 0, c.tx + 4, c.ty); // touches the Core
+    const tower = placeBuilt(w, 'core_tower', 0, c.tx + 6, c.ty); // touches the depot
+    run(sim, 1);
+    expect(onMainGrid(w, tower)).toBe(true);
+    removeStructure(w, depot);
+    expect(run(sim, 2)).not.toContain('Outpost isolated.');
+    expect(onMainGrid(w, tower)).toBe(false);
+    placeBuilt(w, 'depot', 0, c.tx + 4, c.ty);
+    expect(run(sim, 2)).not.toContain('Grid restored.');
+    expect(onMainGrid(w, tower)).toBe(true);
+  });
+
   it('satisfaction = (generation + discharge) / demand; batteries buffer; VOX on low power', () => {
     const sim = testSim();
     const w = sim.world;
