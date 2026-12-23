@@ -215,4 +215,7 @@ export interface NavState {
   detourAt: number;
   /** Goal was replaced by the closest reachable point. */
   partial: boolean;
+  /** Fliers: the way around an enemy's Grace Veil they are taking (1, -1 or 0 = none), and when they last touched it. */
+  slide: number;
+  slideTick: number;
 }

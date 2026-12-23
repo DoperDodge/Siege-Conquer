@@ -10,7 +10,8 @@ import { rebuildSpatial } from '../spatial';
 import { Sim } from '../sim';
 import { defaultSettings } from '../settings';
 import type { Unit, World } from '../types';
-import { addStructure, removeStructure, spawnUnit } from '../world';
+import { addStructure, removeStructure, removeUnit, spawnUnit } from '../world';
+import { commander, core as coreOf, moveCore, run, testSim } from './helpers';
 
 const S = SUB_PER_TILE;
 const sub = (t: number): number => t * S + (S >> 1);
@@ -387,6 +388,75 @@ describe('nav: Grace Veil (§5.1)', () => {
     });
     expect(isMoving(enemy)).toBe(false);
     expect(distTiles(enemy, px(10), py(40))).toBeLessThan(0.6);
+  });
+
+  it('lets aircraft slide along a veil to the other side, wherever they meet it', () => {
+    const w = testSim().world;
+    const core = coreOf({ world: w } as Sim, 1);
+    const R = coreRadius(w) * S;
+    for (const off of [-22, -9, -1, 0, 1, 9, 22]) {
+      const u = spawnUnit(w, 'gunship', 0, core.x - 40 * S, core.y + off * S);
+      issueMove(w, u, core.x + 40 * S, core.y + off * S);
+      // Half the way around is π/2 times the way through; it may take twice that.
+      const ticks = runUntilIdle(w, [u], Math.ceil((3.2 * 80 * S) / u.speed), () => {
+        if ((u.x - core.x) ** 2 + (u.y - core.y) ** 2 < (R - S) ** 2) throw new Error(`${off}: flew into the veil`);
+      });
+      expect(isMoving(u), `${off}: still under way after ${ticks} ticks at ${(u.x - core.x) / S}, ${(u.y - core.y) / S}`).toBe(false);
+      expect(Math.hypot(u.x - core.x - 40 * S, u.y - core.y - off * S) / S).toBeLessThan(1);
+      removeUnit(w, u);
+    }
+  });
+
+  it('sends aircraft all the way around: past the dents between a squad\'s veils, and back from the end of the map', () => {
+    const flight = (cores: [number, number][], from: [number, number], to: [number, number]): Unit => {
+      const w = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] }).world;
+      w.players[2].team = 1;
+      cores.forEach(([x, y], i) => moveCore(w, i + 1, x, y));
+      const u = spawnUnit(w, 'gunship', 0, sub(from[0]), sub(from[1]));
+      issueMove(w, u, sub(to[0]), sub(to[1]));
+      runUntilIdle(w, [u], 3000, () => {
+        for (const p of [1, 2]) {
+          const c = w.structures.get(w.players[p].coreId)!;
+          if (Math.hypot(u.x - c.x, u.y - c.y) < (coreRadius(w) - 1) * S) throw new Error('flew into the veil');
+        }
+      });
+      return u;
+    };
+    // Straight into the dent between two of them.
+    expect(distTiles(flight([[150, 80], [150, 115]], [100, 99], [205, 99]), 205, 99)).toBeLessThan(1);
+    // The short way around is off the map.
+    expect(distTiles(flight([[10, 100], [190, 190]], [5, 60], [5, 145]), 5, 145)).toBeLessThan(1);
+  });
+
+  it('ends an aircraft\'s order into a veil at its edge', () => {
+    const w = testSim().world;
+    const c = coreOf({ world: w } as Sim, 1);
+    const u = spawnUnit(w, 'gunship', 0, c.x - 50 * S, c.y - 3 * S);
+    issueMove(w, u, c.x, c.y);
+    runUntilIdle(w, [u], 600);
+    expect(isMoving(u)).toBe(false);
+    expect(goalWasUnreachable(u)).toBe(true);
+    expect(Math.hypot(u.x - c.x, u.y - c.y) / S).toBeLessThan(coreRadius(w) + 1);
+  });
+
+  it('lets a commander slide along a veil when the stick is held against it', () => {
+    const sim = testSim();
+    const w = sim.world;
+    const u = commander(sim, 0);
+    const core = coreOf(sim, 1);
+    const R = coreRadius(w) + 1;
+    for (const off of [-20, -7, 0, 7, 20]) {
+      for (const [fx, fy] of [[1024, 0], [1024, 240], [1024, -240], [900, 900]]) {
+        u.x = core.x - Math.round(Math.sqrt(R * R - off * off) * S);
+        u.y = core.y + off * S;
+        const from = { x: u.x, y: u.y };
+        sim.command(0, { t: 'cmdr', fx, fy, boost: false });
+        run(sim, 3 * 20);
+        // At 4 tiles/s it covers at least a third of what it would in the open.
+        expect(Math.hypot(u.x - from.x, u.y - from.y) / S, `${off} tiles off the middle, stick ${fx},${fy}`).toBeGreaterThan(4);
+        expect(Math.hypot(u.x - core.x, u.y - core.y) / S).toBeGreaterThan(R - 2);
+      }
+    }
   });
 });
 

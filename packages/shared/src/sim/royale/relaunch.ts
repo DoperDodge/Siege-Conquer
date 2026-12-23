@@ -11,10 +11,12 @@
 // sees the spot sees it coming.
 import { CORE_SIZE, POD_DESCENT_TICKS, RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { TERRAIN } from '../../data/terrain';
-import { MILLI, SUB_PER_TILE, secToTicks } from '../../math/fixed';
+import type { MaterialId } from '../../data/types';
+import { SUB_PER_TILE, secToTicks } from '../../math/fixed';
 import { moveClassOf, nearestPassable } from '../nav';
 import { damageEntity } from '../damage';
 import { forUnitsInRadius } from '../spatial';
+import { type MilliCost, spend, toMilli } from '../resources';
 import { defineCommand } from '../systems/apply';
 import { relink } from '../systems/construction';
 import { isLandable } from '../systems/matchflow';
@@ -40,27 +42,32 @@ export function relaunchDescending(r: { stage: 'prep' | 'flight'; untilTick: num
   return r.stage === 'flight' && tick >= r.untilTick - POD_DESCENT_TICKS;
 }
 
-/** Relaunch costs nothing: Emergency Thrusters, or Starfall's first one (§13.8). */
-function isFree(p: Player, o: RelaunchOpts): boolean {
-  return !!o.emergency || (p.faction === 'starfall' && !p.fx.relaunched);
+/** What a Relaunch takes out of the Bank: nothing with Emergency Thrusters, nor for Starfall's first one (§13.8). */
+export function relaunchCost(p: Player, o: RelaunchOpts = {}): MilliCost {
+  return o.emergency || (p.faction === 'starfall' && !p.fx.relaunched) ? { cash: 0, mats: {} } : toMilli(RELAUNCH.cost);
 }
 
-/** Why the player can't start a Relaunch right now, or null. */
-export function relaunchBlocked(world: World, p: Player, o: RelaunchOpts = {}): string | null {
+/** Why the rules don't let the player start a Relaunch right now, whatever is in the Bank, or null. */
+export function relaunchClosed(world: World, p: Player, o: RelaunchOpts = {}): string | null {
   if (!p.alive || p.exile) return 'No Core';
   if (world.phase !== 'live') return 'Weapons free first';
   const core = coreOf(world, p.id);
   if (!core || core.state !== 'active' || core.hp <= 0) return 'No Core';
   if (p.relaunch) return 'Already relaunching';
   if (p.faction === 'iron_caravan') return 'The Caravan drives';
-  if (!o.emergency) {
-    if (matchSec(world) < RELAUNCH.availableSec) return 'Available from 10:00';
-    if (world.tick < p.relaunchReadyTick) return 'Cooling down';
-    if (!isFree(p, o)) {
-      if (p.cash < RELAUNCH.cost.cash * MILLI) return 'Insufficient funds';
-      if (p.materials.steel < RELAUNCH.cost.materials.steel * MILLI) return 'Insufficient materials';
-    }
-  }
+  if (o.emergency) return null;
+  if (matchSec(world) < RELAUNCH.availableSec) return 'Available from 10:00';
+  if (world.tick < p.relaunchReadyTick) return 'Cooling down';
+  return null;
+}
+
+/** Why the player can't start a Relaunch right now, or null. */
+export function relaunchBlocked(world: World, p: Player, o: RelaunchOpts = {}): string | null {
+  const why = relaunchClosed(world, p, o);
+  if (why) return why;
+  const cost = relaunchCost(p, o);
+  if (p.cash < cost.cash) return 'Insufficient funds';
+  for (const [m, v] of Object.entries(cost.mats)) if (p.materials[m as MaterialId] < v) return 'Insufficient materials';
   return null;
 }
 
@@ -96,12 +103,9 @@ export function startRelaunch(world: World, p: Player, x: number, y: number, o: 
   const [tx, ty] = topLeft(x, y);
   if (!relaunchSpotOk(world, p, tx, ty)) return false;
   const core = coreOf(world, p.id)!;
-  const free = isFree(p, o);
-  if (!free) {
-    p.cash -= RELAUNCH.cost.cash * MILLI;
-    p.materials.steel -= RELAUNCH.cost.materials.steel * MILLI;
-  }
-  p.relaunch = { stage: 'prep', untilTick: world.tick + relaunchStageTicks('prep', o.emergency), tx, ty, free };
+  const cost = relaunchCost(p, o);
+  spend(p, cost);
+  p.relaunch = { stage: 'prep', untilTick: world.tick + relaunchStageTicks('prep', o.emergency), tx, ty, free: !cost.cash };
   if (o.emergency) p.relaunch.emergency = true;
   vox(world, p.id, 'Core relaunch initiated.');
   emit(world, { t: 'fx', id: 'thrusters', x: core.x, y: core.y, owner: p.id, r: core.w });

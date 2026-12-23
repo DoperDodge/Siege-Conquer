@@ -9,6 +9,8 @@
 import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
+import { conducts, spareLinks } from './placerules';
+import { modifyStat } from './traits';
 import type { Structure, World } from './types';
 import { vox, emit } from './world';
 
@@ -37,18 +39,14 @@ interface GridCache {
   grids: Map<number, GridInfo>;
   /** Owner → Main Grid id (0 = none). */
   main: Map<number, number>;
-}
-
-/** Structures that never conduct the Grid. */
-export function conducts(d: StructureDef): boolean {
-  if (d.flags?.includes('wall') || d.flags?.includes('landmine') || d.flags?.includes('fieldWork')) return false;
-  return true;
+  /** Owner → `spareLinks` of everything they have on a Grid, worked out when asked for. */
+  spare: Map<number, Map<number, number[]>>;
 }
 
 function cache(world: World): GridCache {
   let c = world.cache.grid as GridCache | undefined;
   if (!c) {
-    c = { grids: new Map(), main: new Map() };
+    c = { grids: new Map(), main: new Map(), spare: new Map() };
     world.cache.grid = c;
     world.cache.gridsDirty = true;
   }
@@ -125,6 +123,7 @@ function recomputeGrids(world: World, c: GridCache): void {
   }
   c.grids = new Map();
   c.main = new Map();
+  c.spare = new Map();
   const rootGrid = new Map<number, GridInfo>();
   for (let i = 0; i < n; i++) {
     const s = list[i];
@@ -180,6 +179,41 @@ export function mainGrid(world: World, pid: number): GridInfo | undefined {
   const c = ensureGrids(world);
   const id = c.main.get(pid);
   return id ? c.grids.get(id) : undefined;
+}
+
+// ------------------------------------------------------------------------------------------ node links (§8.5)
+/** Max links of a node structure (0 = not a node). */
+export function linkLimit(world: World, s: Structure): number {
+  const d = structureDef(s.def);
+  if (!d.node) return 0;
+  return Math.round(modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeLinks', d.node.links));
+}
+
+export function nodeRange(world: World, s: Structure): number {
+  const d = structureDef(s.def);
+  if (!d.node) return 0;
+  return modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeRange', d.node.range);
+}
+
+const NO_LINKS: readonly number[] = [];
+
+/** The far ends of this structure's links that could go without cutting anything off. */
+export function spareLinksOf(world: World, s: Structure): readonly number[] {
+  if (s.owner < 0 || !s.links.length) return NO_LINKS;
+  const c = ensureGrids(world);
+  let of = c.spare.get(s.owner);
+  if (!of) {
+    const list: Structure[] = [];
+    for (const o of world.structures.values()) if (o.owner === s.owner && o.gridId) list.push(o);
+    of = spareLinks(list);
+    c.spare.set(s.owner, of);
+  }
+  return of.get(s.id) ?? NO_LINKS;
+}
+
+/** Can this node take one more (§8.5)? It has a free slot, or a link it can do without. */
+export function nodeTakes(world: World, n: Structure): boolean {
+  return n.links.length < linkLimit(world, n) || spareLinksOf(world, n).length > 0;
 }
 
 /** Does this structure draw power (consumers, turrets, powered extractors and crafters)? */

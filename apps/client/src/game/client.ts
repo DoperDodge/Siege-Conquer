@@ -11,7 +11,7 @@
 //   intents           → GameController (controller.ts) turns them into ClientState changes + Commands.
 //
 // Ownership: the client mutates `state`; it never mutates `view` objects after materialization.
-import { SUB_PER_PX, TICK_MS, type Command } from '@fallpoint/shared';
+import { SUB_PER_PX, SUB_PER_TILE, TICK_MS, type Command } from '@fallpoint/shared';
 import { UF, type GhostView, type MatchInfo, type MatchSummary, type PickupView, type ProjectileView, type PublicPlayer, type StructureView, type UnitView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { InitExtras, MatchTransport, TransportStatus } from '../net/transport';
 import { IntentBus } from './intents';
@@ -389,7 +389,9 @@ export class GameClient {
       const cm = v.you.commanderId ? this.units.get(v.you.commanderId) : undefined;
       if (cm && cm.hp > 0 && !(cm.flags & UF.INSIDE)) {
         pr.viewLagMs = this.unitTimeline.delayMs + this.unitTimeline.tickMs * 2;
-        pr.snapshot(commanderState(cm, info.players[info.you].faction, v.tick, this.ack, now, v.you.abilities.boost), now);
+        const me = info.players[info.you];
+        const closed = v.you.veils.filter((g) => info.players[g.owner].team !== me.team);
+        pr.snapshot(commanderState(cm, me.faction, v.tick, this.ack, now, v.you.abilities.boost, closed, info.coreRadius * SUB_PER_TILE), now);
       } else pr.clearBase();
     }
     // ---- selection hygiene: drop ids that died or left vision ----

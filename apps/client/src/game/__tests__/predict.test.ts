@@ -3,9 +3,10 @@
 // continuous (corrections slide instead of jumping).
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { SUB_PER_PX, TICK_MS, type MatchInit, type Unit } from '@fallpoint/shared';
+import { MOVEMENT, SUB_PER_PX, SUB_PER_TILE, TICK_MS, type MatchInit, type Unit } from '@fallpoint/shared';
 import { defaultSettings } from '@fallpoint/shared/sim/settings';
 import { Sim } from '@fallpoint/shared/sim/sim';
+import { coreRadius } from '@fallpoint/shared/sim/systems/matchflow';
 import { CommanderPredictor, CORRECTION_MS, commanderSpeed, flightStep, type CommanderState } from '../predict';
 
 function init(): MatchInit {
@@ -128,6 +129,39 @@ describe('commander prediction', () => {
     const target = { x: 0, y: 0 };
     p.predict(200 + CORRECTION_MS + 1, target);
     expect(later.y).toBe(Math.round(target.y / SUB_PER_PX)); // fully corrected after 100 ms
+  });
+
+  it('slides along an enemy\'s Grace Veil just as the server lets it (§5.1)', () => {
+    const { sim, cmdr } = simWithCommander();
+    const w = sim.world;
+    const c = w.structures.get(w.players[1].coreId)!;
+    const r = coreRadius(w) * SUB_PER_TILE;
+    // From in front of the veil, straight at it and at an angle, toward the middle of the map or away from it.
+    const inward = Math.atan2(w.map.height / 2 - c.y / SUB_PER_TILE, w.map.width / 2 - c.x / SUB_PER_TILE);
+    for (const turn of [0, 0.4, -0.7, 1.2]) {
+      const u = cmdr();
+      u.x = Math.round(c.x + Math.cos(inward) * (r + 1.5 * SUB_PER_TILE));
+      u.y = Math.round(c.y + Math.sin(inward) * (r + 1.5 * SUB_PER_TILE));
+      const p = new CommanderPredictor();
+      p.setMap(w.map.width, w.map.height);
+      p.rtt = 0;
+      const go = { fx: -Math.round(Math.cos(inward + turn) * 1024), fy: -Math.round(Math.sin(inward + turn) * 1024), boost: false };
+      sim.command(0, { t: 'cmdr', fx: 0, fy: 0, boost: false });
+      for (let i = 0; i <= MOVEMENT.veilSlideTicks; i++) sim.step(); // the last flight is forgotten
+      const t0 = 1000;
+      p.snapshot({ ...baseOf(sim, u, 0, t0), veils: [{ x: c.x, y: c.y }], veilR: r }, t0);
+      p.input(1, go.fx, go.fy, false, t0);
+      sim.command(0, { t: 'cmdr', ...go });
+      const out = { x: 0, y: 0 };
+      let slid = false;
+      for (let i = 1; i <= 30; i++) {
+        sim.step();
+        slid ||= Math.hypot(u.x - c.x, u.y - c.y) < r + SUB_PER_TILE / 2;
+        expect(p.predict(t0 + i * TICK_MS, out)).toBe(true);
+        expect({ x: Math.round(out.x), y: Math.round(out.y) }, `turned ${turn}, tick ${i}`).toEqual({ x: u.x, y: u.y });
+      }
+      expect(slid || turn === 1.2).toBe(true);
+    }
   });
 
   it('flightStep stops at the map edge and does nothing without a stick', () => {

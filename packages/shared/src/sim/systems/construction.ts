@@ -12,7 +12,8 @@ import type { MaterialId, StructureDef } from '../../data/types';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { footprintInArea, updateBuildAreas, validatePlacement } from '../buildarea';
 import { issueMove, isMoving, moveClassOf, nearestPassable, stopMoving } from '../nav';
-import { needsGrid, nodeReaches, rectsTouch } from '../placerules';
+import { linkLimit, nodeRange, nodeTakes, onMainGrid, spareLinksOf } from '../grid';
+import { conducts, needsGrid, nodeReaches, rectsTouch } from '../placerules';
 import { healBase } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
@@ -223,19 +224,6 @@ export function completeStructure(world: World, s: Structure): void {
 }
 
 // ------------------------------------------------------------------------------------------ node links (§8.5)
-/** Max links of a node structure (0 = not a node). */
-export function linkLimit(world: World, s: Structure): number {
-  const d = structureDef(s.def);
-  if (!d.node) return 0;
-  return Math.round(modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeLinks', d.node.links));
-}
-
-export function nodeRange(world: World, s: Structure): number {
-  const d = structureDef(s.def);
-  if (!d.node) return 0;
-  return modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeRange', d.node.range);
-}
-
 function linkable(s: Structure): boolean {
   return s.state === 'active' || s.state === 'building';
 }
@@ -266,46 +254,58 @@ export function unlink(world: World, a: Structure, b: Structure): void {
   world.cache.gridsDirty = true;
 }
 
+const dist2 = (a: Structure, b: Structure) => (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
+
+/** Links `s` to `o`; a node with all its links in use gives up one nothing depends on: buildings before nodes, the farthest first. */
+function linkInstead(world: World, o: Structure, s: Structure): void {
+  const limit = linkLimit(world, o);
+  if (limit && o.links.length >= limit) {
+    const spare: Structure[] = [];
+    for (const id of spareLinksOf(world, o)) spare.push(world.structures.get(id)!);
+    if (!spare.length) return;
+    spare.sort((a, b) => linkLimit(world, a) - linkLimit(world, b) || dist2(o, b) - dist2(o, a) || a.id - b.id);
+    unlink(world, o, spare[0]);
+  }
+  link(world, o, s);
+}
+
 /**
- * Auto-links when a structure finishes (§8.5 "nodes auto-link to everything in range when placed, up to
- * their link limit"): a node links nodes first, then consumers/producers, nearest first; any other Grid
- * structure that doesn't share an edge with your Grid is picked up by the nearest node with a free slot.
+ * Auto-links when a structure finishes (§8.5 "nodes auto-link to everything in range when placed, up to their link
+ * limit", D-BUILD-12). What isn't on the Main Grid by standing next to it is linked to it by the nearest node in reach;
+ * a node with all its links in use gives up one that nothing depends on. A new node then links the other nodes, the
+ * buildings that have no power yet and the rest, nearest first, as far as its links go.
  */
 export function autoLink(world: World, s: Structure): void {
   if (s.owner < 0) return;
   const d = structureDef(s.def);
-  const cand: { o: Structure; node: boolean; d2: number }[] = [];
-  if (d.node) {
-    for (const o of world.structures.values()) {
-      if (o.owner !== s.owner || o.id === s.id || !canLink(world, s, o)) continue;
-      const dx = o.x - s.x;
-      const dy = o.y - s.y;
-      cand.push({ o, node: linkLimit(world, o) > 0, d2: dx * dx + dy * dy });
+  if (!d.node && !needsGrid(d)) return;
+  if (d.node && s.links.length >= linkLimit(world, s)) return;
+  const own: Structure[] = [];
+  for (const o of world.structures.values()) if (o.owner === s.owner && o.id !== s.id && linkable(o)) own.push(o);
+  // Where the Core is, is the Main Grid: it wants a link itself unless it stands against something.
+  const isCore = s.id === world.players[s.owner].coreId;
+  const joined = isCore ? own.some((o) => conducts(structureDef(o.def)) && rectsTouch(o.tx, o.ty, o.w, o.h, s.tx, s.ty, s.w, s.h)) : onMainGrid(world, s);
+  if (!joined) {
+    let best: Structure | undefined;
+    let bestRank = 0;
+    for (const o of own) {
+      const node = linkLimit(world, o) > 0;
+      if (!node && !(d.node && needsGrid(structureDef(o.def)))) continue;
+      if ((s.gridId && o.gridId === s.gridId) || !linkReaches(world, s, o) || (node && !nodeTakes(world, o))) continue;
+      const rank = (onMainGrid(world, o) ? 0 : 4) + (node ? 0 : 2) + (node && o.links.length >= linkLimit(world, o) ? 1 : 0);
+      if (!best || rank < bestRank || (rank === bestRank && dist2(s, o) < dist2(s, best))) {
+        best = o;
+        bestRank = rank;
+      }
     }
-    cand.sort((a, b) => (a.node !== b.node ? (a.node ? -1 : 1) : a.d2 - b.d2 || a.o.id - b.o.id));
-    for (const c of cand) {
-      if (s.links.length >= linkLimit(world, s)) break;
-      if (canLink(world, s, c.o)) link(world, s, c.o);
-    }
-    return;
+    if (best) linkInstead(world, best, s);
   }
-  if (!needsGrid(d)) return;
-  for (const o of world.structures.values()) {
-    if (o.owner === s.owner && o.id !== s.id && linkable(o) && rectsTouch(o.tx, o.ty, o.w, o.h, s.tx, s.ty, s.w, s.h)) return;
-  }
-  let best: Structure | undefined;
-  let bestD = Infinity;
-  for (const o of world.structures.values()) {
-    if (o.owner !== s.owner || !structureDef(o.def).node || !canLink(world, o, s)) continue;
-    const dx = o.x - s.x;
-    const dy = o.y - s.y;
-    const d2 = dx * dx + dy * dy;
-    if (d2 < bestD) {
-      best = o;
-      bestD = d2;
-    }
-  }
-  if (best) link(world, best, s);
+  if (!d.node) return;
+  const fits = (o: Structure) => canLink(world, s, o) || canLink(world, o, s);
+  const rank = (o: Structure) => (linkLimit(world, o) ? 0 : onMainGrid(world, o) ? 2 : 1);
+  const cand = own.filter(fits).map((o) => ({ o, rank: rank(o), d2: dist2(s, o) }));
+  cand.sort((a, b) => a.rank - b.rank || a.d2 - b.d2 || a.o.id - b.o.id);
+  for (const c of cand) if (fits(c.o)) link(world, s, c.o);
 }
 
 /** Is either of the two a node that reaches the other from where they stand now? */

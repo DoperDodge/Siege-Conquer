@@ -2,9 +2,15 @@
 import { describe, expect, it } from 'vitest';
 import '../../index';
 import { Ore, T } from '../../data/terrain';
+import { Rng } from '../../math/prng';
+import { core, rich, run, testSim } from '../../sim/__tests__/helpers';
+import { validatePlacement } from '../../sim/buildarea';
+import { nodeTakes, onMainGrid } from '../../sim/grid';
+import { rectsTouch, spareLinks, type Wired } from '../../sim/placerules';
 import { defaultSettings } from '../../sim/settings';
+import { placeBuilt } from '../../sim/systems/construction';
 import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, previewPlacement } from '../placement';
-import { FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
+import { buildMatchInfo, buildView, createViewerState, FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
 
 const W = 40;
 const H = 40;
@@ -87,6 +93,22 @@ describe('previewPlacement', () => {
     // A power node in range connects it.
     const withNode = view([myCore(), struct(2, 0, 'power_node', 12, 4, 1, 1)]);
     expect(previewPlacement(i, withNode, 'barracks', 14, 4, 0).grid).toBe(true);
+  });
+
+  it('yellow in reach of a node with all its links taken, unless it can do without one of them (§8.5)', () => {
+    const i = info();
+    const core = myCore();
+    const node = struct(2, 0, 'power_node', 12, 4, 1, 1);
+    const turbines = [0, 1, 2, 3, 4, 5, 6].map((k) => struct(10 + k, 0, 'wind_turbine', 10 + (k % 4) * 3, k < 4 ? 0 : 8, 2, 2));
+    node.links = [core.id, ...turbines.map((t) => t.id)];
+    for (const s of [core, ...turbines]) s.links = [node.id];
+    const v = view([core, node, ...turbines]);
+    expect(previewPlacement(i, v, 'barracks', 15, 4, 0)).toMatchObject({ ok: true, grid: false });
+    // Another node holds two of them as well: one of the first node's links is free to go.
+    const second = struct(3, 0, 'power_node', 15, 11, 1, 1);
+    second.links = [turbines[4].id, turbines[5].id];
+    for (const t of [turbines[4], turbines[5]]) t.links = [node.id, second.id];
+    expect(previewPlacement(i, view([core, node, second, ...turbines]), 'barracks', 15, 4, 0)).toMatchObject({ ok: true, grid: true });
   });
 
   it('builds where your Core stood once it is in flight (§13.8)', () => {
@@ -173,5 +195,105 @@ describe('previewPlacement', () => {
     const again = previewPlacement(i, v, 'copper_wall', 30, 20, 0, { out });
     expect(again).toBe(out);
     expect(again.w * again.h).toBe(1);
+  });
+});
+
+describe('spareLinks (§8.5)', () => {
+  /** Are the two ends of the link a–b still connected without it? */
+  function connected(list: readonly Wired[], a: Wired, b: Wired): boolean {
+    const seen = new Set([a]);
+    const todo = [a];
+    for (let v = todo.pop(); v; v = todo.pop()) {
+      for (const o of list) {
+        if (seen.has(o)) continue;
+        const linked = v.links.includes(o.id) && !(v === a && o === b);
+        if (!linked && !rectsTouch(v.tx, v.ty, v.w, v.h, o.tx, o.ty, o.w, o.h)) continue;
+        seen.add(o);
+        todo.push(o);
+      }
+    }
+    return seen.has(b);
+  }
+
+  it('finds exactly the links that cut nothing off when they go', () => {
+    const rng = new Rng(7);
+    let spareSeen = 0;
+    let neededSeen = 0;
+    for (let round = 0; round < 60; round++) {
+      const list: { id: number; tx: number; ty: number; w: number; h: number; links: number[] }[] = [];
+      while (list.length < 14) {
+        const size = 1 + rng.int(3);
+        const s = { id: 100 - list.length * 3, tx: rng.int(24), ty: rng.int(24), w: size, h: size, links: [] };
+        if (!list.some((o) => s.tx < o.tx + o.w && o.tx < s.tx + s.w && s.ty < o.ty + o.h && o.ty < s.ty + s.h)) list.push(s);
+      }
+      for (let k = 0; k < 6 + rng.int(12); k++) {
+        const a = rng.pick(list);
+        const b = rng.pick(list);
+        if (a === b || a.links.includes(b.id)) continue;
+        a.links.push(b.id);
+        b.links.push(a.id);
+      }
+      const spare = spareLinks(list);
+      for (const a of list) {
+        for (const id of a.links) {
+          const free = connected(list, a, list.find((o) => o.id === id)!);
+          expect(spare.get(a.id)?.includes(id) ?? false).toBe(free);
+          if (free) spareSeen++;
+          else neededSeen++;
+        }
+      }
+    }
+    expect(spareSeen).toBeGreaterThan(100);
+    expect(neededSeen).toBeGreaterThan(100);
+  });
+});
+
+describe('the preview and the server agree on power (§8.5)', () => {
+  it('for every site around a crowded base: white is powered once built, yellow is not', () => {
+    const sim = testSim();
+    const w = sim.world;
+    rich(w, 0);
+    const c = core(sim);
+    // Three nodes around the Core and more buildings than two of them have links for, none next to another.
+    for (const [dx, dy] of [[8, 1], [-5, 1], [1, 9]]) placeBuilt(w, 'power_node', 0, c.tx + dx, c.ty + dy);
+    for (let dy = -9; dy <= 12; dy += 3) {
+      for (let dx = -3; dx <= 15; dx += 3) {
+        if (validatePlacement(w, 0, 'wind_turbine', c.tx + dx, c.ty + dy, 0).ok) placeBuilt(w, 'wind_turbine', 0, c.tx + dx, c.ty + dy);
+      }
+    }
+    run(sim, 1);
+    const nodes = [...w.structures.values()].filter((s) => s.owner === 0 && s.def === 'power_node');
+    expect(new Set(nodes.map((s) => nodeTakes(w, s)))).toEqual(new Set([true, false]));
+    const info = buildMatchInfo(w, 0);
+    const v = buildView(w, 0, createViewerState(w, 0));
+    const seen = { white: 0, yellow: 0 };
+    for (const def of ['spark', 'power_node', 'barracks']) {
+      for (let ty = c.ty - 14; ty < c.ty + 18; ty++) {
+        for (let tx = c.tx - 14; tx < c.tx + 18; tx++) {
+          const server = validatePlacement(w, 0, def, tx, ty, 0);
+          const shown = previewPlacement(info, v, def, tx, ty, 0);
+          expect([def, tx, ty, shown.ok]).toEqual([def, tx, ty, server.ok]);
+          if (!server.ok) continue;
+          expect([def, tx, ty, shown.tiles[0]]).toEqual([def, tx, ty, server.tiles![0]]);
+          seen[shown.grid ? 'white' : 'yellow']++;
+        }
+      }
+    }
+    expect(seen.white).toBeGreaterThan(100);
+    expect(seen.yellow).toBeGreaterThan(100);
+    // Built where the preview was white, everything has power.
+    const rng = new Rng(3);
+    const built = { white: 0, yellow: 0 };
+    for (let k = 0; k < 200; k++) {
+      const tx = c.tx + 2 + rng.range(-14, 14);
+      const ty = c.ty + 2 + rng.range(-14, 14);
+      const v = validatePlacement(w, 0, 'spark', tx, ty, 0);
+      if (!v.ok) continue;
+      const white = v.tiles![0] === PLACE_OK;
+      expect(onMainGrid(w, placeBuilt(w, 'spark', 0, tx, ty))).toBe(white);
+      built[white ? 'white' : 'yellow']++;
+    }
+    expect(built.white).toBeGreaterThan(10);
+    expect(built.yellow).toBeGreaterThan(10);
   });
 });

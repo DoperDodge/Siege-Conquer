@@ -4,10 +4,10 @@
 //   Escape — with raiders at the gates that nobody there can stop, the Core itself leaves while it still stands (§13.8).
 // Nothing here looks past the fog: sites are the public ones of the map until the team has seen that one is gone.
 import { AI } from '../data/ai';
-import { EXILE } from '../data/constants';
-import { structureDef, unitDef } from '../data/registry';
+import { BUILD, EXILE } from '../data/constants';
+import { structureDef, structureRole, unitDef } from '../data/registry';
 import { isqrt, SUB_PER_TILE, TICK_RATE } from '../math/fixed';
-import type { Unit, World } from '../sim/types';
+import type { Player, Structure, Unit, World } from '../sim/types';
 import type { Sight } from './army';
 import type { Pt, Site } from './errands';
 import type { Circle } from './intel';
@@ -16,6 +16,9 @@ const S = SUB_PER_TILE;
 const T = TICK_RATE;
 
 const dist2 = (a: Pt, b: Pt): number => (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
+
+/** Is the point in one of the circles? */
+export const within = (at: Pt, circles: readonly Circle[]): boolean => circles.some((c) => dist2(c, at) <= c.r * c.r);
 
 // ------------------------------------------------------------------------------------------ Exile (§13.5)
 /** The ground covered by everything the bot knows of that could shoot its commander down. */
@@ -41,7 +44,7 @@ export function refuge(u: Pt & { speed: number }, sites: readonly Site[], danger
     if (s.type !== 'derelict_core') continue;
     const flight = Math.floor(isqrt(dist2(u, s)) / Math.max(1, u.speed));
     let score = flight;
-    if (danger.some((c) => dist2(c, s) < c.r * c.r)) score += AI.exile.guardedSec * T;
+    if (within(s, danger)) score += AI.exile.guardedSec * T;
     if (flight + EXILE.channelSec * T > ticks) score += EXILE.durationSec * 10 * T;
     if (score < bs) {
       bs = score;
@@ -85,4 +88,34 @@ export function followers(world: World, pid: number): Unit[] {
   const out: Unit[] = [];
   for (const u of world.units.values()) if (u.owner === pid && u.hp > 0 && !u.inside && !u.isCommander && !unitDef(u.def).flags?.includes('guardian')) out.push(u);
   return out;
+}
+
+// ------------------------------------------------------------------------------------------ Escape (§13.8)
+/** What selling a structure brings (milli-$): half its price, all that was spent on one that isn't finished (§8.9). */
+function saleValue(s: Structure): number {
+  return s.state === 'active' || s.state === 'selling' ? Math.floor(s.spentCash * BUILD.sellCashRefund) : s.spentCash;
+}
+
+/**
+ * The base stays behind, so it can pay for the flight: what to sell for `need` milli-$ more, the dearest first. What
+ * fights, what powers it and the Exchange (it has the steel) stay. Empty while enough is being sold already, null when
+ * all of it wouldn't do.
+ */
+export function fireSale(world: World, p: Player, need: number): number[] | null {
+  const list: Structure[] = [];
+  for (const s of world.structures.values()) {
+    if (s.owner !== p.id || s.id === p.coreId || s.site || s.derelict || s.capture) continue;
+    if (s.state === 'selling') need -= saleValue(s);
+    const d = structureDef(s.def);
+    if (s.state === 'selling' || s.state === 'packed' || d.turret || d.node || d.powerGen || structureRole(s.def) === 'exchange' || saleValue(s) <= 0) continue;
+    list.push(s);
+  }
+  list.sort((a, b) => saleValue(b) - saleValue(a) || a.id - b.id);
+  const out: number[] = [];
+  for (const s of list) {
+    if (need <= 0) break;
+    out.push(s.id);
+    need -= saleValue(s);
+  }
+  return need <= 0 ? out : null;
 }

@@ -66,6 +66,19 @@ export function groundRange(u: Sight): number {
   return r;
 }
 
+/** How far (tiles) it reaches the other one: 0 if none of its weapons can hit it. */
+export function rangeOn(u: Sight, foe: Sight): number {
+  const air = unitDef(foe.def).move === 'air';
+  let r = 0;
+  for (const w of unitDef(u.def).weapons) if (air ? w.targetsAir : w.targetsGround) r = Math.max(r, w.range);
+  return r;
+}
+
+/** Can it shoot at the other one at all? */
+export function canHit(u: Sight, foe: Sight): boolean {
+  return rangeOn(u, foe) > 0;
+}
+
 /** Damage per second of a group against ground targets of an armor class, everybody in range and firing. */
 export function dpsOf(units: readonly Sight[], armor: ArmorClass): number {
   let v = 0;

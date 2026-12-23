@@ -64,6 +64,8 @@ export function navState(u: Unit): NavState {
       waitTicks: 0,
       detourAt: 0,
       partial: false,
+      slide: 0,
+      slideTick: -1000,
     };
     u.fx.nav = st;
   }

@@ -6,6 +6,7 @@ import { MILLI, TICK_RATE } from '../../math/fixed';
 import { benchCommander, core, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure } from '../../sim/types';
+import { removeStructure } from '../../sim/world';
 import { exchangePrice } from '../../sim/systems/economy';
 import { armyValue, dpsOf, fightLossPct, isArmyDef, strength, turretDps, turretDpsOn, turretWorth } from '../army';
 import { billFor } from '../growth';
@@ -110,6 +111,45 @@ describe('growing', () => {
     expect(bot.threat).not.toBeNull();
     expect(bot.fund).toBeGreaterThanOrEqual(saved);
     expect(w.structures.has(c.id)).toBe(true);
+  });
+
+  /** Somebody who won't go away stands in the base. */
+  const raid = (sim: ReturnType<typeof settled>['sim']) => {
+    const c = core(sim, 0);
+    const [raider] = army(sim, 1, 'harvester', 1, c.tx + 10, c.ty + 7);
+    raider.maxHp = raider.hp = 1_000_000;
+  };
+  const count = (w: ReturnType<typeof settled>['w'], ...defs: string[]) => [...w.structures.values()].filter((s) => s.owner === 0 && defs.includes(s.def)).length;
+
+  it('doesn\'t spend the savings for its Tech Lab on more factories when somebody raids it', () => {
+    const { sim, w, bot, play, has } = settled(0);
+    const p = player(sim);
+    play(1);
+    bot.fund = p.cash = 3000 * MILLI;
+    raid(sim);
+    play(20);
+    expect(bot.threat).not.toBeNull();
+    expect(count(w, 'war_factory', 'airpad', 'barracks')).toBe(4);
+    expect(bot.fund).toBeGreaterThanOrEqual(3000 * MILLI);
+    // What it has beside them it may use.
+    p.cash = 8000 * MILLI;
+    play(20);
+    expect(count(w, 'war_factory', 'airpad', 'barracks')).toBeGreaterThan(4);
+    expect(bot.fund).toBeGreaterThanOrEqual(3000 * MILLI);
+    expect(has('tech_lab')).toBeUndefined();
+  });
+
+  it('keeps its savings when something cheap comes first again', () => {
+    const { sim, w, bot, play, has } = settled(0);
+    play(1);
+    bot.fund = player(sim).cash = 3000 * MILLI;
+    play(5);
+    expect(bot.fund).toBeGreaterThanOrEqual(3000 * MILLI);
+    // A raid took a Spark: 35 copper, no cash.
+    removeStructure(w, has('spark')!);
+    play(15);
+    expect(count(w, 'spark')).toBe(4);
+    expect(bot.fund).toBeGreaterThanOrEqual(3000 * MILLI);
   });
 });
 

@@ -1,7 +1,7 @@
 // Bot base layout (§24 Build manager): where a structure goes. Bots place through the same validator as
 // humans (validatePlacement); this only chooses candidates. Every structure keeps a one-tile margin so
 // units can always walk through the base, and anything that needs the Grid must be in reach of a node
-// that still has link slots (otherwise the bot extends its node chain first).
+// that can take one more (otherwise the bot brings a node to the site first).
 //
 // Fog fairness (§24, D-AI-13): structures the bot's team can't see (undetected Landmines, anything in fog
 // it never saw) are treated as absent, exactly as a human's placement preview does. A plan the sim then
@@ -12,8 +12,10 @@ import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { inBuildArea, PLACE_NO_GRID, touchesGrid, validatePlacement } from '../sim/buildarea';
-import { footprintOf, needsGrid, nodeReaches, isOreDrill } from '../sim/placerules';
+import { nodeRange, nodeTakes } from '../sim/grid';
+import { footprintOf, isOreDrill, needsGrid, nodeReaches, TILE_BLOCKED, tileRule } from '../sim/placerules';
 import type { Structure, World } from '../sim/types';
+import { tileExplored } from '../sim/visibility';
 import { teamSeesStructure } from '../sim/vision/query';
 import { areEnemies, teamPlanTiles } from '../sim/world';
 
@@ -36,9 +38,20 @@ export interface SpotQuery {
   accept?: (tx: number, ty: number, w: number, h: number) => boolean;
   /** Tiles the bot learned are taken (its plans there were rejected): no footprint may cover one. */
   blocked?: TileSet;
+  /** A site with power may lie at most this many tiles behind the first one without; if none does, power has to come there. */
+  detour?: number;
 }
 
-export type SpotResult = { spot: Spot } | { spot: null; why: 'grid' | 'none' };
+/** Where it goes, or else the nearest site that only lacks power (`want`): a node has to come there first. */
+export type SpotResult = { spot: Spot } | { spot: null; want: Spot | null };
+
+/** A footprint on the map (tiles). */
+export interface Rect {
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+}
 
 /** Anything that answers "is this tile in the set" (a Set, or a Map of tile → expiry). */
 export interface TileSet {
@@ -46,9 +59,19 @@ export interface TileSet {
 }
 
 /** Core rectangle of a player (tiles), or null. */
-export function coreRect(world: World, pid: number): { tx: number; ty: number; w: number; h: number } | null {
+export function coreRect(world: World, pid: number): Rect | null {
   const c = world.structures.get(world.players[pid].coreId);
   return c ? { tx: c.tx, ty: c.ty, w: c.w, h: c.h } : null;
+}
+
+/** The tiles of a footprint and the walkable margin around it (added to `into`). */
+export function withMargin(world: World, r: Rect, into = new Set<number>()): Set<number> {
+  const { width: W, height: H } = world.map;
+  const m = AI.marginTiles;
+  for (let y = Math.max(0, r.ty - m); y < Math.min(H, r.ty + r.h + m); y++) {
+    for (let x = Math.max(0, r.tx - m); x < Math.min(W, r.tx + r.w + m); x++) into.add(y * W + x);
+  }
+  return into;
 }
 
 /** Own power nodes (any state but selling), in id order. */
@@ -58,15 +81,12 @@ export function ownNodes(world: World, pid: number): Structure[] {
   return out;
 }
 
-/** Is there a node (or the Core edge) that will power this rectangle? */
-function gridReady(world: World, pid: number, nodes: Structure[], tx: number, ty: number, w: number, h: number): boolean {
-  for (const n of nodes) {
-    if (n.links.length >= AI.nodeFullLinks) continue;
-    const d = structureDef(n.def).node!;
-    if (nodeReaches(n.tx, n.ty, n.w, n.h, d.range, tx, ty, w, h)) return true;
-  }
-  return false;
+/** Is there a node that will power this rectangle? `nodes` are those that can take one more. */
+function gridReady(world: World, nodes: readonly Structure[], tx: number, ty: number, w: number, h: number): boolean {
+  return nodes.some((n) => nodeReaches(n.tx, n.ty, n.w, n.h, nodeRange(world, n), tx, ty, w, h));
 }
+
+const takingNodes = (world: World, pid: number) => ownNodes(world, pid).filter((n) => nodeTakes(world, n));
 
 /**
  * Does the bot's team know about the structure occupying a tile? Own and allied structures always; others only
@@ -129,15 +149,28 @@ function anyOre(world: World, tx: number, ty: number, w: number, h: number): boo
   return false;
 }
 
-function nearCore(core: { tx: number; ty: number; w: number; h: number } | null, tx: number, ty: number, w: number, h: number): boolean {
+/** Explored ground this can stand on: ruled out here, cliffs and shroud don't use up the search's full checks. */
+function groundOk(world: World, pid: number, d: StructureDef, tx: number, ty: number, w: number, h: number): boolean {
+  const { width: W, terrain, ore, oreAmount } = world.map;
+  const team = world.players[pid].team;
+  for (let y = ty; y < ty + h; y++) {
+    for (let x = tx; x < tx + w; x++) {
+      const i = y * W + x;
+      if (!tileExplored(world, team, i) || tileRule(d, w, h, terrain[i], ore[i], oreAmount[i] > 0) === TILE_BLOCKED) return false;
+    }
+  }
+  return true;
+}
+
+function nearCore(core: Rect | null, tx: number, ty: number, w: number, h: number): boolean {
   if (!core) return false;
   const m = AI.coreClearTiles;
   return tx < core.tx + core.w + m && core.tx - m < tx + w && ty < core.ty + core.h + m && core.ty - m < ty + h;
 }
 
 /**
- * Find a spot for `defId` spiralling out from (ax, ay). Returns `why: 'grid'` when spots exist but none is
- * in reach of a node with free links (the caller extends the node chain toward the anchor).
+ * Find a spot for `defId` spiralling out from (ax, ay). When there is none (or only one too far behind, see `detour`),
+ * `want` is the nearest site that would do if a node with a link to give reached it (the caller brings one there).
  */
 export function findSpot(world: World, pid: number, defId: string, q: SpotQuery): SpotResult {
   const d: StructureDef = structureDef(defId);
@@ -145,15 +178,15 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
   const grid = needsGrid(d);
   const drill = isOreDrill(d) && q.ore !== undefined;
   const plans = teamPlanTiles(world, world.players[pid].team);
-  const nodes = grid ? ownNodes(world, pid) : [];
+  const nodes = grid ? takingNodes(world, pid) : [];
   const core = coreRect(world, pid);
   const W = world.map.width;
   const H = world.map.height;
   let checks = 0;
-  let gridBlocked = false;
+  let want: Spot | null = null;
   const ox = Math.floor(w / 2);
   const oy = Math.floor(h / 2);
-  for (let r = 0; r <= q.maxR; r++) {
+  for (let r = 0, last = q.maxR; r <= last; r++) {
     // Square ring of radius r around the anchor, walked in a fixed order (deterministic).
     for (let k = 0; k < Math.max(1, 8 * r); k++) {
       let dx: number;
@@ -178,22 +211,20 @@ export function findSpot(world: World, pid: number, defId: string, q: SpotQuery)
       if (drill) {
         if (oreCount(world, tx, ty, w, h, q.ore!) < (q.minOre ?? 1)) continue;
       } else if (anyOre(world, tx, ty, w, h)) continue;
+      if (!groundOk(world, pid, d, tx, ty, w, h)) continue;
       if (q.accept && !q.accept(tx, ty, w, h)) continue;
-      if (grid && !gridReady(world, pid, nodes, tx, ty, w, h)) {
-        gridBlocked = true;
-        continue;
-      }
-      if (++checks > AI.placeChecks) return { spot: null, why: gridBlocked ? 'grid' : 'none' };
+      const ready = !grid || gridReady(world, nodes, tx, ty, w, h);
+      if (!ready && want) continue; // one site to bring power to is enough
+      if (++checks > AI.placeChecks) return { spot: null, want };
       const v = validatePlacement(world, pid, defId, tx, ty, 0, hiddenIn(world, pid, tx, ty, w, h));
       if (!v.ok) continue;
-      if (grid && v.tiles && v.tiles[0] === PLACE_NO_GRID) {
-        gridBlocked = true;
-        continue;
-      }
-      return { spot: { tx, ty, rot: v.rot ?? 0 } };
+      const spot = { tx, ty, rot: v.rot ?? 0 };
+      if (ready && !(grid && v.tiles?.[0] === PLACE_NO_GRID)) return { spot };
+      want ??= spot;
+      last = Math.min(last, r + (q.detour ?? last));
     }
   }
-  return { spot: null, why: gridBlocked ? 'grid' : 'none' };
+  return { spot: null, want };
 }
 
 /** Can `defId` go up again on a spot it stood on before (a Rebuild Ghost, §10.4), as far as the bot knows? */
@@ -202,32 +233,33 @@ export function spotOpen(world: World, pid: number, defId: string, at: Spot, blo
   const [w, h] = footprintOf(d, at.rot);
   if (!footprintClear(world, pid, teamPlanTiles(world, world.players[pid].team), at.tx, at.ty, w, h, 0, blocked)) return false;
   if (!validatePlacement(world, pid, defId, at.tx, at.ty, at.rot, hiddenIn(world, pid, at.tx, at.ty, w, h)).ok) return false;
-  return !needsGrid(d) || gridReady(world, pid, ownNodes(world, pid), at.tx, at.ty, w, h);
+  return !needsGrid(d) || gridReady(world, takingNodes(world, pid), at.tx, at.ty, w, h);
 }
 
 /**
- * Next power node toward (ax, ay): a valid node spot on the Grid, at least `nodeSpacing` from other own
- * nodes, as close to the anchor as possible. Null when the chain can't grow.
+ * The next power node to bring the Grid to `to` (a site or a building without power): the valid spot nearest to it that
+ * hangs on the Grid and either reaches it or gets nearer than the nodes there are, `nodeSpacing` from every node that
+ * has links to give. Null when the chain can't grow.
  */
-export function nodeSpotToward(world: World, pid: number, nodeDef: string, ax: number, ay: number, maxR: number, blocked?: TileSet): Spot | null {
-  const nodes = ownNodes(world, pid);
-  if (nodes.length >= AI.maxNodes) return null;
+export function nodeSpotToward(world: World, pid: number, nodeDef: string, to: Rect, maxR: number, blocked?: TileSet): Spot | null {
+  const all = ownNodes(world, pid);
+  if (all.length >= AI.maxNodes) return null;
   const nd = structureDef(nodeDef);
+  const [w, h] = nd.size;
   const range = nd.node?.range ?? 0;
-  const sp2 = AI.nodeSpacing * AI.nodeSpacing;
-  // Candidates sorted by distance to the anchor; each must be reachable from the existing grid.
+  const taking = takingNodes(world, pid);
+  /** From a node to the middle of the site, squared, in half tiles. */
+  const far = (tx: number, ty: number, nw: number, nh: number) => (2 * tx + nw - 2 * to.tx - to.w) ** 2 + (2 * ty + nh - 2 * to.ty - to.h) ** 2;
+  const nearest = Math.min(...all.map((n) => far(n.tx, n.ty, n.w, n.h)));
   const r = findSpot(world, pid, nodeDef, {
-    ax,
-    ay,
+    ax: to.tx + (to.w >> 1),
+    ay: to.ty + (to.h >> 1),
     maxR,
     blocked,
     accept: (tx, ty) => {
-      for (const n of nodes) {
-        const dx = n.tx - tx;
-        const dy = n.ty - ty;
-        if (dx * dx + dy * dy < sp2) return false;
-      }
-      return range > 0 && touchesGrid(world, pid, nd, tx, ty, nd.size[0], nd.size[1]);
+      if (far(tx, ty, w, h) >= nearest && !nodeReaches(tx, ty, w, h, range, to.tx, to.ty, to.w, to.h)) return false;
+      if (taking.some((n) => (n.tx - tx) ** 2 + (n.ty - ty) ** 2 < AI.nodeSpacing ** 2)) return false;
+      return touchesGrid(world, pid, nd, tx, ty, w, h);
     },
   });
   return r.spot;

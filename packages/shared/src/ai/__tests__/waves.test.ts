@@ -152,6 +152,77 @@ describe('in an enemy base', () => {
     expect(w.structures.has(far.id)).toBe(false);
   });
 
+  /** A wave next to a Refinery of player 1, whose Core the bot has never seen: pings place it at (x, y), give or take `r` tiles. */
+  const located = (x: number, y: number, r: number, tanksAt: [number, number], farmAt: [number, number]) => {
+    const b = war();
+    const { sim, bot, w } = b;
+    rich(w, 1);
+    const farm = placeBuilt(w, 'refinery', 1, ...farmAt);
+    const tanks = army(sim, 0, 'battle_tank', 10, ...tanksAt);
+    see(w);
+    peek(bot).intel.fixes.set(1, { player: 1, tick: w.tick, x, y, r: r * S });
+    peek(bot).perceive(w, w.players[0]);
+    peek(bot).launch(w, w.players[0], tanks);
+    peek(bot).foe = 1;
+    run(sim, 2 * THINK);
+    expect(w.vision[0].ghosts.has(farm.id)).toBe(true);
+    expect(w.vision[0].ghosts.has(b.far.id)).toBe(false);
+    return { ...b, farm, tanks };
+  };
+
+  it('goes straight for a Core that only the Locator has found so far', () => {
+    const { far, fx, fy } = war();
+    const b = located(far.x + S, far.y - S, 2, [fx - 21, fy - 1], [fx - 16, fy + 2]);
+    // (They shoot at the Refinery as they drive by, but nobody stops for it.)
+    for (let i = 0; i < 90 && b.w.structures.has(b.far.id); i++) {
+      expect(after(b.tanks, b.far)).toBe(true);
+      run(b.sim, T);
+    }
+    expect(b.w.structures.has(b.far.id)).toBe(false);
+  });
+
+  /** Until the Core falls nobody takes aim at anything else, or attack-moves: that is a stop at every building in sight. */
+  const straight = (b: BotSim & { w: World; far: Structure; tanks: Unit[] }, sec: number) => {
+    for (let i = 0; i < sec && b.w.structures.has(b.far.id); i++) {
+      const wave = b.tanks.filter((u) => u.hp > 0 && u.id !== peek(b.bot).scoutId);
+      const stops = wave.flatMap((u) => ((u.order?.k === 'attack' && u.order.target !== b.far.id) || (u.order?.k === 'move' && u.order.attackMove) ? [u.order] : []));
+      expect(JSON.stringify(stops), `after ${i} s`).toBe('[]');
+      run(b.sim, T);
+    }
+    expect(b.w.structures.has(b.far.id)).toBe(false);
+  };
+
+  it('looks for the Core in the middle of what the pings leave, then around that', () => {
+    const { fx, fy } = war();
+    // The Core is 11 tiles from the middle of a circle of 14, and behind it.
+    straight(located((fx - 8) * S, (fy + 7) * S, 14, [fx - 27, fy - 1], [fx - 22, fy + 2]), 100);
+  });
+
+  it('without any pings it looks for it in the middle of the buildings it knows', () => {
+    const { fx, fy } = war();
+    const b = located(fx * S, fy * S, 14, [fx - 27, fy - 1], [fx - 22, fy + 2]);
+    for (const [dx, dy] of [[-15, -9], [-14, 7], [-10, -3]]) placeBuilt(b.w, 'barracks', 1, fx + dx, fy + dy);
+    const eye = spawnUnit(b.w, 'scout_bike', 0, 0, 0);
+    placeUnit(eye, fx - 18, fy);
+    see(b.w);
+    run(b.sim, 1);
+    expect([...b.w.vision[0].ghosts.values()].filter((g) => g.owner === 1)).toHaveLength(4);
+    peek(b.bot).intel.fixes.clear();
+    run(b.sim, 2 * THINK);
+    straight(b, 100);
+  });
+
+  it('takes the base apart when there is no Core where the pings said', () => {
+    const { fx, fy } = war();
+    const [x, y] = [fx - 60, fy];
+    const { sim, bot, w, farm, tanks } = located(x * S, y * S, 2, [x - 20, y - 1], [x - 15, y + 2]);
+    expect(tanks.every((u) => u.order?.k === 'move' && !u.order.attackMove && Math.hypot(u.order.x - x * S, u.order.y - y * S) < 6 * S)).toBe(true);
+    for (let i = 0; i < 30 && peek(bot).intel.fixes.has(1); i++) run(sim, T);
+    expect(peek(bot).intel.fixes.has(1)).toBe(false);
+    for (let i = 0; i < 40 && w.structures.has(farm.id); i++) run(sim, T);
+    expect(w.structures.has(farm.id)).toBe(false);
+  });
+
   it('ignores the turrets when the Core falls before the wave does', () => {
     const b = war();
     const { sim, w, far, fx, fy } = b;
@@ -206,6 +277,73 @@ describe('in an enemy base', () => {
   });
 });
 
+describe('getting at the defenders', () => {
+  /** Drives on, firing at what it passes: no stop for anything. */
+  const driving = (u: Unit): boolean => u.order?.k === 'move' && !u.order.attackMove && !u.order.force;
+  const fighting = (u: Unit): boolean => u.order?.k === 'move' && !!u.order.attackMove;
+  const alive = (units: Unit[]): Unit[] => units.filter((u) => u.hp > 0);
+  const sees = (u: Unit, foes: Unit[]): boolean => alive(foes).some((f) => Math.hypot(u.x - f.x, u.y - f.y) <= unitDef(u.def).vision * S);
+
+  it('passes the buildings on its way to them, and fights as soon as it sees them', () => {
+    const b = war();
+    const { sim, w, fx, fy } = b;
+    rich(w, 1);
+    // A Flak Array can't hurt tanks, and a Barracks nobody at all.
+    placeBuilt(w, 'flak_array', 1, fx - 19, fy + 2);
+    placeBuilt(w, 'barracks', 1, fx - 19, fy - 5);
+    const tanks = army(sim, 0, 'battle_tank', 10, fx - 26, fy - 1);
+    const guard = army(sim, 1, 'battle_tank', 8, fx - 6, fy - 1);
+    for (const u of guard) u.stance = 'hold'; // they wait for them
+    send(b, tanks);
+    run(sim, 2 * THINK);
+    expect(tanks.every(driving)).toBe(true);
+    // 12 tiles at 1.6 tiles/s until the first of them sees the guard, then 5 s of fighting.
+    let met = 0;
+    for (let i = 0; i < 15 && met < 5; i++) {
+      run(sim, THINK);
+      for (const u of alive(tanks)) if (!sees(u, guard)) expect(driving(u), `tank ${tanks.indexOf(u)} after ${i} s`).toBe(true);
+      if (alive(tanks).some((u) => sees(u, guard) && fighting(u))) met++;
+    }
+    expect(met).toBe(5);
+  });
+
+  it('lets artillery fire from as far away as it can, instead of driving up to them', () => {
+    const b = war();
+    const { sim, w, fx, fy } = b;
+    rich(w, 1);
+    const tanks = army(sim, 0, 'battle_tank', 10, fx - 24, fy - 1);
+    const trucks = army(sim, 0, 'artillery_truck', 4, fx - 26, fy + 3);
+    const guard = army(sim, 1, 'battle_tank', 8, fx - 6, fy - 1);
+    for (const u of guard) u.stance = 'hold';
+    send(b, [...tanks, ...trucks]);
+    let closest = Infinity;
+    let shelled = 0;
+    for (let i = 0; i < 20 * T && alive(guard).length > 2; i++) {
+      run(sim, 1);
+      for (const u of alive(trucks)) {
+        for (const f of alive(guard)) closest = Math.min(closest, Math.hypot(u.x - f.x, u.y - f.y) / S);
+        if (guard.some((f) => f.id === u.targetId)) shelled++;
+      }
+    }
+    expect(shelled).toBeGreaterThan(0);
+    // Its range is 16 tiles, its sight 7.
+    expect(closest).toBeGreaterThan(12);
+  });
+
+  it('sends only those after aircraft who can hit them', () => {
+    const b = war('normal', ['voltwrights', 'starfall']);
+    const { sim, far, fx, fy } = b;
+    far.hp = far.maxHp = 90_000;
+    const tanks = army(sim, 0, 'battle_tank', 6, fx - 10, fy - 1);
+    const rockets = army(sim, 0, 'rocket_trooper', 6, fx - 10, fy + 2);
+    army(sim, 1, 'gunship', 6, fx - 4, fy + 6);
+    send(b, [...tanks, ...rockets]);
+    run(sim, 2 * THINK);
+    expect(alive(rockets).some(fighting)).toBe(true);
+    expect(after(alive(tanks), far)).toBe(true);
+  });
+});
+
 describe('going in', () => {
   /** Two halves of a wave, one near an enemy base (with `coils` Arc Coils), the other `behind` tiles further back. */
   const halves = (behind: number, coils = 10) => {
@@ -255,7 +393,7 @@ describe('going in', () => {
     const [lone] = army(sim, 1, 'rifleman', 1, fx - 4, fy + 9);
     see(w);
     run(sim, THINK);
-    const busy = tanks.filter((u) => u.order?.k === 'move' && u.order.attackMove);
+    const busy = tanks.filter((u) => !after([u], far));
     expect(busy.length).toBeGreaterThan(0);
     expect(busy.length).toBeLessThanOrEqual(2);
     expect(after(tanks.filter((u) => !busy.includes(u)), far)).toBe(true);

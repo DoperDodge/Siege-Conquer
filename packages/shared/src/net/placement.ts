@@ -16,16 +16,17 @@ import {
   TILE_BLOCKED,
   TILE_SPECIAL,
   adjacentRubberTrees,
+  conducts,
   footprintOf,
   isFieldWork,
   needsGrid,
   needsRubberTree,
-  nodeReaches,
-  rectsTouch,
+  spareLinks,
   specialRequirement,
   tileRule,
+  wiredTo,
 } from '../sim/placerules';
-import { SF, type MatchInfo, type ViewSnapshot } from './view';
+import { SF, type MatchInfo, type StructureView, type ViewSnapshot } from './view';
 
 export { footprintOf, isFieldWork, needsGrid };
 
@@ -223,29 +224,36 @@ function radiusBlock(out: PlacementPreview, cx: number, cy: number, r: number, w
   }
 }
 
+const isMine = (s: StructureView, me: number) => s.owner === me && hasStructureDef(s.def);
+
+/** The viewer's spare node links (see `spareLinks`), kept for as long as the view stays the same. */
+let spareMemo: { of: readonly StructureView[]; tick: number; links: Map<number, number[]> } | null = null;
+function spareIn(view: ViewSnapshot, me: number): Map<number, number[]> {
+  if (spareMemo?.of !== view.structures || spareMemo.tick !== view.tick) {
+    const list = view.structures.filter((s) => isMine(s, me) && s.state === 'active' && conducts(structureDef(s.def)));
+    spareMemo = { of: view.structures, tick: view.tick, links: spareLinks(list) };
+  }
+  return spareMemo.links;
+}
+
 /**
- * Approximate Grid connectivity (§8.5): the footprint shares an edge with one of your structures
- * (active, building or planned, not isolated), or lies within range of one of your Power Nodes, or
- * the structure itself is a node that reaches one. The server's economy system decides for real.
+ * Grid connectivity (§8.5) from what the client knows, the same rule as the server's `touchesGrid`: the footprint shares
+ * an edge with one of your structures (standing, building or planned, not isolated), or a Power Node reaches from one to
+ * the other and can take one more link.
  */
 function connectedToGrid(view: ViewSnapshot, me: number, d: StructureDef, tx: number, ty: number, w: number, h: number, pending?: readonly PlanSpec[]): boolean {
-  const selfRange = d.node?.range ?? 0;
-  const touches = (sx: number, sy: number, sw: number, sh: number) => rectsTouch(sx, sy, sw, sh, tx, ty, w, h);
-  const inRange = (sx: number, sy: number, sw: number, sh: number, range: number) => nodeReaches(sx, sy, sw, sh, range, tx, ty, w, h);
+  const at = { tx, ty, w, h };
+  const takes = (s: StructureView) => s.links.length < (structureDef(s.def).node?.links ?? 0) || spareIn(view, me).has(s.id);
   for (const s of view.structures) {
-    if (s.owner !== me) continue;
-    if (s.flags & SF.ISOLATED) continue;
-    if (touches(s.tx, s.ty, s.w, s.h)) return true;
-    const sd = hasStructureDef(s.def) ? structureDef(s.def) : null;
-    if (sd?.node && inRange(s.tx, s.ty, s.w, s.h, sd.node.range)) return true;
-    if (selfRange && nodeReaches(tx, ty, w, h, selfRange, s.tx, s.ty, s.w, s.h)) return true;
+    if (!isMine(s, me) || s.flags & SF.ISOLATED || (s.state !== 'active' && s.state !== 'building' && s.state !== 'plan')) continue;
+    const sd = structureDef(s.def);
+    if (wiredTo(d, at, sd, s, sd.node?.range ?? 0, takes)) return true;
   }
   for (const p of pending ?? []) {
     if (!hasStructureDef(p.def)) continue;
     const pd = structureDef(p.def);
     const [pw, ph] = footprintOf(pd, p.rot);
-    if (touches(p.tx, p.ty, pw, ph)) return true;
-    if (pd.node && inRange(p.tx, p.ty, pw, ph, pd.node.range)) return true;
+    if (wiredTo(d, at, pd, { tx: p.tx, ty: p.ty, w: pw, h: ph }, pd.node?.range ?? 0, () => true)) return true;
   }
   return false;
 }

@@ -11,7 +11,7 @@ import { CORE_RADIUS_TIER_MULT, NO_BUILD_NEAR_ENEMY_CORE } from '../data/constan
 import { hasStructureDef, structureDef, structuresFor } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { HALF_TILE, SUB_PER_TILE, isqrt } from '../math/fixed';
-import { onMainGrid } from './grid';
+import { nodeRange, nodeTakes, onMainGrid } from './grid';
 import {
   TILE_BLOCKED,
   TILE_SPECIAL,
@@ -20,11 +20,10 @@ import {
   isFieldWork,
   needsGrid,
   needsRubberTree,
-  nodeReaches,
   normalizeRot,
-  rectsTouch,
   specialRequirement,
   tileRule,
+  wiredTo,
 } from './placerules';
 import { coreRadius } from './systems/matchflow';
 import { missingRequirement } from './tech';
@@ -229,14 +228,12 @@ export function countOwned(world: World, pid: number, defId: string): number {
 
 /** Would the footprint join the player's Main Grid (§8.5)? Mirrors net/placement.ts connectedToGrid. */
 export function touchesGrid(world: World, pid: number, d: StructureDef, tx: number, ty: number, w: number, h: number, ignore?: ReadonlySet<number>): boolean {
-  const selfRange = d.node?.range ?? 0;
+  const at = { tx, ty, w, h };
+  const takes = (s: Structure) => nodeTakes(world, s);
   for (const s of world.structures.values()) {
-    if (s.owner !== pid || ignore?.has(s.id) || s.state === 'selling') continue;
-    if (s.state !== 'plan' && !onMainGrid(world, s)) continue;
-    if (rectsTouch(s.tx, s.ty, s.w, s.h, tx, ty, w, h)) return true;
-    const sd = structureDef(s.def);
-    if (sd.node && nodeReaches(s.tx, s.ty, s.w, s.h, sd.node.range, tx, ty, w, h)) return true;
-    if (selfRange && nodeReaches(tx, ty, w, h, selfRange, s.tx, s.ty, s.w, s.h)) return true;
+    if (s.owner !== pid || ignore?.has(s.id)) continue;
+    if (s.state === 'active' ? !onMainGrid(world, s) : s.state !== 'plan' && s.state !== 'building') continue;
+    if (wiredTo(d, at, structureDef(s.def), s, nodeRange(world, s), takes)) return true;
   }
   return false;
 }

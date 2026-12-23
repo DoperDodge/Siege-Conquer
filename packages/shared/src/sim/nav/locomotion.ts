@@ -4,7 +4,7 @@
 // arrival tolerance + infantry sub-cell slots. Air units fly straight and never enter enemy veils.
 import { MOVEMENT } from '../../data/constants';
 import { HALF_TILE, SUB_PER_TILE, isqrt } from '../../math/fixed';
-import { angleDiff, atan2Int, cosInt, sinInt, turnToward } from '../../math/trig';
+import { angleDiff, atan2Int, turnToward } from '../../math/trig';
 import { damageEntity } from '../damage';
 import { forUnitsInRadius } from '../spatial';
 import { statusSpeedPct } from '../status';
@@ -17,6 +17,7 @@ import { getGraph } from './hpa';
 import type { MoveInfo } from './info';
 import { cancelRequest, crushableWallAt, queueRefine, requestPath } from './planner';
 import { lineClear } from './search';
+import { meetsVeil, slideStep } from './slide';
 import type { NavLayer, NavState, NavWorld } from './types';
 // Imported constants snapshotted into module locals (hot loops; avoids live-binding getters).
 const L_SUB_PER_TILE = SUB_PER_TILE;
@@ -33,6 +34,7 @@ const L_REFINE_AHEAD = REFINE_AHEAD;
 const L_FLOW_LOOKAHEAD = FLOW_LOOKAHEAD;
 const L_PROGRESS_TICKS = PROGRESS_TICKS;
 const L_CROWD_ARRIVE_TILES = CROWD_ARRIVE_TILES;
+const L_SLIDE_TICKS = MOVEMENT.veilSlideTicks;
 
 /** Infantry sub-cell offsets (§11.1: center + 4 corners). */
 export const SLOT_DX = [0, -1024, 1024, -1024, 1024];
@@ -404,6 +406,30 @@ export function inEnemyVeil(nav: NavWorld, tk: number, x: number, y: number): bo
   return (nav.tflags[t] & TF_VEIL) !== 0 && nav.veilTeam[t] !== tk;
 }
 
+/**
+ * Along an enemy's Grace Veil instead of into it: a held stick slides to the side it points to, an order goes all the
+ * way around on one side (a squad's veils overlap, so its edge has dents), or the other way where the map ends.
+ */
+function slideAlong(world: World, nav: NavWorld, u: Unit, st: NavState, tk: number, want: number, step: number, inVeil: (x: number, y: number) => boolean): { dx: number; dy: number } | null {
+  let v = null;
+  let best = Infinity;
+  for (const o of nav.veils) {
+    const d2 = (o.x - u.x) ** 2 + (o.y - u.y) ** 2;
+    if (o.tk === tk || d2 >= best) continue;
+    best = d2;
+    v = o;
+  }
+  if (!v) return null;
+  const { x: cx, y: cy } = v;
+  const go = (side: number) => slideStep(u.x, u.y, cx, cy, want, step, side, inVeil, nav.w * L_SUB_PER_TILE - 1, nav.h * L_SUB_PER_TILE - 1);
+  const side = u.fx.flying || world.tick - st.slideTick > L_SLIDE_TICKS ? 0 : st.slide;
+  let s = go(side);
+  if (!s && !u.fx.flying) s = go(side ? -side : 1) ?? go(-1);
+  st.slide = s?.side ?? 0;
+  st.slideTick = world.tick;
+  return s;
+}
+
 /** Air units fly straight (§11.1 "Air ignores terrain"), sliding along enemy veils instead of entering. */
 export function moveAir(world: World, nav: NavWorld, u: Unit, st: NavState, mi: MoveInfo, tk: number): boolean {
   const dx = st.gx - u.x;
@@ -423,32 +449,21 @@ export function moveAir(world: World, nav: NavWorld, u: Unit, st: NavState, mi: 
   const step = sp < d ? sp : d;
   let mx = Math.trunc((dx * step) / d);
   let my = Math.trunc((dy * step) / d);
-  if (inEnemyVeil(nav, tk, u.x + mx, u.y + my)) {
-    // Slide tangentially (try both sides, prefer the one closer to the goal).
-    let bestD = Infinity;
-    let bx = 0;
-    let by = 0;
-    for (let s = -1; s <= 1; s += 2) {
-      const a = want + s * 256;
-      const sx = Math.trunc((cosInt(a) * step) / 4096);
-      const sy = Math.trunc((sinInt(a) * step) / 4096);
-      if (inEnemyVeil(nav, tk, u.x + sx, u.y + sy)) continue;
-      const ex = st.gx - u.x - sx;
-      const ey = st.gy - u.y - sy;
-      const dd = ex * ex + ey * ey;
-      if (dd < bestD) {
-        bestD = dd;
-        bx = sx;
-        by = sy;
-      }
+  const inVeil = (x: number, y: number): boolean => inEnemyVeil(nav, tk, x, y);
+  if (nav.graceActive && meetsVeil(u.x, u.y, dx, dy, d, step, world.tick - st.slideTick <= L_SLIDE_TICKS, inVeil)) {
+    if (!u.fx.flying && inVeil(st.gx, st.gy)) {
+      st.partial = true; // an order into a veil ends at its edge
+      arrive(world, nav, u, st, mi, null, tk);
+      return false;
     }
-    if (bestD === Infinity) {
+    const s = slideAlong(world, nav, u, st, tk, want, step, inVeil);
+    if (!s) {
       u.vx = 0;
       u.vy = 0;
       return false;
     }
-    mx = bx;
-    my = by;
+    mx = s.dx;
+    my = s.dy;
   }
   const maxX = nav.w * L_SUB_PER_TILE - 1;
   const maxY = nav.h * L_SUB_PER_TILE - 1;

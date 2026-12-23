@@ -8,13 +8,14 @@
 // certainly in, one with a higher seq certainly not. From the server position we replay one movement step per
 // 50 ms of our input timeline up to now, with the same integer flight rule as the sim (systems/commander.ts
 // issueMove toward a look-ahead point + nav/locomotion.ts moveAir: straight line at the unit's speed, clamped to
-// the map) and the same Boost timing (§7.2).
+// the map, along the edge of an enemy's Grace Veil instead of into it) and the same Boost timing (§7.2).
 //
 // The ship is predicted while the stick is held and until the delayed view has caught up with its stop; otherwise
 // it shows the ordinary interpolated position. Every jump between consecutive predictions (a new snapshot,
 // switching modes) becomes an offset that decays to zero over CORRECTION_MS. Big jumps (respawn) snap.
-import { COMBAT, COMMANDER, factionDef, isqrt, SUB_PER_PX, SUB_PER_TILE, TICK_MS, tpsToSubPerTick, unitDef, type FactionId } from '@fallpoint/shared';
+import { atan2Int, COMBAT, COMMANDER, factionDef, isqrt, MOVEMENT, SUB_PER_PX, SUB_PER_TILE, TICK_MS, tpsToSubPerTick, unitDef, type FactionId } from '@fallpoint/shared';
 import { STATUS_BITS, UF, type UnitView } from '@fallpoint/shared/net/view';
+import { meetsVeil, slideStep } from '@fallpoint/shared/sim/nav/slide';
 
 export const CORRECTION_MS = 100;
 /** Corrections longer than this snap (respawn, relaunch) instead of sliding. */
@@ -55,6 +56,9 @@ export interface CommanderState {
   speed: number;
   /** Status speed multiplier in % (0 = can't move). */
   speedPct: number;
+  /** Enemies' Grace Veils we have seen the edge of (§5.1): the middles of their Cores and how far they reach. */
+  veils?: readonly { x: number; y: number }[];
+  veilR?: number;
 }
 
 /** Base flight speed of a commander def for a faction (world.ts unitSpeed without a World). */
@@ -75,24 +79,40 @@ export function statusSpeedPctOf(status: number): number {
   return pct;
 }
 
-/** One sim tick of commander flight (systems/commander.ts + moveAir), integer math. Returns the new position. */
-export function flightStep(x: number, y: number, fx: number, fy: number, speed: number, pct: number, maxX: number, maxY: number, out: { x: number; y: number }): void {
+/**
+ * One sim tick of commander flight (systems/commander.ts + moveAir), integer math: the new position. `veils`: ground
+ * closed to it, `touching` its edge just now. Returns whether it slid along the edge.
+ */
+export function flightStep(x: number, y: number, fx: number, fy: number, speed: number, pct: number, maxX: number, maxY: number, out: { x: number; y: number }, veils?: CommanderState['veils'], veilR = 0, touching = false): boolean {
   out.x = x;
   out.y = y;
-  if (fx === 0 && fy === 0) return;
+  if (fx === 0 && fy === 0) return false;
   const len = isqrt(fx * fx + fy * fy) || 1;
   const look = Math.max(speed * 4, 2 * SUB_PER_TILE);
   const dx = Math.trunc((fx * look) / len);
   const dy = Math.trunc((fy * look) / len);
   const d2 = dx * dx + dy * dy;
   const tol = Math.max(speed, 1024);
-  if (d2 <= tol * tol) return;
+  if (d2 <= tol * tol) return false;
   const sp = Math.floor((speed * pct) / 100);
-  if (sp <= 0) return;
+  if (sp <= 0) return false;
   const d = isqrt(d2);
   const step = sp < d ? sp : d;
+  if (veils?.length) {
+    // The sim closes whole tiles (nav/grid.ts): those whose middle lies within the radius.
+    const mid = (v: number): number => Math.floor(v / SUB_PER_TILE) * SUB_PER_TILE + SUB_PER_TILE / 2;
+    const inVeil = (ax: number, ay: number): boolean => veils.some((v) => (mid(ax) - v.x) ** 2 + (mid(ay) - v.y) ** 2 <= veilR * veilR);
+    if (meetsVeil(x, y, dx, dy, d, step, touching, inVeil)) {
+      const v = veils.reduce((a, b) => ((b.x - x) ** 2 + (b.y - y) ** 2 < (a.x - x) ** 2 + (a.y - y) ** 2 ? b : a));
+      const s = slideStep(x, y, v.x, v.y, atan2Int(dy, dx), step, 0, inVeil, maxX, maxY);
+      out.x += s?.dx ?? 0;
+      out.y += s?.dy ?? 0;
+      return true;
+    }
+  }
   out.x = Math.max(0, Math.min(maxX, x + Math.trunc((dx * step) / d)));
   out.y = Math.max(0, Math.min(maxY, y + Math.trunc((dy * step) / d)));
+  return false;
 }
 
 /** 16-direction facing bucket (0 = east, clockwise) of a fly vector. */
@@ -300,6 +320,9 @@ export class CommanderPredictor {
     let tick = b.tick;
     let readyAt = b.tick + b.boostCooldown;
     let until = b.boosting ? Math.max(b.tick + 1, readyAt - (BOOST_COOLDOWN_TICKS - BOOST_TICKS)) : b.tick;
+    // Ticks since it last touched a veil: right at the edge of one, it probably does.
+    const { veils, veilR = 0 } = b;
+    let touch = veils?.some((v) => Math.hypot(x - v.x, y - v.y) < veilR + SUB_PER_TILE / 2) ? 0 : Infinity;
     // Index of the input active at a time t (the last one sent at or before t).
     let k = -1;
     const o = this.tmp2;
@@ -315,7 +338,7 @@ export class CommanderPredictor {
         readyAt = tick + BOOST_COOLDOWN_TICKS;
       }
       const speed = until > tick ? Math.floor(b.speed * COMMANDER.boostMult) : b.speed;
-      flightStep(x, y, fx, fy, speed, b.speedPct, this.maxX, this.maxY, o);
+      touch = flightStep(x, y, fx, fy, speed, b.speedPct, this.maxX, this.maxY, o, veils, veilR, ++touch <= MOVEMENT.veilSlideTicks) ? 0 : touch;
       if (j <= whole) {
         x = o.x;
         y = o.y;
@@ -332,7 +355,7 @@ export class CommanderPredictor {
 }
 
 /** CommanderState from a snapshot's view of our commander. */
-export function commanderState(u: UnitView, faction: FactionId, tick: number, ack: number, recvAt: number, boostCooldown: number): CommanderState {
+export function commanderState(u: UnitView, faction: FactionId, tick: number, ack: number, recvAt: number, boostCooldown: number, veils?: CommanderState['veils'], veilR?: number): CommanderState {
   return {
     x: u.x,
     y: u.y,
@@ -343,5 +366,7 @@ export function commanderState(u: UnitView, faction: FactionId, tick: number, ac
     boostCooldown,
     speed: commanderSpeed(u.def, faction),
     speedPct: statusSpeedPctOf(u.status),
+    veils,
+    veilR,
   };
 }

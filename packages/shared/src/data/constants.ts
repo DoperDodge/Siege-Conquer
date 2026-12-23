@@ -481,6 +481,10 @@ export const MOVEMENT = {
   lavaHoverPctPerSec: 10,
   /** Grace Veil push-out speed for intruders, tiles/s (§5.1 "gently pushed out"). */
   veilPushTilesPerSec: 4,
+  /** A flier keeps to its way around a Grace Veil until it hasn't touched one for `veilSlideTicks`, and as long as the
+   *  way it wants to go meets the veil within `veilLookTiles` (the edge is made of tiles: one free step means little). */
+  veilSlideTicks: 10,
+  veilLookTiles: 1.5,
   /** Turn rates in angle units (1024 = full turn) per tick, per movement class. */
   turnRate: { foot: 256, wheeled: 40, tracked: 28, hover: 40, air: 48, burrowed: 64 } as Record<string, number>,
   /** Vehicles turn in place when the heading error exceeds this (angle units). */

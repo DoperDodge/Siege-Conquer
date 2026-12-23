@@ -36,15 +36,17 @@ export interface BotLevelDef {
   raids: boolean;
   /** Guardians it keeps at home once it has a Guardian Bay (§10.3): common ids and how many of each. */
   guards: Record<string, number>;
+  /** Seconds into the drop phase (30 s) when it locks its landing spot, somewhere from the first to the second. */
+  dropSec: readonly [number, number];
 }
 
 export const BOT_LEVELS: Record<BotLevel, BotLevelDef> = {
-  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, growthPct: 10, cushion: 4000, micro: false, narrowPings: false, squads: 1, raids: false, guards: { warden_mech: 1, spark_drone: 2 } },
-  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, growthPct: 25, cushion: 500, micro: false, narrowPings: true, squads: 1, raids: true, guards: { warden_mech: 4, spark_drone: 4, lancer_sentinel: 4 } },
-  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 } },
+  easy: { apm: 20, reactionSec: 2, thinkTicks: 30, firstWave: 2500, waveStep: 1000, maxWave: 8000, retreatPct: 25, queueDepth: 1, maxPlans: 1, growthPct: 10, cushion: 4000, micro: false, narrowPings: false, squads: 1, raids: false, guards: { warden_mech: 1, spark_drone: 2 }, dropSec: [15, 28] },
+  normal: { apm: 60, reactionSec: 1, thinkTicks: 20, firstWave: 4000, waveStep: 1500, maxWave: 14000, retreatPct: 35, queueDepth: 2, maxPlans: 2, growthPct: 25, cushion: 500, micro: false, narrowPings: true, squads: 1, raids: true, guards: { warden_mech: 4, spark_drone: 4, lancer_sentinel: 4 }, dropSec: [8, 22] },
+  hard: { apm: 150, reactionSec: 0.3, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 18000, retreatPct: 40, queueDepth: 2, maxPlans: 3, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 }, dropSec: [4, 14] },
   // Brutal (§24 "optional, clearly labeled"): Hard's brain with more hands. Its +15% income lands with the
   // lobby label (D-AI-8).
-  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 } },
+  brutal: { apm: 300, reactionSec: 0.2, thinkTicks: 10, firstWave: 5000, waveStep: 2000, maxWave: 20000, retreatPct: 40, queueDepth: 3, maxPlans: 4, growthPct: 30, cushion: 500, micro: true, narrowPings: true, squads: 2, raids: true, guards: { warden_mech: 6, spark_drone: 6, lancer_sentinel: 6 }, dropSec: [3, 10] },
 };
 
 type Pair = readonly [number, number];
@@ -65,17 +67,17 @@ export const AI = {
   powerHeadroom: 2,
   /** Planned generators are counted at this % of their nominal output (wind varies by map). */
   plannedGenPct: 70,
-  /** Bot power nodes keep at least this spacing (tiles) and stop at `maxNodes`. */
+  /** Bot power nodes keep at least this spacing (tiles) from nodes with links to give, and stop at `maxNodes`. */
   nodeSpacing: 6,
   maxNodes: 24,
-  /** A node with at least this many links is treated as full when choosing a spot. */
-  nodeFullLinks: 7,
   /** Placement search: candidate positions checked with the full validator per search. */
   placeChecks: 80,
   /** A structure step that finds no spot this many times in a row is skipped. */
   placeFailLimit: 6,
   /** Gold counts as "far" (worth a Core Tower toward it) when no buildable tile is this close to it. */
   goldReachTiles: 8,
+  /** How much farther from the gold (tiles) a Refinery may stand to have power at once; beyond that a node comes first. */
+  goldDetourTiles: 2,
   /** Muster point: tiles from the Core toward the map center (or the known enemy). */
   musterTiles: 11,
   /** Defensive structures go this many tiles out from the Core toward the front. */
@@ -131,6 +133,8 @@ export const AI = {
   engageTiles: 20,
   /** A remembered base is forgotten when the wave gets this close and sees no structure there. */
   baseForgetTiles: 10,
+  /** Without any ping, a wave that knows this many buildings of the base it is in looks for the Core among them. */
+  huntBuildings: 4,
   /** Units built during an attack follow it as one group: at most `reserveTiles` tiles out, and once they are worth
    *  `reinforceValue` ($) and `reservePct` % of the wave; further out only as a wave of their own. They count as part
    *  of the wave from `joinTiles` tiles on. */
@@ -316,8 +320,43 @@ export const AI = {
   /** An Exile's commander (§13.5) keeps this far (tiles) out of the reach of anti-air it knows of, and settles on the
    *  Derelict Core within `arriveTiles` of its middle. One with guns around it counts as this much farther (seconds). */
   exile: { clearTiles: 2, arriveTiles: 1.5, guardedSec: 30 },
+  /** Core Relaunch out of a lost base (§13.8): raiders within `tiles` of the Core, worth `oddsPct` % of the troops within
+   *  `guardTiles` of it and its turrets, and as much as the whole army. The defenders leave ahead of the Core if it can
+   *  take `holdPct` % of what the raiders do to it until it lifts off. */
+  escape: { tiles: 14, oddsPct: 250, guardTiles: 30, holdPct: 200 },
   /** Structures the base has lost touch with are sold when enemy fighters come this close (tiles). */
   sellTiles: 14,
+  /** Where a base belongs (ai/spots.ts): the drop (§4.1) and a Relaunch. Places are looked at in steps of `stepTiles`.
+   *  Each gold tile within `tiles` of the Core has its `worth`, up to as many as are `enough`; the rings overlap, so near
+   *  gold counts in all of them. Copper and iron count inside the Build Area. Up to `roomSlackPct` % of the ground there
+   *  may be unbuildable. */
+  spots: {
+    stepTiles: 2,
+    gold: [
+      { tiles: 9, enough: 16, worth: 6 },
+      { tiles: 14, enough: 32, worth: 8 },
+      { tiles: 26, enough: 64, worth: 2 },
+    ],
+    copper: { enough: 30, worth: 2 },
+    iron: { enough: 20, worth: 2 },
+    roomSlackPct: 50,
+    /** Drop: the places worth at least `choicePct` % of the best one that are `apartTiles` from each other. */
+    choicePct: 45,
+    apartTiles: 24,
+    /** In a squad: this far (tiles, from and to) from a teammate's pin. */
+    mateTiles: [18, 40],
+    /** Relaunch: this much farther from an enemy Core than the rules want, this far from the raiders and from a spot that
+     *  was refused (tiles), and worth at least this much. */
+    enemyMarginTiles: 4,
+    fleeTiles: 30,
+    refusedTiles: 12,
+    minWorth: 60,
+    /** What a landing spot keeps of its worth (%) on a road between enemy bases, or next to enemy troops; all of it from
+     *  `tiles` on. The Core goes elsewhere when troops turn up within `awayTiles` of where it is going to land. */
+    roads: { tiles: 14, leastPct: 40 },
+    troops: { tiles: 24, leastPct: 10 },
+    awayTiles: 16,
+  },
   /** Units at home below this % of their HP go to a Repair Depot first, while there is this much cash ($). */
   mendPct: 75,
   mendCash: 300,
@@ -394,7 +433,9 @@ export const BUILD_ORDERS: Record<string, BuildStep[]> = {
   /** M1 standard opening, common units only. */
   standard: [
     { u: 'constructor_drone', n: 1 },
-    // Income first: nobody can attack during the grace period, and each Refinery brings a free Harvester.
+    // Income first: nobody can attack during the grace period, and each Refinery brings a free Harvester. A Core Tower
+    // carries the Build Area to the gold when it is out of reach: a Refinery far from it earns half as much.
+    { when: 'gold_far', then: [{ s: 'core_tower', near: 'gold' }] },
     { s: 'refinery', near: 'gold' },
     { s: 'refinery', n: 2, near: 'gold' },
     { s: 'barracks' },
@@ -411,9 +452,6 @@ export const BUILD_ORDERS: Record<string, BuildStep[]> = {
     // Home defence out of materials, while the cash goes into the army (§10.3).
     { s: 'guardian_bay' },
     { s: 'locator_array' },
-    // Expand toward gold with a Core Tower when the vein is out of reach, then a second Refinery on it.
-    { when: 'gold_far', then: [{ s: 'core_tower', near: 'gold' }] },
-    { s: 'refinery', n: 2, near: 'gold' },
     { when: 'enemy_air_seen', then: [{ s: 'flak_array', n: 2, near: 'front' }] },
     { s: 'spark', n: 2, near: 'front' },
   ],

@@ -21,6 +21,11 @@ export function needsGrid(d: StructureDef): boolean {
   return !!(d.powerUse || d.extractor || d.crafter || d.storage || d.powerGen || d.batteryPU || d.waterStorage || d.produces);
 }
 
+/** Does it carry the Grid (§8.5)? Everything but walls, landmines and field works. */
+export function conducts(d: StructureDef): boolean {
+  return !d.flags?.some((f) => f === 'wall' || f === 'landmine' || f === 'fieldWork');
+}
+
 /** Field works ignore the Build Area (§9.1): landmines, Sapper walls, ability-created defenses. */
 export function isFieldWork(d: StructureDef): boolean {
   return !!d.flags?.includes('fieldWork');
@@ -114,6 +119,109 @@ export function nodeReaches(ntx: number, nty: number, nw: number, nh: number, ra
   const dx = cx < minX ? minX - cx : cx > maxX ? cx - maxX : 0;
   const dy = cy < minY ? minY - cy : cy > maxY ? cy - maxY : 0;
   return dx * dx + dy * dy <= 4 * range * range;
+}
+
+interface Rect {
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Would a structure of type `d` on footprint `at` be wired to `s`, one of your structures (of type `sd`) that is on the
+ * Grid or will be (§8.5)? They share an edge, or a Power Node on either side reaches the other. `range` is the reach
+ * of `s` if it is a node, `takes` says whether that node can take one more.
+ */
+export function wiredTo<S extends Rect>(d: StructureDef, at: Rect, sd: StructureDef, s: S, range: number, takes: (s: S) => boolean): boolean {
+  if (!conducts(sd)) return false;
+  if (rectsTouch(s.tx, s.ty, s.w, s.h, at.tx, at.ty, at.w, at.h)) return true;
+  const reached = !!d.node && nodeReaches(at.tx, at.ty, at.w, at.h, d.node.range, s.tx, s.ty, s.w, s.h);
+  if (sd.node) return (reached || nodeReaches(s.tx, s.ty, s.w, s.h, range, at.tx, at.ty, at.w, at.h)) && takes(s);
+  return reached && needsGrid(sd);
+}
+
+/** A structure as the Grid's wiring sees it. */
+export interface Wired extends Rect {
+  id: number;
+  links: readonly number[];
+}
+
+/**
+ * Links that could go without cutting anything off (§8.5): their two ends stay connected through shared edges or
+ * other links. For each structure that has any, the ids at the far ends. `list` is what conducts one player's Grid.
+ * (The other links are the graph's bridges, found in one depth-first walk.)
+ */
+export function spareLinks(list: readonly Wired[]): Map<number, number[]> {
+  const n = list.length;
+  const index = new Map<number, number>();
+  for (let i = 0; i < n; i++) index.set(list[i].id, i);
+  const from: number[] = [];
+  const to: number[] = [];
+  const isLink: boolean[] = [];
+  const edges: number[][] = list.map(() => []);
+  const join = (a: number, b: number, l: boolean) => {
+    edges[a].push(from.length);
+    edges[b].push(from.length);
+    from.push(a);
+    to.push(b);
+    isLink.push(l);
+  };
+  for (let i = 0; i < n; i++) {
+    const a = list[i];
+    for (let j = i + 1; j < n; j++) {
+      const b = list[j];
+      if (rectsTouch(a.tx, a.ty, a.w, a.h, b.tx, b.ty, b.w, b.h)) join(i, j, false);
+    }
+    for (const id of a.links) {
+      const j = index.get(id);
+      if (j !== undefined && j > i) join(i, j, true);
+    }
+  }
+  const seen = new Int32Array(n); // when the walk first came here (0 = not yet)
+  const low = new Int32Array(n); // the earliest place reachable without the edge it came by
+  const via = new Int32Array(n).fill(-1);
+  const next = new Int32Array(n);
+  const needed = new Uint8Array(from.length);
+  let clock = 0;
+  for (let r = 0; r < n; r++) {
+    if (seen[r]) continue;
+    seen[r] = low[r] = ++clock;
+    const path = [r];
+    while (path.length) {
+      const v = path[path.length - 1];
+      if (next[v] < edges[v].length) {
+        const e = edges[v][next[v]++];
+        if (e === via[v]) continue;
+        const o = from[e] === v ? to[e] : from[e];
+        if (seen[o]) low[v] = Math.min(low[v], seen[o]);
+        else {
+          seen[o] = low[o] = ++clock;
+          via[o] = e;
+          path.push(o);
+        }
+        continue;
+      }
+      path.pop();
+      const e = via[v];
+      if (e < 0) continue;
+      const u = from[e] === v ? to[e] : from[e];
+      low[u] = Math.min(low[u], low[v]);
+      if (low[v] > seen[u]) needed[e] = 1;
+    }
+  }
+  const out = new Map<number, number[]>();
+  const add = (a: number, b: number) => {
+    const l = out.get(list[a].id);
+    if (l) l.push(list[b].id);
+    else out.set(list[a].id, [list[b].id]);
+  };
+  for (let e = 0; e < from.length; e++) {
+    if (!isLink[e] || needed[e]) continue;
+    add(from[e], to[e]);
+    add(to[e], from[e]);
+  }
+  return out;
 }
 
 /** Latex tappers (any extractor of latex) must touch at least one rubber tree. */
