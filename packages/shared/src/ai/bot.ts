@@ -36,7 +36,7 @@ import { relaunchClosed, relaunchCost, relaunchDescending } from '../sim/royale/
 import type { Command } from '../sim/commands';
 import { mainGridPower, onMainGrid } from '../sim/grid';
 import { footprintOf, needsGrid, nodeReaches } from '../sim/placerules';
-import { exchangePrice } from '../sim/exchange';
+import { exchangePrice, marketOf } from '../sim/exchange';
 import { coreUpgradeBlocked, coreUpgradeCost } from '../sim/systems/construction';
 import { goldTiles } from '../sim/systems/harvest';
 import { coreRadius } from '../sim/systems/matchflow';
@@ -387,7 +387,7 @@ export class Bot {
     const emergency = slot >= 0 && !relaunchClosed(world, p, { emergency: true });
     // Late on nobody backs down any more, or the last two could go on like that for ever.
     if (!emergency && (relaunchClosed(world, p) || !this.patience(world, 100))) return false;
-    const bill = emergency ? null : billFor(relaunchCost(p), p.materials, this.countActive(world, 'exchange') > 0);
+    const bill = emergency ? null : billFor(relaunchCost(p), p.materials, marketOf(p));
     if (!emergency && !bill) return false;
     const to = this.safeSpot(world, p);
     if (!to) return false;
@@ -1057,7 +1057,8 @@ export class Bot {
   private economy(world: World, p: Player): void {
     // Material starvation: no Exchange and short of what the next structure needs → the commander mines it.
     const short = this.shortMaterial(world, p);
-    this.mineOre = short && this.countActive(world, 'exchange') === 0 ? MINE_ORE[short] : 0;
+    const market = marketOf(p);
+    this.mineOre = short && !market ? MINE_ORE[short] : 0;
     // Nothing to build and little cash: the commander earns some itself.
     const near = this.nearestGold();
     const idle = this.plansOut(world) === 0 && !this.threat;
@@ -1127,7 +1128,7 @@ export class Bot {
     }
     // Exchange top-ups: materials to their stock targets (plus what plans still need), if cash floats. Buys
     // come in lots so a few units of copper don't cost an action each.
-    if (this.countActive(world, 'exchange') > 0) {
+    if (market) {
       const com = this.committed(world, p);
       const free = p.cash - com.cash;
       const stock = { ...AI.stockTargets };
@@ -1137,7 +1138,7 @@ export class Bot {
         const have = (p.materials as Record<string, number>)[mat] - (com.mats[mat] ?? 0);
         const want = Math.floor((target * 1000 - have) / 1000);
         if (want <= 0) continue;
-        const price = exchangePrice(mat as MaterialId, true);
+        const price = exchangePrice(market, mat as MaterialId, true);
         if (price === null) continue;
         const n = Math.min(want, Math.floor((free - AI.exchangeMinCash * 1000) / price));
         if (n > 0 && n >= Math.min(want, AI.exchangeMinLot) && this.cmd({ t: 'exchange', material: mat as MaterialId, amount: n, buy: true })) break;
@@ -1375,7 +1376,7 @@ export class Bot {
     const owed = this.committed(world, p).mats;
     const stock: Record<string, number> = {};
     for (const m of Object.keys(cost.mats)) stock[m] = (p.materials as Record<string, number>)[m] - (owed[m] ?? 0);
-    return billFor(cost, stock, this.countActive(world, 'exchange') > 0);
+    return billFor(cost, stock, marketOf(p));
   }
 
   /**

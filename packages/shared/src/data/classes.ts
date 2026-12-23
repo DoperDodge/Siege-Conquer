@@ -25,15 +25,20 @@ export function isTroop(d: UnitDef): boolean {
   return ARMY_FACTORIES.has(d.producedAt) && !NOT_TROOPS.some((f) => d.flags?.includes(f));
 }
 
+/** What a player lives on (§15.1): Harvesters, Refineries, drills, Depots and Exchanges, by role. */
+const ECONOMY = new Set(['harvester', 'refinery', 'mechanical_drill', 'pneumatic_drill', 'laser_drill', 'aether_extractor', 'depot', 'exchange']);
+
 /**
  * Does this unit or building belong to class `cls`?
  * Units: 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops).
  * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2).
- * Both: 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
+ * Both: 'economy', 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
  */
 export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef, cls: string): boolean {
   if (cls.startsWith('id:')) return def.id === cls.slice(3);
-  if (cls.startsWith('role:')) return (kind === 'unit' ? unitRole(def.id) : structureRole(def.id)) === cls.slice(5);
+  const role = () => (kind === 'unit' ? unitRole(def.id) : structureRole(def.id));
+  if (cls.startsWith('role:')) return role() === cls.slice(5);
+  if (cls === 'economy') return ECONOMY.has(role());
   if (kind === 'structure') {
     const s = def as StructureDef;
     switch (cls) {

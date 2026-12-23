@@ -1,5 +1,5 @@
 // The trade window (§8.8, D-CLIENT-48): its place on every screen, what it says, what its buttons do and what opens it.
-import { MATERIALS, MATERIAL_SHORT, type Command, type MaterialId } from '@fallpoint/shared';
+import { MATERIALS, MATERIAL_SHORT, structureDef, type Command, type FactionId, type MaterialId } from '@fallpoint/shared';
 import type { BuildableView, PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { exchangePrice } from '@fallpoint/shared/sim/exchange';
 import { describe, expect, it } from 'vitest';
@@ -64,9 +64,10 @@ describe('layout', () => {
 
 // ------------------------------------------------------------------------------------------ the window
 const TOUCH = { pointerType: 'touch' };
-const PRICES = { sell: {}, buy: {} } as NonNullable<PrivateState['trade']>;
+const PRICES = { at: 'exchange', sell: {}, buy: {} } as NonNullable<PrivateState['trade']>;
 for (const m of MATERIALS) {
-  const [sell, buy] = [exchangePrice(m, false), exchangePrice(m, true)];
+  const market = structureDef('exchange').market!;
+  const [sell, buy] = [exchangePrice(market, m, false), exchangePrice(market, m, true)];
   if (sell !== null) PRICES.sell[m] = sell;
   if (buy !== null) PRICES.buy[m] = buy;
 }
@@ -123,7 +124,7 @@ describe('the trade window', () => {
       const s = setup(layout, w, h, 1, scale);
       for (const [n, cap] of [[12_345, 12_500], [0, 1500], [1500, 1500]]) {
         for (const m of MATERIALS) {
-          market(s, all(n), { cash: 12_345_678_000, storageCap: cap * 1000, waterCap: cap * 1000, materialRates: all(-123_000) });
+          market(s, all(n), { trade: { ...PRICES, at: 'black_market' }, cash: 12_345_678_000, storageCap: cap * 1000, waterCap: cap * 1000, materialRates: all(-123_000) });
           open(s, m);
           const { rect } = windowOf(s);
           const pane = { x: rect!.x + 3, y: rect!.y + 3, w: rect!.w - 6, h: rect!.h - 6 };
@@ -187,9 +188,12 @@ describe('the trade window', () => {
       expect(contrast(button(s, 'trade-auto')['subColor'], STYLE.active.fill)).toBeGreaterThan(4);
       expect(s.state.trade).not.toBeNull(); // no trade, no reason to shut
       market(s, {}, { trade: null });
-      expect(now()).toEqual(['AUTO-BUY: ON', 'NEEDS AN EXCHANGE', true, true]);
+      expect(now()).toEqual(['AUTO-BUY: ON', 'NEEDS A BLACK MARKET', true, true]); // (the player is Plunder)
       press(s, 'trade-auto', how);
-      expect(now()).toEqual(['AUTO-BUY: OFF', 'NEEDS AN EXCHANGE', false, false]);
+      expect(now()).toEqual(['AUTO-BUY: OFF', 'NEEDS A BLACK MARKET', false, false]);
+      s.client.info!.players[0].faction = 'bulwark';
+      market(s, {}, { trade: null });
+      expect(now()[1]).toBe('NEEDS AN EXCHANGE');
       press(s, 'trade-close', how);
       expect(region(s, 'trade-auto').active).toBe(false);
       s.hud.destroy();
@@ -211,16 +215,33 @@ describe('the trade window', () => {
     }
   });
 
-  it('without an Exchange it is the list of your materials, and offers to build one', () => {
+  it('goes by the name of the building whose prices these are', () => {
     for (const [layout, w, h, scale] of SCREENS) {
       const s = setup(layout, w, h, 1, scale);
+      market(s, {}, { trade: { ...PRICES, at: 'black_market' } });
+      open(s);
+      expect(reads(s)).toContain('BLACK MARKET');
+      expect(reads(s)).not.toContain('EXCHANGE');
+      s.hud.destroy();
+    }
+  });
+
+  const OWN: [FactionId, string, string, string][] = [
+    ['bulwark', 'exchange', 'AN EXCHANGE', 'EXCHANGE'],
+    ['plunder', 'black_market', 'A BLACK MARKET', 'BLACK MARKET'],
+  ];
+  for (const [faction, def, one, name] of OWN) it(`without ${one} it is the list of your materials, and offers to build one`, () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      s.client.info!.players[0].faction = faction;
       const none = (o: Partial<StructureView> | null, enabled = true) =>
-        market(s, { copper: 1240 }, { trade: null, buildables: [b('exchange', 'structure', 'CMD', { cost: { cash: 800, materials: { copper: 30 } }, enabled, reason: enabled ? null : 'Requires Core' })] }, (v) => {
-          v.structures = [...v.structures.filter((x) => x.id !== EXCHANGE), ...(o ? [struct(EXCHANGE, 0, 'exchange', 24, 4, 2, 2, o)] : [])];
+        market(s, { copper: 1240 }, { trade: null, buildables: [b(def, 'structure', 'CMD', { cost: { cash: 800, materials: { copper: 30 } }, enabled, reason: enabled ? null : 'Requires Core' })] }, (v) => {
+          v.structures = [...v.structures.filter((x) => x.id !== EXCHANGE), ...(o ? [struct(EXCHANGE, 0, def, 24, 4, 2, 2, o)] : [])];
         });
       none(null);
       open(s);
-      for (const x of ['MATERIALS', 'COPPER 1,240/1,500', 'BUILD AN EXCHANGE', '$800 Cu30']) expect(reads(s), `${layout} ${x}`).toContain(x);
+      for (const x of ['MATERIALS', 'COPPER 1,240/1,500', `BUILD ${one}`, '$800 Cu30']) expect(reads(s), `${layout} ${x}`).toContain(x);
+      expect(reads(s).join(' ').replace(/\n/g, ' ')).toContain(`${one} SELLS THEM, AND BUYS WHAT YOU LACK.`);
       expect(region(s, 'trade-sell-10').active).toBe(false);
       none(null, false);
       expect(reads(s)).toContain('REQUIRES CORE');
@@ -228,12 +249,12 @@ describe('the trade window', () => {
       // One on its way needs no second.
       for (const state of ['plan', 'building'] as const) {
         none({ state });
-        expect(reads(s)).toContain('YOUR EXCHANGE IS BEING BUILT.');
+        expect(reads(s).join(' ').replace(/\n/g, ' ')).toContain(`YOUR ${name} IS BEING BUILT.`);
         expect(region(s, 'trade-build').active).toBe(false);
       }
       none(null);
       press(s, 'trade-build', layout === 'desktop' ? {} : TOUCH);
-      expect([s.state.placement?.defId, s.state.trade]).toEqual(['exchange', null]);
+      expect([s.state.placement?.defId, s.state.trade]).toEqual([def, null]);
       s.hud.destroy();
     }
   });

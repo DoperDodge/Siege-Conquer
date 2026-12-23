@@ -2,14 +2,14 @@
 // picked, in bundles of 10, 100 or as much as goes. Without an Exchange it is the list of your materials (phones have
 // no other) and offers to build one.
 //   PC and iPad: beside the sidebar, with the map in reach. Phones: in the middle; a tap beside it shuts it.
-import { MATERIALS, MATERIAL_SHORT, hasStructureDef, structureRole, type MaterialId } from '@fallpoint/shared';
+import { MATERIALS, MATERIAL_SHORT, factionStructureId, hasStructureDef, structureRole, type MaterialId } from '@fallpoint/shared';
 import type { BuildableView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container } from 'pixi.js';
 import type { Layout } from '../game/settings';
 import { BUNDLES, tradeOffer } from '../game/trade';
 import { wrapLines } from './aim';
 import { costText } from './cameos';
-import type { HudCtx } from './context';
+import { defName, type HudCtx } from './context';
 import { rect, rowRects, type Rect } from './layout';
 import { fmtInt, fmtRate, fmtShort } from './model';
 import { INK, STYLE } from './panel';
@@ -92,6 +92,9 @@ export function storeCap(you: Pick<PrivateState, 'storageCap' | 'waterCap'>, m: 
   return m === 'water' ? you.waterCap : you.storageCap;
 }
 
+/** "AN EXCHANGE", "A BLACK MARKET" */
+const one = (name: string) => `${/^[AEIOU]/.test(name) ? 'AN' : 'A'} ${name}`;
+
 /** What you have of a material, for a tooltip. */
 export function materialTooltip(you: PrivateState, m: MaterialId): TooltipSpec {
   const rate = you.materialRates[m];
@@ -144,7 +147,7 @@ export class TradeWindow {
     this.view.addChild(this.detail, this.rate, this.note);
     this.build = ctx.button(this.view, {
       name: 'trade-build',
-      label: 'BUILD AN EXCHANGE',
+      label: '',
       z: Z_POPUP_BUTTON,
       tap: () => {
         const b = this.exchange();
@@ -213,7 +216,7 @@ export class TradeWindow {
     const you = v.you;
     const { material } = st.trade;
     this.cash.setText(`$${fmtInt(you.cash / 1000)}`);
-    this.title.setText(fitWidth(you.trade ? 'EXCHANGE' : 'MATERIALS', l.head.w - this.cash.textW - PAD, 'header'));
+    this.title.setText(fitWidth(you.trade ? defName(you.trade.at).toUpperCase() : 'MATERIALS', l.head.w - this.cash.textW - PAD, 'header'));
     MATERIALS.forEach((m, i) => {
       const b = this.cells[i];
       const n = you.materials[m];
@@ -226,7 +229,7 @@ export class TradeWindow {
     this.updateDesk(v, material, l);
     this.auto.active = autoBuy;
     this.auto.setLabel(`AUTO-BUY: ${autoBuy ? 'ON' : 'OFF'}`);
-    this.auto.setSub(!you.trade ? 'NEEDS AN EXCHANGE' : autoBuy ? 'MISSING MATERIALS ARE BOUGHT' : 'ORDERS WAIT FOR MATERIALS', INK.text);
+    this.auto.setSub(!you.trade ? `NEEDS ${one(this.name())}` : autoBuy ? 'MISSING MATERIALS ARE BOUGHT' : 'ORDERS WAIT FOR MATERIALS', INK.text);
     this.auto.setVisible(true);
   }
 
@@ -258,15 +261,22 @@ export class TradeWindow {
     const b = you.trade || coming ? undefined : this.exchange();
     this.build.setVisible(!!b);
     if (b) {
+      this.build.setLabel(`BUILD ${one(this.name())}`);
       this.build.disabled = !b.enabled;
       this.build.setSub(fitWidth(b.enabled ? costText(b.cost) : (b.reason ?? '').toUpperCase(), l.desk.w - 6), INK.accent);
     }
     this.note.visible = !you.trade;
     if (you.trade) return;
-    const lines = wrapLines(coming ? 'YOUR EXCHANGE IS BEING BUILT.' : 'AN EXCHANGE SELLS THEM, AND BUYS WHAT YOU LACK.', l.desk.w, 2);
+    const lines = wrapLines(coming ? `YOUR ${this.name()} IS BEING BUILT.` : `${one(this.name())} SELLS THEM, AND BUYS WHAT YOU LACK.`, l.desk.w, 2);
     this.note.setText(lines.join('\n'));
     const room = this.build.rect.y - l.desk.y;
     this.note.position.set(l.desk.x, l.desk.y + Math.max(0, Math.floor((room - lines.length * BODY_LINE + 2) / 2)));
+  }
+
+  /** What your faction has for an Exchange (§15.1: Plunder a Black Market). */
+  private name(): string {
+    const { client } = this.ctx;
+    return defName(factionStructureId(client.info!.players[client.me].faction, 'exchange')).toUpperCase();
   }
 
   private exchange(): BuildableView | undefined {

@@ -18,7 +18,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
   plunder: {
     id: 'plunder', name: 'Plunder', tagline: "Everything's for sale. Especially yours.", palette: ['#f9c22b', '#ae2334', '#2e222f'], difficulty: 1,
     commander: { tierNames: ['Skiff', 'Corsair', 'Galleon'], statMods: { speed: 1.1, hp: 0.9 }, signature: sig('smash_and_grab', 'Smash & Grab', 45, 'structure', 'Hover over an enemy Refinery/Exchange/Depot/Core/Harvester for 3 s to steal $300/$600/$1,000.') },
-    traits: [], drawbacks: [], uniqueStructures: ['black_market'], roster: [], reskins: { exchange: 'black_market' }, superweapon: 'gilded_broadside',
+    traits: [], drawbacks: [], uniqueStructures: ['black_market'], roster: [], reskins: { exchange: 'black_market', core_tower: 'claim_flag' }, superweapon: 'gilded_broadside',
     headline: '×1.75 cash and materials from every income source', ruleBent: 'Economy', strength: 'Snowballing, raids, theft', weakness: 'Fragile, pays double bounties, easy to find',
     howItPlays: ['Snowball an economy faster than anyone.', 'Raid enemy Harvesters and Refineries to steal cash.', 'Everyone wants to kill you: every kill on you pays double.'],
   },
@@ -88,9 +88,3 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
 };
 
 export const FACTION_IDS = Object.keys(FACTIONS) as FactionId[];
-
-/** Locator error multiplier when this faction is the TARGET (§6.3). */
-export const FACTION_LOCATOR_TARGET_MULT: Partial<Record<FactionId, number>> = {
-  fog_disciples: 2,
-  plunder: 0.5,
-};

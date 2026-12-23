@@ -287,7 +287,7 @@ export function structureActions(w: ActionWorld, s: StructureView, out: SelActio
     out.push(a);
   }
   if (role === 'exchange') {
-    const a = action('trade', 'trade', 'TRADE', 'EXCHANGE', { t: 'Trade' });
+    const a = action('trade', 'trade', 'TRADE', structureDef(s.def).name.toUpperCase(), { t: 'Trade' });
     a.desc = 'Sell materials for cash, or buy the ones you lack.';
     a.reason = s.state !== 'active' ? 'NOT BUILT YET' : '';
     out.push(a);

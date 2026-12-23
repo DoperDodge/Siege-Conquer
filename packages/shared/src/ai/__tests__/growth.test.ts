@@ -16,28 +16,29 @@ const T = TICK_RATE;
 
 describe('billFor', () => {
   const lab = { cash: 2_500_000, mats: { steel: 100_000, silicon: 60_000 } };
+  const market = structureDef('exchange').market!;
 
   it('is just the cash when the Bank has the materials', () => {
-    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, true)).toEqual({ cash: 2_500_000, buy: [] });
-    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, false)).toEqual({ cash: 2_500_000, buy: [] });
+    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, market)).toEqual({ cash: 2_500_000, buy: [] });
+    expect(billFor(lab, { steel: 100_000, silicon: 75_000 }, null)).toEqual({ cash: 2_500_000, buy: [] });
   });
 
   it('adds what the missing materials cost on the Exchange, in whole units', () => {
-    const bill = billFor(lab, { steel: 40_500, silicon: 0 }, true)!;
+    const bill = billFor(lab, { steel: 40_500, silicon: 0 }, market)!;
     expect(bill.buy).toEqual([
       ['steel', 60],
       ['silicon', 60],
     ]);
-    expect(bill.cash).toBe(2_500_000 + 60 * exchangePrice('steel', true)! + 60 * exchangePrice('silicon', true)!);
+    expect(bill.cash).toBe(2_500_000 + 60 * exchangePrice(market, 'steel', true)! + 60 * exchangePrice(market, 'silicon', true)!);
   });
 
   it('treats materials owed to something else as missing', () => {
-    expect(billFor(lab, { steel: -20_000, silicon: 60_000 }, true)!.buy).toEqual([['steel', 100]]);
+    expect(billFor(lab, { steel: -20_000, silicon: 60_000 }, market)!.buy).toEqual([['steel', 100]]);
   });
 
   it('has no price for what nobody sells, or without an Exchange', () => {
-    expect(billFor({ cash: 0, mats: { aetherite: 1000 } }, { aetherite: 0 }, true)).toBeNull();
-    expect(billFor(lab, { steel: 0, silicon: 60_000 }, false)).toBeNull();
+    expect(billFor({ cash: 0, mats: { aetherite: 1000 } }, { aetherite: 0 }, market)).toBeNull();
+    expect(billFor(lab, { steel: 0, silicon: 60_000 }, null)).toBeNull();
   });
 });
 

@@ -66,8 +66,6 @@ export const LOCATOR = {
     { max: 70, label: 'Large' },
     { max: Infinity, label: 'Huge' },
   ],
-  /** Error multipliers by the pinged faction (§6.3): Fog Disciples ×2, Plunder ×0.5. */
-  factionErrorMult: { fog_disciples: 2, plunder: 0.5 } as Partial<Record<string, number>>,
   /** Pings on these factions show where their Core was this many seconds ago (§6.3, Iron Caravan). */
   stalePingSec: { iron_caravan: 60 } as Partial<Record<string, number>>,
   /** Core positions are sampled this often for stale pings (D-BR-2). */
@@ -145,8 +143,6 @@ export const ECON = {
   structureWreckMaterialFrac: 0.3,
   eliminationCashFrac: 0.2,
   derrickPerSec: 6,
-  exchangeSellFrac: 0.6,
-  exchangeBuyFrac: 1.5,
   goldTileAmountSM: 400,
   goldTileAmountLXL: 600,
   veinHeartRegrow: 20,

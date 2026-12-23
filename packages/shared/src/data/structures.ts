@@ -10,6 +10,12 @@ const S = (d: Omit<StructureDef, 'faction' | 'sprite'> & Partial<Pick<StructureD
   ...d,
 });
 
+/** A faction's own version of a common building: like that one but for `changes`, and it counts as one (role:<common id>). */
+export function reskin(common: string, changes: Partial<StructureDef> & Pick<StructureDef, 'id' | 'faction' | 'name'>): StructureDef {
+  const d = COMMON_STRUCTURES.find((s) => s.id === common)!;
+  return { ...d, sprite: { ...d.sprite, sheet: changes.id }, ...changes, flags: [...(changes.flags ?? d.flags ?? []), `role:${common}`] };
+}
+
 export const COMMON_STRUCTURES: StructureDef[] = [
   // ------------------------------------------------------------------ Command (§9.2)
   S({ id: 'core', category: 'command', name: 'Core', size: [4, 4], cost: {}, buildTimeSec: 0, hp: 8000, powerGen: 10, hidden: true, vision: 12, tab: 'CMD', desc: 'HQ: storage, stipend, power, commander respawn, Constructor Drones.', produces: ['drones'], storage: {} }),
@@ -20,7 +26,7 @@ export const COMMON_STRUCTURES: StructureDef[] = [
   S({ id: 'airpad', category: 'command', name: 'Airpad', size: [3, 3], cost: { cash: 1500, materials: { iron: 60, copper: 40 } }, buildTimeSec: 25, hp: 1600, powerUse: 5, requires: ['comms_array'], produces: ['aircraft'], repair: { pctPerSec: 3, radius: 4, max: 4, airOnly: true }, tab: 'CMD', hotkey: 'A', desc: 'Builds aircraft. Send hurt aircraft here: repairs 4 at a time, 3% HP/s.' }),
   S({ id: 'guardian_bay', category: 'command', name: 'Guardian Bay', size: [3, 3], cost: { cash: 800, materials: { copper: 80, iron: 40 } }, buildTimeSec: 20, hp: 1500, powerUse: 4, requires: ['barracks'], produces: ['guardians'], tab: 'DEF', hotkey: 'G', desc: 'Builds Guardians from materials.' }),
   S({ id: 'repair_depot', category: 'command', name: 'Repair Depot', size: [3, 3], cost: { cash: 1200, materials: { iron: 60 } }, buildTimeSec: 20, hp: 1500, powerUse: 4, requires: ['war_factory'], repair: { pctPerSec: 3, radius: 4 }, tab: 'CMD', hotkey: 'P', desc: 'Send hurt units here: 3% HP/s within 4 tiles for 25% of their price, once out of combat.' }),
-  S({ id: 'exchange', category: 'command', name: 'Exchange', size: [2, 2], cost: { cash: 800, materials: { copper: 30 } }, buildTimeSec: 15, hp: 900, powerUse: 1, tab: 'CMD', hotkey: 'X', desc: 'Sell materials at 60%, buy at 150%.' }),
+  S({ id: 'exchange', category: 'command', name: 'Exchange', size: [2, 2], cost: { cash: 800, materials: { copper: 30 } }, buildTimeSec: 15, hp: 900, powerUse: 1, market: { sellPct: 60, buyPct: 150 }, tab: 'CMD', hotkey: 'X', desc: 'Sell materials at 60%, buy at 150%.' }),
   S({ id: 'core_tower', category: 'command', name: 'Core Tower', size: [2, 2], cost: { cash: 500, materials: { copper: 60 } }, buildTimeSec: 20, hp: 4000, buildArea: { radiusMult: 0.8, minSpacing: 6 }, tab: 'CMD', hotkey: 'T', desc: 'Extends your Build Area by 0.8× the Core radius. Chain them outward.' }),
   S({ id: 'outpost_beacon', category: 'command', name: 'Outpost Beacon', size: [2, 2], cost: { cash: 1200, materials: { copper: 60 } }, buildTimeSec: 25, hp: 1200, powerUse: 2, requires: ['comms_array'], tab: 'CMD', hotkey: 'O', desc: 'Commander respawn point and rally point.' }),
   S({ id: 'sensor_tower', category: 'command', name: 'Sensor Tower', size: [2, 2], cost: { cash: 600, materials: { copper: 30, silicon: 20 } }, buildTimeSec: 15, hp: 800, powerUse: 2, requires: ['comms_array'], vision: 10, detection: 10, tab: 'CMD', hotkey: 'S', desc: 'Detects stealthed and burrowed units within 10 tiles.' }),

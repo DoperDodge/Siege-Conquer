@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { structureDef } from '../../data/registry';
 import { Ore, T } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { mainGrid, onMainGrid } from '../grid';
@@ -254,11 +255,12 @@ describe('economy (§8)', () => {
   });
 
   it('Exchange sells at 60% and buys at 150%; no Aetherite purchases, no water trades', () => {
-    expect(exchangePrice('copper', false)).toBe(600);
-    expect(exchangePrice('iron', true)).toBe(2250);
-    expect(exchangePrice('aetherite', true)).toBeNull();
-    expect(exchangePrice('aetherite', false)).toBe(15_000);
-    expect(exchangePrice('water', false)).toBeNull();
+    const market = structureDef('exchange').market!;
+    expect(exchangePrice(market, 'copper', false)).toBe(600);
+    expect(exchangePrice(market, 'iron', true)).toBe(2250);
+    expect(exchangePrice(market, 'aetherite', true)).toBeNull();
+    expect(exchangePrice(market, 'aetherite', false)).toBe(15_000);
+    expect(exchangePrice(market, 'water', false)).toBeNull();
     const sim = testSim();
     const w = sim.world;
     const p = player(sim);

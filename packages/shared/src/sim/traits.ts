@@ -45,6 +45,10 @@ export interface TraitRules {
   bounty?: (world: World, p: Player, q: TraitParams, milli: number) => number;
   /** How long a status effect lasts on something of p's (ticks). */
   status?: (world: World, p: Player, q: TraitParams, e: Entity, id: StatusId, ticks: number) => number;
+  /** What a hit of p's does to something that isn't on p's side (HP, armor already counted). */
+  damage?: (world: World, p: Player, q: TraitParams, target: Entity, amount: number) => number;
+  /** A hit of p's took `dealt` HP from something that isn't on p's side. */
+  dealt?: (world: World, p: Player, q: TraitParams, target: Entity, dealt: number) => void;
 }
 
 const rules = new Map<string, TraitRules>();
@@ -65,6 +69,8 @@ interface Compiled {
   income: Hook<'income'>[];
   bounty: Hook<'bounty'>[];
   status: Hook<'status'>[];
+  damage: Hook<'damage'>[];
+  dealt: Hook<'dealt'>[];
   stats: Map<string, [TraitParams, StatHook][]>;
   mods: TraitMod[];
   /** Percentages by stat and def, looked up once. */
@@ -78,7 +84,7 @@ function traitsOf(f: FactionId): Compiled {
   const d = FACTIONS[f];
   const old = cache.get(f);
   if (old && old.traits === d.traits && old.drawbacks === d.drawbacks && old.version === version) return old;
-  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], stats: new Map(), mods: [], pct: new Map() };
+  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], damage: [], dealt: [], stats: new Map(), mods: [], pct: new Map() };
   for (const t of [...d.traits, ...d.drawbacks]) {
     c.mods.push(...(t.mods ?? []));
     const r = rules.get(t.id);
@@ -86,6 +92,8 @@ function traitsOf(f: FactionId): Compiled {
     if (r.income) c.income.push([t.params, r.income]);
     if (r.bounty) c.bounty.push([t.params, r.bounty]);
     if (r.status) c.status.push([t.params, r.status]);
+    if (r.damage) c.damage.push([t.params, r.damage]);
+    if (r.dealt) c.dealt.push([t.params, r.dealt]);
     for (const [stat, h] of Object.entries(r.stats ?? {})) c.stats.set(stat, [...(c.stats.get(stat) ?? []), [t.params, h]]);
   }
   cache.set(f, c);
@@ -144,6 +152,18 @@ export function modifyBounty(world: World, victim: Player | undefined, milli: nu
   let v = milli;
   if (victim) for (const [q, h] of traitsOf(victim.faction).bounty) v = h(world, victim, q, v);
   return v;
+}
+
+/** What a hit by something of `by`'s does to an enemy's or nobody's `target` (HP). */
+export function modifyDamage(world: World, by: Player, target: Entity, amount: number): number {
+  let v = amount;
+  for (const [q, h] of traitsOf(by.faction).damage) v = h(world, by, q, target, v);
+  return Math.floor(v);
+}
+
+/** Something of `by`'s has taken `dealt` HP from an enemy's or nobody's `target`. */
+export function damageDealt(world: World, by: Player, target: Entity, dealt: number): void {
+  for (const [q, h] of traitsOf(by.faction).dealt) h(world, by, q, target, dealt);
 }
 
 /** How long a status lasts on this unit or building (ticks). */

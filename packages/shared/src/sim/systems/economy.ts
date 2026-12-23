@@ -9,10 +9,10 @@ import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { MaterialId, StructureDef } from '../../data/types';
 import { MILLI } from '../../math/fixed';
-import { exchangePrice, hasExchange } from '../exchange';
+import { exchangePrice, marketOf, sellPrice } from '../exchange';
 import { allGrids, ensureGrids, mainGrid } from '../grid';
 import { adjacentRubberTrees } from '../placerules';
-import { addCash, addMaterial } from '../resources';
+import { addCash, addMaterial, earn } from '../resources';
 import { surging } from '../royale/surge';
 import { BUFFER_MILLI, storeFor, type Store } from '../store';
 import { modifyIncome, modifyStat } from '../traits';
@@ -424,8 +424,9 @@ export function economy(world: World): void {
 // ------------------------------------------------------------------------------------------ Exchange (§8.8, exchange.ts)
 defineCommand('exchange', (world, pid, cmd) => {
   const p = world.players[pid];
-  if (!p.alive || !(cmd.material in p.materials) || !hasExchange(p)) return;
-  const price = exchangePrice(cmd.material, !!cmd.buy);
+  const market = marketOf(p);
+  if (!p.alive || !(cmd.material in p.materials) || !market) return;
+  const price = cmd.buy ? exchangePrice(market, cmd.material, true) : sellPrice(world, p, market, cmd.material);
   if (price === null) return;
   let units = Math.max(0, Math.floor(cmd.amount));
   if (cmd.buy) {
@@ -438,7 +439,7 @@ defineCommand('exchange', (world, pid, cmd) => {
     units = Math.min(units, Math.floor(p.materials[cmd.material] / MILLI));
     if (units <= 0) return;
     p.materials[cmd.material] -= units * MILLI;
-    addCash(world, p, units * price, 'exchange');
+    earn(p, units * price);
   }
 });
 

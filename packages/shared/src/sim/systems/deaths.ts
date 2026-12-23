@@ -3,7 +3,7 @@
 // timer (§7.3), Core destroyed → 20% cash to the killer, Core Vault, elimination (§13.4), transport/garrison
 // ejection (§11.9), self-destruct of eliminated players' units, kill-feed events, stats and attack alerts.
 import { COMBAT, COMMANDER, ECON, GUARDIAN } from '../../data/constants';
-import { structureDef, unitDef } from '../../data/registry';
+import { structureDef, structureRole, unitDef } from '../../data/registry';
 import type { MaterialId } from '../../data/types';
 import { MATERIALS } from '../../data/constants';
 import { damageEntity, onAfterDamage } from '../damage';
@@ -229,6 +229,7 @@ function structureDied(world: World, s: Structure): void {
   }
   if (s.garrison.length) ejectGarrison(world, s, credit);
   const silent = !!s.fx.detonated || !!s.fx.selfDestruct;
+  const tower = structureRole(s.def) === 'core_tower';
   if (!silent) {
     shareXp(world, s, s.state === 'active' ? costValueMilli(d.cost) : 0);
     if (s.owner >= 0 && !s.derelict) payBounty(world, credit, s.owner, Math.floor((d.cost.cash ?? 0) * MILLI * ECON.structureKillFrac));
@@ -246,12 +247,12 @@ function structureDied(world: World, s: Structure): void {
     addRebuildGhost(world, s);
     if (!s.fx.detonated) {
       p.stats.structuresLost++; // a landmine that went off did its job
-      if (s.def === 'core_tower') vox(world, s.owner, 'Core Tower lost.', 2);
+      if (tower) vox(world, s.owner, 'Core Tower lost.', 2);
       else alertOnce(world, s.owner, 'Structure lost.', 'structure_lost', s.x, s.y, 10);
     }
   }
   if (!s.fx.detonated) {
-    emit(world, { t: 'kill', killer: credit.owner, victim: s.owner, what: s.def, big: s.def === 'core_tower' || undefined });
+    emit(world, { t: 'kill', killer: credit.owner, victim: s.owner, what: s.def, big: tower || undefined });
     emit(world, { t: 'fx', id: 'collapse', x: s.x, y: s.y, owner: s.owner, r: Math.max(s.w, s.h) });
   }
   removeStructure(world, s);

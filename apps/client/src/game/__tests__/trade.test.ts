@@ -8,7 +8,7 @@ import { fallen, setup as inputSetup } from '../../input/__tests__/helpers';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
 import { lacking, tradeOffer, type TradeStock } from '../trade';
 
-const PRICES: PrivateState['trade'] = { sell: { copper: 600, sand: 300, aetherite: 15_000 }, buy: { copper: 1500, sand: 750 } };
+const PRICES: PrivateState['trade'] = { at: 'exchange', sell: { copper: 600, sand: 300, aetherite: 15_000 }, buy: { copper: 1500, sand: 750 } };
 
 /** Whole units in store and whole $ in the bank. */
 function stock(have: Partial<Record<MaterialId, number>>, cash = 1000, o: Partial<TradeStock> = {}): TradeStock {

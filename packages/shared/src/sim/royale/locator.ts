@@ -5,13 +5,14 @@
 // position plus a uniform random offset inside the error disc, and its radius is the error itself: the core is
 // always inside the drawn circle (§6.2), except for Iron Caravan, whose pings show where the core was (§6.3).
 import { LOCATOR, LOCATOR_FIRST_PULSE_SEC } from '../../data/constants';
-import { structureRole, unitDef } from '../../data/registry';
+import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { UPGRADES } from '../../data/structures';
 import { SUB_PER_TILE, dist, secToTicks } from '../../math/fixed';
 import type { Rng } from '../../math/prng';
 import { satisfactionOf } from '../grid';
 import { forUnitsInRadius } from '../spatial';
 import { canAct } from '../status';
+import { modifyStat } from '../traits';
 import type { Ping, Player, Structure, World } from '../types';
 import { addRevealer, tileExplored } from '../visibility';
 import { areEnemies, coreOf, emit, teamOf, vox } from '../world';
@@ -172,8 +173,7 @@ export function makePing(world: World, rng: Rng, target: Player, core: Structure
   else {
     const mults = [...spec.mults];
     if (spec.jammed) mults.push(pct(LOCATOR.jammerErrorMult));
-    const f = LOCATOR.factionErrorMult[target.faction];
-    if (f !== undefined) mults.push(pct(f));
+    mults.push(modifyStat(world, target, 'structure', structureDef(core.def), 'locatorErrorPct', 100));
     e = modifiedErrorSub(baseErrorSub(dist(spec.fromX, spec.fromY, core.x, core.y)), mults);
   }
   const [px, py] = pingedPosition(world, target, core);

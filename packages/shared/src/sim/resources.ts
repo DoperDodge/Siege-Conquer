@@ -2,7 +2,7 @@
 import { MATERIALS } from '../data/constants';
 import type { Cost, MaterialId, StructureDef, UnitDef } from '../data/types';
 import { MILLI } from '../math/fixed';
-import { exchangePrice, hasExchange } from './exchange';
+import { exchangePrice, marketOf } from './exchange';
 import type { Player, World } from './types';
 import { modifyCost, modifyIncome, type IncomeSource } from './traits';
 
@@ -49,14 +49,14 @@ interface Bill extends MilliCost {
  * what the Exchange asks (D-ECON-13); without, it is lacking.
  */
 function billFor(p: Player, c: MilliCost): Bill {
-  const buys = p.autoBuy && hasExchange(p);
+  const market = p.autoBuy ? marketOf(p) : null;
   const bill: Bill = { cash: c.cash, mats: {}, lack: c.cash > 0 && p.cash < c.cash ? 'funds' : '' };
   for (const [k, v] of Object.entries(c.mats)) {
     const m = k as MaterialId;
     const want = v as number;
     const take = (bill.mats[m] = Math.min(want, p.materials[m]));
     if (take === want) continue;
-    const price = buys ? exchangePrice(m, true) : null;
+    const price = market && exchangePrice(market, m, true);
     if (price === null) bill.lack ||= 'materials';
     else bill.cash += Math.ceil(((want - take) * price) / MILLI);
   }
@@ -112,9 +112,15 @@ export function payProgress(p: Player, total: MilliCost, paidCash: number, paidM
 export function addCash(world: World, p: Player, milli: number, source: IncomeSource): number {
   if (milli <= 0) return 0;
   const v = modifyIncome(world, p, milli, source);
-  p.cash += v;
-  if (source !== 'refund' && source !== 'transfer') p.stats.cashEarned += v;
+  if (source === 'refund' || source === 'transfer') p.cash += v;
+  else earn(p, v);
   return v;
+}
+
+/** Cash that is counted already: it comes in as it is. */
+export function earn(p: Player, milli: number): void {
+  p.cash += milli;
+  p.stats.cashEarned += milli;
 }
 
 /** Add material income (clamped to storage). Returns amount added. */

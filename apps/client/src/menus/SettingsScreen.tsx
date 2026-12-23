@@ -1,5 +1,5 @@
 // Settings (§17.5 controls, §18.1 HUD scale step, §18.9 accessibility, §20 volumes).
-import { ECON } from '@fallpoint/shared';
+import { structureDef } from '@fallpoint/shared';
 import { useState } from 'react';
 import type { Settings, VolumeSettings } from '../game/settings';
 import { Button, C, FORM_TEXT_W, OptionRow, Panel, PixelText, ToggleRow } from './pixel';
@@ -15,7 +15,7 @@ export interface SettingsScreenProps {
 type Tab = 'controls' | 'display' | 'audio';
 const STEPS_0_10 = Array.from({ length: 11 }, (_, i) => i);
 const VOL = Array.from({ length: 11 }, (_, i) => i * 10);
-const AUTO_BUY_NOTE = `When you build, missing materials are bought with cash, at ${ECON.exchangeBuyFrac * 100}% of their value. Needs an Exchange.`;
+const AUTO_BUY_NOTE = `When you build, your Exchange buys the missing materials with cash, at ${structureDef('exchange').market!.buyPct}% of their value (Plunder's Black Market at ${structureDef('black_market').market!.buyPct}%).`;
 
 export function SettingsScreen({ settings, onChange, onBack, overlay }: SettingsScreenProps) {
   const [tab, setTab] = useState<Tab>('controls');

@@ -9,6 +9,7 @@ import { structureDef, unitDef } from '../data/registry';
 import type { ArmorClass, DamageType } from '../data/types';
 import { dist2, SUB_PER_TILE } from '../math/fixed';
 import { forUnitsInRadius } from './spatial';
+import { damageDealt, modifyDamage } from './traits';
 import type { Entity, Structure, Unit, World } from './types';
 import { pvpAllowed, areEnemies } from './world';
 
@@ -36,7 +37,7 @@ const postHooks: ((world: World, target: Entity, dealt: number, o: DamageOpts) =
 export function onBeforeDamage(h: DamageHook): void {
   preHooks.push(h);
 }
-/** Register a hook called after damage was dealt (Plunder theft, Brood biomass, Most Wanted...). */
+/** Register a hook called after damage was dealt (Brood biomass, Most Wanted...). */
 export function onAfterDamage(h: (world: World, target: Entity, dealt: number, o: DamageOpts) => void): void {
   postHooks.push(h);
 }
@@ -68,6 +69,8 @@ export function damageEntity(world: World, target: Entity, amount: number, o: Da
   let dmg = o.trueDamage ? amount : applyMatrix(amount, o.type, armorOf(target));
   if (dmg <= 0) return 0;
   if (o.multPct !== undefined && o.multPct !== 100) dmg = Math.max(1, Math.floor((dmg * o.multPct) / 100));
+  const by = o.attackerOwner >= 0 && areEnemies(world, o.attackerOwner, target.owner) ? world.players[o.attackerOwner] : undefined;
+  if (by) dmg = modifyDamage(world, by, target, dmg);
 
   // Statuses on the target.
   for (const st of target.statuses) {
@@ -90,13 +93,14 @@ export function damageEntity(world: World, target: Entity, amount: number, o: Da
   target.hp -= dmg;
   target.lastDamagedTick = world.tick;
   // Veterancy damage log (§11.5: XP split by damage share over the victim's last 10 s).
-  if (o.attackerId && o.attackerOwner >= 0 && areEnemies(world, o.attackerOwner, target.owner)) {
-    target.damageLog.push({ attacker: o.attackerId, owner: o.attackerOwner, amount: dmg, tick: world.tick });
+  if (o.attackerId && by) {
+    target.damageLog.push({ attacker: o.attackerId, owner: by.id, amount: dmg, tick: world.tick });
     if (target.damageLog.length > 32) target.damageLog.shift();
-    world.players[o.attackerOwner].stats.damageDealt += dmg;
+    by.stats.damageDealt += dmg;
   }
   if (target.owner >= 0) world.players[target.owner].stats.damageTaken += dmg;
   world.damageSamples.push({ x: target.x, y: target.y, amount: dmg, tick: world.tick });
+  if (by) damageDealt(world, by, target, dmg);
   for (const h of postHooks) h(world, target, dmg, o);
   return dmg;
 }

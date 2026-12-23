@@ -91,9 +91,10 @@ describe('selection actions: Core upgrade (§9.3)', () => {
 
 describe('selection actions: the Exchange (§8.8)', () => {
   it('offers its trade window once it stands, to its owner', () => {
-    const at = (owner: number, state: StructureView['state'] = 'active') => selectionActions(world({ structures: [struct(60, owner, 'exchange', 12, 4, 2, 2, { state })] }), [60]);
+    const at = (owner: number, state: StructureView['state'] = 'active', def = 'exchange') => selectionActions(world({ structures: [struct(60, owner, def, 12, 4, 2, 2, { state })] }), [60]);
     expect(at(0)).toHaveLength(1);
-    expect(at(0)[0]).toMatchObject({ kind: 'trade', label: 'TRADE', reason: '', intent: { t: 'Trade' } });
+    expect(at(0)[0]).toMatchObject({ kind: 'trade', label: 'TRADE', title: 'EXCHANGE', reason: '', intent: { t: 'Trade' } });
+    expect(at(0, 'active', 'black_market')[0]).toMatchObject({ kind: 'trade', label: 'TRADE', title: 'BLACK MARKET', reason: '', intent: { t: 'Trade' } });
     expect(at(0, 'building')[0]).toMatchObject({ kind: 'trade', reason: 'NOT BUILT YET' });
     expect(at(0, 'plan')).toEqual([]);
     expect(at(1)).toEqual([]);
@@ -129,7 +130,7 @@ describe('selection actions: research', () => {
     expect(shortfall(world({ you: { cash: 799_999 } }).view, { cash: 800 })).toBe('NEEDS $800');
     expect(shortfall(world({ you: { materials: { silicon: 40_000 } as PrivateState['materials'] } }).view, { materials: { silicon: 40 } })).toBe('');
     // Auto-buy (D-ECON-13) turns what you lack into money; what nobody sells stays missing.
-    const you = { cash: 1_000_000, materials: { copper: 10_000 } as PrivateState['materials'], autoBuy: true, trade: { sell: {}, buy: { copper: 1500 } } };
+    const you = { cash: 1_000_000, materials: { copper: 10_000 } as PrivateState['materials'], autoBuy: true, trade: { at: 'exchange', sell: {}, buy: { copper: 1500 } } };
     const v = world({ you }).view;
     expect(shortfall(v, { cash: 955, materials: { copper: 40 } })).toBe('');
     expect(shortfall(v, { cash: 956, materials: { copper: 40 } })).toBe('NEEDS $1,001');

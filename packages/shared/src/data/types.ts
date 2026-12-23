@@ -158,6 +158,8 @@ export interface StructureDef {
   };
   turret?: WeaponDef;
   shield?: { radius: number; hp: number; regenPerSec: number };
+  /** EXT: trades materials (§8.8): what it pays and asks, in percent of their value. */
+  market?: { sellPct: number; buyPct: number };
   /** EXT: mends its team's hurt units within `radius` tiles of its edge (Repair Depot, Airpad §9.2), at most `max` at once. */
   repair?: { pctPerSec: number; radius: number; max?: number; airOnly?: boolean };
   node?: { range: number; links: number };
