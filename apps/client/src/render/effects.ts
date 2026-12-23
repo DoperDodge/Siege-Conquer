@@ -670,6 +670,11 @@ export class EffectsLayer {
         case 'shield_hit':
           this.burst(x, y, 4, SHIELD, 40, 260);
           break;
+        case 'beam_up':
+          break; // the beam itself shoots up (barriers.ts)
+        case 'beam_down':
+          this.burst(x, y - 4, 10, SHIELD, 45, 420, 60);
+          break;
         case 'shield_break':
           this.fx(ctx, 'fx/shockwave', x, y, now);
           this.burst(x, y, 14, SHIELD, 80, 500);

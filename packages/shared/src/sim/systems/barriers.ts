@@ -7,7 +7,7 @@
 // Runs last in the tick, so what a snapshot holds and what the next tick sees are the same.
 
 import { DEFENSES } from '../../data/constants';
-import { beams, beamsChanged, beamTileAt, isEmitter, type BeamKey, type BeamLink } from '../beams';
+import { beams, beamsChanged, beamTileAt, isEmitter, type Beam, type BeamKey, type BeamLink } from '../beams';
 import { satisfactionOf } from '../grid';
 import { BK_NONE, blockKindOf } from '../nav/grid';
 import { canAct } from '../status';
@@ -19,6 +19,7 @@ const RAISE_TICKS = DEFENSES.energyBarrierRaiseSec * 20;
 const MIN_SAT = DEFENSES.energyBarrierMinSatPct * 10_000; // ppm
 
 export function barriers(world: World): void {
+  const before = beams(world);
   let changed = false;
   let up = 0;
   for (const s of world.structures.values()) {
@@ -35,15 +36,23 @@ export function barriers(world: World): void {
       }
       if (!was.up && world.tick >= was.at && !blocked(world, s, key, to)) {
         was.up = true;
+        was.at = world.tick;
         changed = true;
-        const o = world.structures.get(to)!;
-        emit(world, { t: 'fx', id: 'beam_up', x: s.x, y: s.y, x2: o.x, y2: o.y, owner: s.owner });
       }
       if (was.up) up++;
     }
   }
   // An emitter that is gone took its links with it.
-  if (changed || up !== beams(world).length) beamsChanged(world);
+  if (!changed && up === before.length) return;
+  beamsChanged(world);
+  const now = beams(world);
+  for (const b of now) if (b.since === world.tick) announce(world, 'beam_up', b);
+  for (const b of before) if (!now.some((n) => n.a === b.a && n.b === b.b)) announce(world, 'beam_down', b);
+}
+
+/** Heard and seen at the middle of the beam: the event doesn't give away an emitter that is out of sight. */
+function announce(world: World, id: string, b: Beam): void {
+  emit(world, { t: 'fx', id, x: (b.x0 + b.x1) >> 1, y: (b.y0 + b.y1) >> 1, owner: b.owner });
 }
 
 const KEYS: readonly BeamKey[] = ['beamE', 'beamS'];

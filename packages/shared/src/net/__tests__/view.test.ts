@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vitest';
 import '../../index';
 import { RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
+import { benchCommander, placeUnit, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { beams } from '../../sim/beams';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
 import { spawnCache, spawnLoot } from '../../sim/pickups';
+import { placeBuilt } from '../../sim/systems/construction';
+import { tileVisible } from '../../sim/visibility';
 import { addStructure, setStructureState, spawnUnit } from '../../sim/world';
 import { SnapshotDecoder, SnapshotEncoder } from '../snapshot';
-import { FOG_SHROUD, FOG_VISIBLE, SF, UF, buildMatchInfo, buildView, createViewerState, filterEvents } from '../view';
+import { BEAM_FRESH_TICKS, FOG_SHROUD, FOG_VISIBLE, SF, UF, buildMatchInfo, buildView, createViewerState, filterEvents } from '../view';
 
 function makeSim(seed = 11) {
   return new Sim({
@@ -195,6 +199,53 @@ describe('buildView', () => {
     };
     expect([prepTicks(false), prepTicks(true)]).toEqual([RELAUNCH.prepSec * TICK_RATE, RELIC_EFFECTS.emergencyThrusters.prepSec * TICK_RATE]);
     expect(me.you.exile).toBeNull();
+  });
+
+  it('shows an Energy Barrier beam as far as the team sees its tiles, and not a tile more (§10.1, D-CLIENT-42)', () => {
+    const sim = testSim();
+    const w = sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    wire(w, placeBuilt(w, 'geothermal_tap', 0, 72, 60));
+    const [a, b] = [100, 107].map((ty) => wire(w, placeBuilt(w, 'energy_barrier', 0, 100, ty)));
+    const [c, d] = [120, 126].map((tx) => wire(w, placeBuilt(w, 'energy_barrier', 0, tx, 60)));
+    run(sim, 30);
+    const since = beams(w)[0].since;
+    expect(since).toBeGreaterThan(w.tick - 30);
+    const seen = (pid: number) => buildView(w, pid, createViewerState(w, pid)).you.beams;
+    expect(seen(0)).toEqual([
+      { owner: 0, x0: a.x, y0: a.y, x1: b.x, y1: b.y, since },
+      { owner: 0, x0: c.x, y0: c.y, x1: d.x, y1: d.y, since },
+    ]);
+    expect(seen(1)).toEqual([]);
+    // A scout sees one end of the first.
+    const scout = spawnUnit(w, 'rifleman', 1, 0, 0);
+    scout.fx.scripted = true;
+    placeUnit(scout, 94, 98);
+    see(w);
+    const tiles = [100, 101, 102, 103, 104, 105, 106, 107].filter((ty) => tileVisible(w, 1, ty * w.map.width + 100));
+    expect(tiles.length).toBeGreaterThan(1);
+    expect(tiles.length).toBeLessThan(8);
+    expect(tiles[0]).toBe(100);
+    expect(seen(1)).toEqual([{ owner: 0, x0: a.x, y0: a.y, x1: b.x, y1: (tiles[tiles.length - 1] + 1) * SUB_PER_TILE, since }]);
+    // A step back, it sees the middle and neither emitter.
+    placeUnit(scout, 93, 103);
+    see(w);
+    expect([100, 101, 102, 103, 104, 105, 106, 107].filter((ty) => tileVisible(w, 1, ty * w.map.width + 100))).toEqual([101, 102, 103, 104, 105]);
+    const part = seen(1);
+    expect(part).toEqual([{ owner: 0, x0: a.x, y0: 101 * SUB_PER_TILE, x1: b.x, y1: 106 * SUB_PER_TILE, since }]);
+    // Through the codec.
+    const enc = new SnapshotEncoder();
+    const dec = new SnapshotDecoder();
+    const st = createViewerState(w, 1);
+    const v1 = buildView(w, 1, st);
+    expect(dec.decode(enc.encode(v1, 0).bytes).view.you.beams).toEqual(part);
+    // Nobody is told how long it has been standing.
+    run(sim, BEAM_FRESH_TICKS);
+    expect(seen(1)).toEqual([{ ...part[0], since: 0 }]);
+    a.on = false;
+    run(sim, 2);
+    expect(dec.decode(enc.encode(buildView(w, 1, st), 0).bytes).view.you.beams).toEqual([]);
   });
 
   it('own passengers name their host; Coolant / Water Boost / priority / targeting are own-only; all survive the codec (D-CLIENT-30, D-CLIENT-31)', () => {

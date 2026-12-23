@@ -9,7 +9,7 @@ import { nodeTakes, onMainGrid } from '../../sim/grid';
 import { rectsTouch, spareLinks, type Wired } from '../../sim/placerules';
 import { defaultSettings } from '../../sim/settings';
 import { placeBuilt } from '../../sim/systems/construction';
-import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, previewPlacement } from '../placement';
+import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, previewPlacement } from '../placement';
 import { buildMatchInfo, buildView, createViewerState, FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
 
 const W = 40;
@@ -72,6 +72,33 @@ function view(structures: StructureView[], opts: { buildable?: Uint8Array | null
 }
 
 const myCore = () => struct(1, 0, 'core', 4, 4, 4, 4);
+
+describe('barrierLines (§10.1): what a new emitter would link with', () => {
+  const at = (structures: StructureView[], tx: number, ty: number, pending?: Parameters<typeof barrierLines>[4]) => {
+    const l = barrierLines(info(), view(structures), tx, ty, pending);
+    return Object.fromEntries((['E', 'S', 'W', 'N'] as const).map((k, i) => [k, l[i].link ? `link ${l[i].n}` : l[i].n]));
+  };
+
+  it('looks up to seven tiles each way, to the first building or the edge of the map', () => {
+    expect(at([], 20, 20)).toEqual({ E: 7, S: 7, W: 7, N: 7 });
+    expect(at([], 3, 38)).toEqual({ E: 7, S: 1, W: 3, N: 7 });
+    expect(at([struct(5, 0, 'barracks', 23, 19, 2, 3), struct(6, 1, 'copper_wall', 20, 14, 1, 1)], 20, 20)).toEqual({ E: 2, S: 7, W: 7, N: 5 });
+  });
+
+  it('links with your nearest emitter in line, standing, building or planned, with at least one tile between', () => {
+    const e = (id: number, tx: number, ty: number, over: Partial<StructureView> = {}) => ({ ...struct(id, 0, 'energy_barrier', tx, ty, 1, 1), ...over });
+    expect(at([e(5, 27, 20), e(6, 20, 23, { state: 'plan' }), e(7, 19, 20), e(8, 20, 15, { state: 'building' })], 20, 20)).toEqual({ E: 'link 7', S: 'link 3', W: 0, N: 'link 5' });
+    expect(at([e(5, 28, 20)], 20, 20).E).toBe(7); // one tile too far
+    expect(at([e(5, 24, 20, { owner: 1 })], 20, 20).E).toBe(3); // somebody else's
+    expect(at([e(5, 26, 20), struct(6, 0, 'copper_wall', 24, 20, 1, 1)], 20, 20).E).toBe(3); // a wall in between
+    expect(at([e(5, 26, 20), struct(6, 0, 'landmine', 24, 20, 1, 1)], 20, 20).E).toBe('link 6'); // a mine isn't in the way
+  });
+
+  it('counts the plans you haven\'t confirmed yet (phones)', () => {
+    const pending = [{ def: 'energy_barrier', tx: 25, ty: 20, rot: 0 }, { def: 'copper_wall', tx: 20, ty: 24, rot: 0 }];
+    expect(at([], 20, 20, pending)).toEqual({ E: 'link 5', S: 3, W: 7, N: 7 });
+  });
+});
 
 describe('previewPlacement', () => {
   it('white next to your base, yellow when not on a Grid, walls never yellow', () => {

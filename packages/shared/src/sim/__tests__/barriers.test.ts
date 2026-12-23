@@ -79,6 +79,25 @@ describe('Energy Barrier: when a beam stands (§10.1)', () => {
     expect(beams(w)[0].tiles).toEqual(column(w, 100, 101, 106));
   });
 
+  it('announces where a beam rises and where one goes out', () => {
+    const { sim, w } = field();
+    const a = post(w, 100, 100);
+    const b = post(w, 100, 107);
+    const middle = { x: mid(100), y: 104 * S, owner: 0 };
+    const up = collect(sim, RAISE + 5, fxOf('beam_up'));
+    expect(up).toHaveLength(1);
+    expect(up[0]).toMatchObject(middle);
+    expect(beams(w)[0].since).toBe(w.tick - 5 + 1);
+    a.on = false;
+    const down = collect(sim, 5, fxOf('beam_down'));
+    expect(down).toHaveLength(1);
+    expect(down[0]).toMatchObject(middle);
+    a.on = true;
+    run(sim, RAISE + 5);
+    b.hp = 0; // shot to pieces
+    expect(collect(sim, 5, fxOf('beam_down'))).toHaveLength(1);
+  });
+
   it('spans six tiles at most, only along a row or column, and not between neighbours', () => {
     const { sim, w } = field();
     post(w, 100, 100);

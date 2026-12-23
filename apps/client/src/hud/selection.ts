@@ -20,6 +20,7 @@ import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type Structure
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { selectionActions, type SelAction } from '../game/actions';
+import { barrierTrouble } from '../game/barriers';
 import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
 import { actionTooltip, leadLine, type LeadLines } from './actions';
@@ -619,6 +620,7 @@ export class SelectionPanel {
     this.hp.place(this.ox + ph.x, this.oy + ph.y, Math.max(frac > 0 ? 1 : 0, Math.round(frac * ph.w)), ph.h);
     this.hp.setColor(hpColor(frac));
     if (isUnit) this.status.set((x as UnitView).status, (x as UnitView).rank);
+    const beam = isUnit ? null : barrierTrouble(c, x as StructureView);
     // Numbers behind the text; strings are built only when one of them changes.
     const k = this.infoNext;
     k[0] = x.id;
@@ -634,7 +636,7 @@ export class SelectionPanel {
       k[4] = STATES.indexOf(st.state);
       k[5] = Math.floor(st.progress / 10);
       k[6] = st.flags & (SF.OFF | SF.LOW_POWER | SF.ISOLATED | SF.STALLED | SF.PRIMARY);
-      k[7] = 0;
+      k[7] = beam === 'alone' ? 1 : beam === 'down' ? 2 : 0;
     }
     let same = true;
     for (let i = 0; i < k.length; i++) if (k[i] !== this.infoKey[i]) same = false;
@@ -659,6 +661,7 @@ export class SelectionPanel {
       else if (own && flags & SF.OFF) [info, infoColor] = [`${info}  OFF`, INK.dim];
       else if (own && flags & SF.LOW_POWER) [info, infoColor] = [`${info}  LOW POWER`, INK.warn];
       else if (own && flags & SF.ISOLATED) [info, infoColor] = [`${info}  ISOLATED`, INK.warn];
+      else if (beam) [info, infoColor] = [`${info}  ${beam === 'alone' ? 'NEEDS A 2ND IN LINE' : 'BEAM DOWN'}`, INK.warn];
       if (own && flags & SF.STALLED) [info, infoColor] = [`${info}  STALLED`, INK.bad];
       if (own && flags & SF.PRIMARY) info += '  PRIMARY';
     }

@@ -25,7 +25,7 @@ function makeCtx(units: UnitView[], structures: StructureView[]): RenderCtx {
   const uMap = new Map(units.map((u) => [u.id, u]));
   const sMap = new Map(structures.map((s) => [s.id, s]));
   const client = {
-    view: { units, structures, ghosts: [], pickups: [], projectiles: [] },
+    view: { units, structures, ghosts: [], pickups: [], projectiles: [], you: { beams: [] } },
     units: uMap,
     structures: sMap,
     info: { mapW: 64, mapH: 64 },

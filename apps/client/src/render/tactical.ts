@@ -21,6 +21,7 @@ import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from 
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius } from '../game/aim';
+import { fencePreview } from '../game/barriers';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
@@ -236,6 +237,15 @@ export class TacticalView {
       this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[1]);
       if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
     }
+
+    // Energy Barrier beams (§10.1): standing ones, and the ones the emitters being placed would hold.
+    const across = (x0: number, y0: number, x1: number, y1: number, color: number) => {
+      const x = ox + Math.floor(x0 * ppw);
+      const y = oy + Math.floor(y0 * ppw);
+      this.rect(x, y, Math.max(bu, ox + Math.floor(x1 * ppw) - x), Math.max(bu, oy + Math.floor(y1 * ppw) - y), color);
+    };
+    for (const b of view.you.beams) across(b.x0 / SUB_PER_PX, b.y0 / SUB_PER_PX, b.x1 / SUB_PER_PX, b.y1 / SUB_PER_PX, ctx.ramp(b.owner).indices[3]);
+    if (st.placement) for (const l of fencePreview(client, st.placement)) if (l.link) across(l.x0, l.y0, l.x1, l.y1, P.foam);
 
     // Your Exile's Derelict Cores (§13.5), your Relaunch's landing spot and the way there (§13.8).
     if (view.you.exile) for (const s of exileSites(view, client.info, this.sites)) this.goal(ox + s.tx * k, oy + s.ty * k, s.w * k, s.h * k, bu, blink);

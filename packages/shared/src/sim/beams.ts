@@ -13,7 +13,7 @@ import { teamOf } from './world';
 /** Link from the west or north emitter of a pair to the other one (plain data in `Structure.fx`). */
 export interface BeamLink {
   to: number;
-  /** From this tick on the beam rises as soon as nobody is in its way. */
+  /** From this tick on the beam rises as soon as nobody is in its way; once it is up, the tick it rose. */
   at: number;
   up: boolean;
 }
@@ -34,6 +34,8 @@ export interface Beam {
   y1: number;
   /** The tiles between the emitters. */
   tiles: number[];
+  /** The tick it rose. */
+  since: number;
 }
 
 const emitterDefs = new Map<string, boolean>();
@@ -81,7 +83,7 @@ function add(world: World, list: Beam[], a: Structure, key: BeamKey): void {
   const W = world.map.width;
   if (south) for (let y = a.ty + a.h; y < b.ty; y++) tiles.push(y * W + a.tx);
   else for (let x = a.tx + a.w; x < b.tx; x++) tiles.push(a.ty * W + x);
-  list.push({ owner: a.owner, team: teamOf(world, a.owner), a: a.id, b: b.id, south, x0: a.x, y0: a.y, x1: b.x, y1: b.y, tiles });
+  list.push({ owner: a.owner, team: teamOf(world, a.owner), a: a.id, b: b.id, south, x0: a.x, y0: a.y, x1: b.x, y1: b.y, tiles, since: l!.at });
 }
 
 /**

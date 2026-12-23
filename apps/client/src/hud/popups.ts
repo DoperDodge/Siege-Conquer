@@ -4,9 +4,10 @@
 //
 // All drawn in HUD px with bitmap fonts and 9-slice panels (§19.1). Text is rebuilt at most a few times
 // a second (tooltips / info card at 4 Hz, scoreboard at 2 Hz), never per frame.
-import { factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef } from '@fallpoint/shared';
+import { DEFENSES, factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { barrierTrouble } from '../game/barriers';
 import { isPowerId, spcPowers } from '../game/powers';
 import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
@@ -228,6 +229,8 @@ export function entitySpec(ctx: HudCtx, x: UnitView | StructureView, isUnit: boo
     else if (s.state === 'selling') lines.push({ text: 'SELLING', color: INK.warn });
     if (own && s.flags & SF.LOW_POWER) lines.push({ text: 'LOW POWER', color: INK.warn });
     if (own && s.flags & SF.ISOLATED) lines.push({ text: 'ISOLATED FROM THE GRID', color: INK.warn });
+    const beam = barrierTrouble(c, s);
+    if (beam) lines.push({ text: beam === 'alone' ? `NO BEAM: PLACE ANOTHER EMITTER IN LINE, UP TO ${DEFENSES.energyBarrierMaxGap} TILES AWAY` : 'BEAM DOWN: BOTH EMITTERS NEED POWER AND A CLEAR LINE', color: INK.warn });
     if (own && hasStructureDef(s.def) && structureDef(s.def).produces?.length) lines.push({ text: 'Long-press, then tap the map: rally point.', color: INK.dim });
   }
   const d = defDesc(x.def);

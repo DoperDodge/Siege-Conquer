@@ -1,7 +1,7 @@
 // The status strip and the Exile's arrow (D-CLIENT-33) in the real HUD, on every layout: what they say, where they sit,
 // what makes room for them, what a tap does; plus the radar's landing frame and the SPC tab light.
 import '@fallpoint/shared';
-import { EXILE, TICK_RATE } from '@fallpoint/shared';
+import { EXILE, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
 import { P, PALETTE_RGBA32, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { FOG_SHROUD, SF, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
@@ -11,6 +11,7 @@ import type { HudImpl } from '../index';
 import { STATUS_W, overlaps, staticRects, viewFocus, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
 import { radarToWorld } from '../model';
 import { INK } from '../panel';
+import { entitySpec } from '../popups';
 import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
 import { FONT_METRICS, textWidth } from '../text';
 import { arrowImage } from '../textures';
@@ -513,6 +514,31 @@ describe('radar', () => {
     expect(seen(5, 5, prep).has(P.orange)).toBe(true);
     expect(seen(39, 29).has(P.aquaLight)).toBe(false);
     expect(seen(5, 5).has(P.orange)).toBe(false);
+  });
+});
+
+describe('a selected Energy Barrier emitter (D-CLIENT-42)', () => {
+  const post = (id: number, tx: number) => struct(id, 0, 'energy_barrier', tx, 30, 1, 1, { hp: 600, maxHp: 600 });
+  const mid = (t: number) => (t + 0.5) * SUB_PER_TILE;
+
+  it('says why it holds no beam, without being cut off, and nothing while it holds one', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const line = () => f.hud['desktop']!.selection['info'].text;
+    const card = () => entitySpec(f.hud.ctx, f.client.structures.get(80)!, false).lines!.map((l) => l.text).filter((t) => t.includes('BEAM'));
+    push(f, (v) => v.structures.push(post(80, 30)));
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.frame();
+    expect(line()).toBe('HP 600/600  NEEDS A 2ND IN LINE');
+    expect(card()).toEqual(['NO BEAM: PLACE ANOTHER EMITTER IN LINE, UP TO 6 TILES AWAY']);
+    push(f, (v) => v.structures.push(post(80, 30), post(81, 34)));
+    expect(line()).toBe('HP 600/600  BEAM DOWN');
+    expect(card()).toEqual(['BEAM DOWN: BOTH EMITTERS NEED POWER AND A CLEAR LINE']);
+    push(f, (v) => {
+      v.structures.push(post(80, 30), post(81, 34));
+      v.you.beams = [{ owner: 0, x0: mid(30), y0: mid(30), x1: mid(34), y1: mid(30), since: 0 }];
+    });
+    expect(line()).toBe('HP 600/600');
+    expect(card()).toEqual([]);
   });
 });
 

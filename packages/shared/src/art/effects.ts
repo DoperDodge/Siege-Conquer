@@ -328,6 +328,85 @@ function ringSheet(key: string, size: number, frames: number, colors: readonly n
   });
 }
 
+// The beam of an Energy Barrier (§10.1), in its owner's colours, cut into pieces 8 px long: 'h' is the curtain between
+// two emitters west and east of each other, seen from the front; 'v' the one between north and south, seen
+// edge-on. Pulses run along it (west to east, north to south): `barrierBeamFrame` picks the frame that lets them pass
+// from one piece to the next. '_rise' shows it shooting up from the ground, '_fall' fizzling out.
+export const BARRIER_BEAM = 'fx/barrier_beam';
+export const BARRIER_BEAM_PIECE = 8;
+export const BARRIER_BEAM_STAGES = 3;
+const BEAM_FRAMES = 12;
+/** Pixels from one pulse to the next, and how far one frame moves them. */
+const BEAM_PERIOD = 24;
+const BEAM_STEP = BEAM_PERIOD / BEAM_FRAMES;
+/** Rows of the curtain above the ground line, and its three rails (z). */
+const BEAM_TOP = 9;
+const BEAM_RAILS = [2, 5, 9];
+
+/** The frame of the piece that starts at `at` (px along the beam's axis) when the clock shows frame `f`. */
+export function barrierBeamFrame(at: number, f: number): number {
+  const n = f - Math.round(at / BARRIER_BEAM_PIECE) * (BARRIER_BEAM_PIECE / BEAM_STEP);
+  return ((n % BEAM_FRAMES) + BEAM_FRAMES) % BEAM_FRAMES;
+}
+
+function barrierBeamSheet(): SpriteSheet {
+  const L = BARRIER_BEAM_PIECE;
+  /** Distance behind the head of the nearest pulse, 0 at the head. */
+  const behind = (u: number, f: number, shift = 0) => (((f * BEAM_STEP + shift - u) % BEAM_PERIOD) + BEAM_PERIOD) % BEAM_PERIOD;
+  return buildSheet(
+    {
+      key: BARRIER_BEAM,
+      kind: 'effect',
+      w: L,
+      h: BEAM_TOP + 2,
+      dirs: 1,
+      mirror: false,
+      anims: { h: BEAM_FRAMES, v: BEAM_FRAMES, h_rise: BARRIER_BEAM_STAGES, v_rise: BARRIER_BEAM_STAGES, h_fall: BARRIER_BEAM_STAGES, v_fall: BARRIER_BEAM_STAGES },
+      // On the ground line: the middle of an 'h' piece, the north end of a 'v' piece.
+      anchor: { x: L / 2, y: BEAM_TOP },
+      fps: 12,
+    },
+    (anim, _d, f) => {
+      const img = createImage(L, BEAM_TOP + 2);
+      const rising = anim.endsWith('_rise');
+      const falling = anim.endsWith('_fall');
+      const thin = 7 - f * 2;
+      if (anim[0] === 'h') {
+        const top = rising ? Math.round((BEAM_TOP * (f + 1)) / BARRIER_BEAM_STAGES) : falling ? BEAM_TOP - f * 2 : BEAM_TOP;
+        for (let x = 0; x < L; x++) {
+          for (let z = 1; z <= top; z++) {
+            const rail = BEAM_RAILS.indexOf(z);
+            const y = BEAM_TOP - z;
+            if (rising) setPx(img, x, y, z === top ? P.white : dither(x, y, 9) ? T3 : CLEAR);
+            else if (falling) setPx(img, x, y, dither(x, y, thin) ? (z === top ? P.white : T2) : CLEAR);
+            else if (rail >= 0) {
+              const d = behind(x, f, rail * 8);
+              setPx(img, x, y, d < 2 ? P.white : d < 6 || rail === 2 ? T3 : T2);
+            } else if (dither(x, y, 5)) setPx(img, x, y, T2);
+          }
+        }
+        return img;
+      }
+      // Edge-on: a bright core between two darker sides, lifted to about half the height of the curtain.
+      const c = L / 2;
+      for (let u = 0; u < L; u++) {
+        const y = u + BEAM_TOP - 6;
+        const d = behind(u, f);
+        const wide = rising ? f : 2;
+        for (let k = -wide; k <= wide; k++) {
+          const a = Math.abs(k);
+          if (falling) {
+            if (dither(c + k, y, thin)) setPx(img, c + k, y, a === 0 ? P.white : T2);
+          } else if (a === 0) setPx(img, c, y, rising || d < 5 ? P.white : T3);
+          else if (a === 1) setPx(img, c + k, y, rising || d < 3 ? T3 : T2);
+          else if (dither(c + k, y, 8)) setPx(img, c + k, y, T2);
+        }
+      }
+      return img;
+    },
+  );
+}
+
 function effectSheets(): SpriteSheet[] {
   const sheets: SpriteSheet[] = [
     explosionSheet('fx/explosion_small', 16, 6, 11, FIRE),
@@ -338,6 +417,7 @@ function effectSheets(): SpriteSheet[] {
     ringSheet('fx/shockwave', 32, 6, [P.white, P.mist, P.steel]),
     ringSheet('fx/move_marker', 12, 4, [P.brightGreen, P.leaf, P.green]),
     ringSheet('fx/attack_marker', 12, 4, [P.brightRed, P.red, P.bloodDark]),
+    barrierBeamSheet(),
   ];
   sheets.push(
     buildSheet({ key: 'fx/muzzle', kind: 'effect', w: 5, h: 5, dirs: 1, mirror: false, anims: { play: 2 }, anchor: { x: 2, y: 2 }, fps: 12 }, (_a, _d, f) => {

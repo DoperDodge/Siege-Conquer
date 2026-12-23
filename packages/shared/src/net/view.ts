@@ -22,6 +22,7 @@ import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef } f
 import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
+import { beams, beamTileAt } from '../sim/beams';
 import type { LobbySettings } from '../sim/settings';
 import { mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
@@ -37,7 +38,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 10;
+export const VIEW_VERSION = 11;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -440,6 +441,8 @@ export interface PrivateState {
   /** Grace Veils (§5.1): your team's, and those whose edge it has seen. Centres in sub-units; the radius is
    *  `MatchInfo.coreRadius`. Empty outside the grace period. */
   veils: { owner: number; x: number; y: number }[];
+  /** Energy Barrier beams (§10.1): every stretch your team has in view. */
+  beams: BeamView[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
   /** Core Relaunch under way (§13.8): stage, when it ends, how long it lasts in all (ticks), landing top-left tile. */
   relaunch: { stage: 'prep' | 'flight'; untilTick: number; ticks: number; tx: number; ty: number } | null;
@@ -463,6 +466,18 @@ export interface PrivateState {
   /** Set while you spectate (net/spectate.ts), null while you play and once the match is over. */
   spectate: SpectateView | null;
 }
+
+/** A stretch of an Energy Barrier's beam, west to east or north to south, in sub-units (see `shownBeams`). */
+export interface BeamView {
+  owner: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  /** The tick it rose, for `BEAM_FRESH_TICKS`; 0 after that. */
+  since: number;
+}
+export const BEAM_FRESH_TICKS = 20;
 
 export interface DropView {
   /** Drop phase: the tick the picks resolve; landing: the touchdown tick. */
@@ -1270,6 +1285,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     sweepReadyTick: p.abilityReady.sweep ?? 0,
     smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
     veils: shownVeils(world, p.team),
+    beams: shownBeams(world, state.scratch),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     relaunch: p.relaunch ? { stage: p.relaunch.stage, untilTick: p.relaunch.untilTick, ticks: relaunchStageTicks(p.relaunch.stage, p.relaunch.emergency), tx: p.relaunch.tx, ty: p.relaunch.ty } : null,
     relaunchReadyTick: p.relaunchReadyTick,
@@ -1284,6 +1300,33 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     summary: world.phase === 'ended' ? summaryOf(world) : null,
     spectate: null,
   };
+}
+
+/**
+ * The standing beams of Energy Barriers, cut down to the tiles the viewer sees (`fog`: FOG_* per tile). A stretch covers
+ * whole tiles; on an emitter's tile it starts in the middle. So a beam in view is shown even when its emitters
+ * aren't, and it never tells how far it goes on in the fog, nor for how long it has been standing.
+ */
+function shownBeams(world: World, fog: Uint8Array): BeamView[] {
+  const out: BeamView[] = [];
+  for (const b of beams(world)) {
+    const since = world.tick - b.since < BEAM_FRESH_TICKS ? b.since : 0;
+    const from = beamTileAt(world, b.x0, b.y0);
+    const step = b.south ? world.map.width : 1;
+    const first = Math.floor((b.south ? b.y0 : b.x0) / SUB_PER_TILE);
+    const last = b.tiles.length + 1;
+    for (let i = 0; i <= last; i++) {
+      if (fog[from + i * step] !== FOG_VISIBLE) continue;
+      let j = i;
+      while (j < last && fog[from + (j + 1) * step] === FOG_VISIBLE) j++;
+      const start = i === 0 ? null : (first + i) * SUB_PER_TILE;
+      const end = j === last ? null : (first + j + 1) * SUB_PER_TILE;
+      if (b.south) out.push({ owner: b.owner, x0: b.x0, y0: start ?? b.y0, x1: b.x1, y1: end ?? b.y1, since });
+      else out.push({ owner: b.owner, x0: start ?? b.x0, y0: b.y0, x1: end ?? b.x1, y1: b.y1, since });
+      i = j;
+    }
+  }
+  return out;
 }
 
 /** The drop-phase pins and the landing spot (§4.1, §4.3). Others' picks only as Drop Intel allows (§14.2). */

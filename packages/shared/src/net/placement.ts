@@ -8,9 +8,10 @@
 // Colours: 0 = OK (white) · 1 = blocked / outside the Build Area (red) · 2 = valid but not connected
 // to a Grid (yellow, it will be unpowered/isolated, §8.5).
 
-import { CORE_RADIUS_TIER_MULT, NO_BUILD_NEAR_ENEMY_CORE } from '../data/constants';
+import { CORE_RADIUS_TIER_MULT, DEFENSES, NO_BUILD_NEAR_ENEMY_CORE } from '../data/constants';
 import { hasStructureDef, structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
+import { isEmitter } from '../sim/beams';
 import type { PlanSpec } from '../sim/commands';
 import {
   TILE_BLOCKED,
@@ -188,6 +189,45 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   }
   out.ok = ok;
   return out;
+}
+
+/** What an Energy Barrier emitter at some spot would do in one direction (§10.1). */
+export interface BarrierLine {
+  dx: number;
+  dy: number;
+  /** It would hold a beam with an emitter of yours, `n` tiles away. */
+  link: boolean;
+  /** Without a link: the tiles in front of it that are free, up to where a second emitter could stand. */
+  n: number;
+}
+
+/**
+ * The lines to the east, south, west and north of an emitter at (tx, ty): the same rule as `partner` in
+ * sim/systems/barriers.ts, but emitters and buildings that are only planned count as if they stood there.
+ */
+export function barrierLines(info: MatchInfo, view: ViewSnapshot, tx: number, ty: number, pending?: readonly PlanSpec[]): BarrierLine[] {
+  const reach = DEFENSES.energyBarrierMaxGap + 1;
+  const near = [Infinity, Infinity, Infinity, Infinity];
+  const mine = [false, false, false, false];
+  const look = (def: string, x: number, y: number, w: number, h: number, own: boolean) => {
+    if (!hasStructureDef(def) || structureDef(def).flags?.includes('landmine')) return;
+    const row = ty >= y && ty < y + h;
+    const col = tx >= x && tx < x + w;
+    if (row === col) return; // nowhere in line, or under the emitter itself
+    const k = row ? (x > tx ? 0 : 2) : y > ty ? 1 : 3;
+    const d = [x - tx, y - ty, tx - x - w + 1, ty - y - h + 1][k];
+    if (d >= near[k]) return;
+    near[k] = d;
+    mine[k] = own && isEmitter(def);
+  };
+  for (const s of view.structures) if (s.state !== 'packed') look(s.def, s.tx, s.ty, s.w, s.h, s.owner === info.you && s.state !== 'selling');
+  for (const g of view.ghosts) look(g.def, g.tx, g.ty, g.w, g.h, false);
+  for (const p of pending ?? []) if (hasStructureDef(p.def)) look(p.def, p.tx, p.ty, ...footprintOf(structureDef(p.def), p.rot), true);
+  const room = [info.mapW - 1 - tx, info.mapH - 1 - ty, tx, ty];
+  return near.map((d, k) => {
+    const link = mine[k] && d > 1 && d <= reach;
+    return { dx: [1, 0, -1, 0][k], dy: [0, 1, 0, -1][k], link, n: link ? d : Math.max(0, Math.min(reach, room[k], d - 1)) };
+  });
 }
 
 function findStructure(view: ViewSnapshot, id: number) {

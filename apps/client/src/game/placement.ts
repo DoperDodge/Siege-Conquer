@@ -1,7 +1,8 @@
 // Placement geometry shared by controller, renderer (ghost drawing) and HUD (§9.1, §17.1 line
 // placement, §17.4 phone lines). Footprint rules come from shared/net/placement.ts.
-import { PX_PER_TILE, structureDef } from '@fallpoint/shared';
+import { DEFENSES, PX_PER_TILE, structureDef } from '@fallpoint/shared';
 import { footprintOf } from '@fallpoint/shared/net/index';
+import { isEmitterDef } from './barriers';
 
 /** Top-left tile of a footprint centred on a world point (world px). */
 export function placementOrigin(defId: string, rot: number, wx: number, wy: number): { tx: number; ty: number } {
@@ -16,14 +17,23 @@ export function canRotate(defId: string): boolean {
 
 /**
  * Footprint origins for a line of `defId` from origin (tx0, ty0) toward (tx1, ty1), stepping by the
- * footprint size. Straight lines follow the dominant axis; diagonal lines step both axes.
+ * footprint size. Straight lines follow the dominant axis; diagonal lines step both axes. Energy Barrier emitters
+ * always make a straight fence: as far apart as a beam reaches, evenly spaced, one at each end (§10.1).
  */
 export function lineOrigins(defId: string, rot: number, tx0: number, ty0: number, tx1: number, ty1: number, diagonal = false, max = 64): { tx: number; ty: number }[] {
   const [w, h] = footprintOf(structureDef(defId), rot);
   const dx = tx1 - tx0;
   const dy = ty1 - ty0;
   const out: { tx: number; ty: number }[] = [];
-  if (diagonal) {
+  if (isEmitterDef(defId)) {
+    const east = Math.abs(dx) >= Math.abs(dy);
+    const d = east ? dx : dy;
+    const n = Math.abs(d) < 2 ? 0 : Math.min(max - 1, Math.ceil(Math.abs(d) / (DEFENSES.energyBarrierMaxGap + 1)));
+    for (let i = 0; i <= n; i++) {
+      const at = n === 0 ? 0 : Math.round((d * i) / n);
+      out.push({ tx: tx0 + (east ? at : 0), ty: ty0 + (east ? 0 : at) });
+    }
+  } else if (diagonal) {
     const n = Math.min(max - 1, Math.max(Math.round(Math.abs(dx) / w), Math.round(Math.abs(dy) / h)));
     for (let i = 0; i <= n; i++) {
       const t = n === 0 ? 0 : i / n;

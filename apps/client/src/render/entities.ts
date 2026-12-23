@@ -13,7 +13,8 @@
 //    thrust frames from the flags at the sheet fps, separate turret layer with its own facing; aircraft and
 //    commanders are lifted by their sheet altitude above their ground shadow (commanders bob 1 px). Stealthed or
 //    burrowed own units are drawn dithered (only their owner receives them at all).
-//  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines).
+//  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines). The beams of
+//    Energy Barriers stand on the ground like buildings and sort with the units around them (barriers.ts).
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
 import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
@@ -24,6 +25,7 @@ import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { cacheInbound } from '../game/br';
 import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, unfoldFrame, unitAnim } from './anim';
+import { BarrierBeams } from './barriers';
 import { CORE_CHARGE_MS, CORE_FLASH_MS, wreckCoverage } from './blast';
 import type { RenderCtx } from './context';
 import { SortedDraw, SpriteLayer } from './sprites';
@@ -79,6 +81,7 @@ export class EntityLayers {
   private readonly pos = { x: 0, y: 0 };
   private readonly tpos = { x: 0, y: 0 };
   private readonly choice = createAnimChoice();
+  private readonly barriers = new BarrierBeams();
   readonly beams: Beam[] = [];
   beamCount = 0;
   /** Entities drawn this frame (stats). */
@@ -94,6 +97,7 @@ export class EntityLayers {
   reset(): void {
     this.barrelDir.clear();
     this.unfolds.clear();
+    this.barriers.reset();
   }
 
   private beam(x0: number, y0: number, x1: number, y1: number, color: number, mining: boolean): void {
@@ -136,6 +140,7 @@ export class EntityLayers {
       this.drawGhosts(ctx);
       this.drawUnits(ctx);
       this.drawPickups(ctx);
+      this.drawn += this.barriers.draw(ctx, this.groundList);
       if (now > this.pruneAt) {
         // Forget barrel facings of structures that are gone (bounded memory).
         this.pruneAt = now + 5000;
@@ -152,10 +157,11 @@ export class EntityLayers {
     this.air.end();
   }
 
-  /** Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold. */
+  /** Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold, beams go out. */
   track(ctx: RenderCtx): void {
     const v = ctx.client.view;
     if (!v) return;
+    this.barriers.track(ctx);
     for (const ev of ctx.client.frameEvents) {
       if (ev.t !== 'fx' || (ev.id !== 'core_land' && ev.id !== 'core_reboot')) continue;
       const tx = ev.x / SUB_PER_TILE - CORE_SIZE / 2;

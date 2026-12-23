@@ -554,17 +554,15 @@ const mine: Builder = (b) => {
   b.letter = null;
 };
 
+/** An Energy Barrier's emitter: a pylon in the middle of its tile, where the beams end (fx/barrier_beam). */
 const barrier: Builder = (b) => {
-  for (const x of [2, b.W - 4]) vbox(b.v, x, 6, 0, x + 2, 9, 8, mat(P.lavGrey));
-  for (const x of [2, b.W - 4]) vset(b.v, x, 6, 8, LIGHT);
-  b.decos.push((img, f, ts) => {
-    for (let z = 1; z < 8; z++) {
-      for (let x = 4; x < b.W - 4; x++) {
-        const [sx, sy] = ts(x, 8, z);
-        if (dither(sx + f, sy, 6)) setPx(img, sx, sy, (z + f) % 3 === 0 ? P.foam : P.aquaLight);
-      }
-    }
-  });
+  const c = b.W / 2;
+  vcyl(b.v, c, c, 5, 0, 1, mat(P.slate));
+  vcyl(b.v, c, c, 4, 1, 2, mat(T2));
+  vcyl(b.v, c, c, 2, 2, 10, mat(P.lavGrey));
+  vcyl(b.v, c, c, 3, 4, 5, mat(T2));
+  vcyl(b.v, c, c, 3, 8, 9, mat(T2));
+  vcyl(b.v, c, c, 2, 10, 12, GLOW_COLD);
   b.letter = null;
 };
 

@@ -14,12 +14,15 @@
 //     construction shows a progress bar instead.
 //  7. Move / attack markers (instant feedback, §21.7), pings (local and Locator), the box-select rectangle.
 import { CORE_RADIUS_TIER_MULT, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
+import { BARRIER_BEAM, barrierBeamFrame } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { PLACE_BLOCKED, PLACE_NO_GRID, SF } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
+import { fencePreview } from '../game/barriers';
 import { MARKER_TTL_MS } from '../game/state';
 import { healthColor, healthFill } from './anim';
+import { beamClock, beamPieces } from './barriers';
 import { RING_TEX_MAX_R, type Mark, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
 import { circleOutline, lineRuns, reachOutline } from './shapes';
@@ -420,6 +423,17 @@ export class OverlayLayer {
           this.ring(cx, cy, coreR * d.buildArea.radiusMult, P.aquaLight, true);
         }
       }
+    }
+    // Energy Barrier emitters: the beams they would hold, or how far from a lone one a second may stand (§10.1).
+    for (const l of fencePreview(client, pl)) {
+      if (l.link) {
+        beamPieces(l.x0, l.y0, l.x1, l.y1, (x, y, _sort, at) => {
+          const f = dither.frame(BARRIER_BEAM, l.x0 === l.x1 ? 'v' : 'h', 0, barrierBeamFrame(at, beamClock(now)), ramp, PLAN_COVERAGE);
+          if (f) this.layer.frame(f, x, y);
+        });
+        continue;
+      }
+      this.line(l.x0, l.y0, l.x1, l.y1, P.mist, 2);
     }
   }
 
