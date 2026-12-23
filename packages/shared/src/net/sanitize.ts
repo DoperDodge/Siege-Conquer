@@ -223,6 +223,8 @@ function build(c: Record<string, unknown>): Command {
       return { t: 'relaunch', x: coord(c.x), y: coord(c.y) };
     case 'exchange':
       return { t: 'exchange', material: oneOf(c.material, MATERIALS as readonly MaterialId[]), amount: int(c.amount, 1, AMOUNT_MAX), buy: bool(c.buy) };
+    case 'auto_buy':
+      return { t: 'auto_buy', on: bool(c.on) };
     case 'contraband':
       return clean({ t: 'contraband', item: ident(c.item), x: optCoord(c.x), y: optCoord(c.y), target: optRef(c.target) });
     case 'sweep':

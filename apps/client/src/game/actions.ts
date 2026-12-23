@@ -21,11 +21,11 @@ import {
   structureRole,
   unitDef,
   type Cost,
-  type MaterialId,
   type UpgradeId,
 } from '@fallpoint/shared';
 import { SF, UF, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { Intent } from './intents';
+import { lacking } from './trade';
 
 export interface ActionWorld {
   readonly view: ViewSnapshot | null;
@@ -163,14 +163,14 @@ function techReason(w: ActionWorld, tier: number): string {
 /** "NEEDS $1,000" / "NEEDS 30 SILICON" ("NEEDS Si30" when `compact`) when the cost can't be paid now, else ''. */
 export function shortfall(view: ViewSnapshot, cost: Cost, compact = false): string {
   // Costs are whole units; your cash and stores are milli-units (the server's canAfford scales the same way).
-  const you = view.you;
-  if (cost.cash && you.cash < cost.cash * MILLI) return `NEEDS $${cost.cash.toLocaleString('en-US')}`;
-  if (cost.materials) {
-    for (const [k, v] of Object.entries(cost.materials) as [MaterialId, number][]) {
-      if (v && (you.materials[k] ?? 0) < v * MILLI) return compact ? `NEEDS ${MATERIAL_SHORT[k]}${v}` : `NEEDS ${v} ${k.toUpperCase()}`;
-    }
-  }
-  return '';
+  const { you } = view;
+  const lack = lacking(you, cost);
+  const cash = (cost.cash ?? 0) * MILLI + lack.cash;
+  if (cash > 0 && you.cash < cash) return `NEEDS $${Math.ceil(cash / MILLI).toLocaleString('en-US')}`;
+  const k = lack.missing[0];
+  if (!k) return '';
+  const v = cost.materials![k]!;
+  return compact ? `NEEDS ${MATERIAL_SHORT[k]}${v}` : `NEEDS ${v} ${k.toUpperCase()}`;
 }
 
 function action(kind: ActionKind, key: string, label: string, title: string, intent: Intent): SelAction {

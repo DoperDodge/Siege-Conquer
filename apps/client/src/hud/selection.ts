@@ -405,7 +405,7 @@ export class SelectionPanel {
         },
         tooltip: () => {
           const a = this.structActs()[i];
-          return a ? actionTooltip(a) : null;
+          return a ? actionTooltip(a, '', ctx.client.view?.you) : null;
         },
       }),
     );

@@ -148,6 +148,8 @@ export type Intent =
   /** Alt+LMB / minimap long-press (§17.1). */
   | { t: 'Ping'; x: number; y: number }
   | { t: 'Chat'; text: string; team: boolean }
+  /** A setting changed on the HUD (MatchScreen saves it). */
+  | { t: 'Setting'; key: 'autoBuy'; value: boolean }
   /** Open the chat input (Enter / Shift+Enter). */
   | { t: 'OpenChat'; team: boolean }
   | { t: 'Menu'; open?: boolean }

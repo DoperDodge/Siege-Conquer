@@ -4,10 +4,10 @@
 // card in the command card's spot: a title, then one row per action with a big labelled button and its cost or state.
 import { Container } from 'pixi.js';
 import { P } from '@fallpoint/shared/data/palette';
-import { UF } from '@fallpoint/shared/net/index';
+import { UF, type PrivateState } from '@fallpoint/shared/net/index';
 import { selectionActions, type SelAction } from '../game/actions';
 import { mapStill } from '../game/state';
-import { costText } from './cameos';
+import { autoBuyText, costText } from './cameos';
 import { defName, type HudCtx } from './context';
 import { overlaps, type Rect } from './layout';
 import { INK, STYLE, Solid } from './panel';
@@ -16,12 +16,14 @@ import { PixelText, fitWidth, textWidth, wrapWidth } from './text';
 import { PanelBox, type Button } from './widgets';
 
 /** Desktop tooltip for an action button. */
-export function actionTooltip(a: SelAction, hotkey = ''): TooltipSpec {
+export function actionTooltip(a: SelAction, hotkey = '', you?: PrivateState): TooltipSpec {
   const lines: { text: string; color?: number }[] = [];
   const l = actionLine(a);
   lines.push(l);
   if (a.cost && a.kind !== 'core' && a.kind !== 'research') lines.push({ text: costText(a.cost), color: INK.accent });
   if (a.cost && a.reason) lines.push({ text: costText(a.cost), color: INK.dim });
+  const buys = a.cost && !a.reason && you && autoBuyText(you, a.cost);
+  if (buys) lines.push({ text: buys, color: INK.accent });
   if (a.desc) lines.push({ text: a.desc, color: INK.text });
   // Toggles: the hint and what to do about it (no water: build a pump); others: the hint.
   if (a.note) lines.push({ text: a.kind === 'coolant' || a.kind === 'water' ? `${a.note}: ${a.brief}` : a.note, color: INK.warn });

@@ -116,6 +116,8 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
     st.layout = resolveLayout(settings);
     st.hudScale = screenHudScale(st.layout, st.screen, settings.hudScaleStep);
   }, [settings]);
+  // ...and those made on the HUD (auto-buy in the trade window), to keep them.
+  useEffect(() => clientRef.current?.intents.on('Setting', (i) => onSettingsChange({ ...settings, [i.key]: i.value })), [source, settings, onSettingsChange]);
 
   const client = clientRef.current;
   const st = client?.state;

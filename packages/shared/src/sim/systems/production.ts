@@ -10,7 +10,7 @@ import type { FactionId, MaterialId, MoveClass, UnitDef } from '../../data/types
 import { HALF_TILE, SUB_PER_TILE } from '../../math/fixed';
 import { satisfactionOf } from '../grid';
 import { issueMove, nearestPassable } from '../nav';
-import { costFor, payProgress, refund } from '../resources';
+import { costFor, LACK_VOX, payProgress, refund } from '../resources';
 import { missingRequirement } from '../tech';
 import { modifyStat } from '../traits';
 import type { Player, QueueCategory, QueueItem, Structure, Unit, World } from '../types';
@@ -237,9 +237,8 @@ export function production(world: World): void {
       const next = Math.min(it.total, it.progress + inc);
       const cost = costFor(world, p, 'unit', d);
       const pay = payProgress(p, cost, it.paidCash, it.paidMat, next, it.total);
-      if (!pay.ok) {
-        const wantCash = Math.floor((cost.cash * next) / it.total) - it.paidCash;
-        vox(world, p.id, wantCash > 0 && p.cash < wantCash ? 'Insufficient funds.' : 'Insufficient materials.', BUILD.brokeVoxCooldownSec);
+      if (pay.lack) {
+        vox(world, p.id, LACK_VOX[pay.lack], BUILD.brokeVoxCooldownSec);
         continue;
       }
       it.paidCash += pay.cash;

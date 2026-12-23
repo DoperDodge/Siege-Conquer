@@ -99,6 +99,8 @@ export class GameController {
   private readonly fireOut: AimPreview = emptyPreview();
   /** What the trade window opens on: the material picked last. */
   private tradeMaterial: MaterialId = 'copper';
+  /** When to tell the match about auto-buy again, should it not have heard. */
+  private autoBuyAt = 0;
 
   constructor(
     private readonly client: GameClient,
@@ -131,6 +133,7 @@ export class GameController {
       return;
     }
     this.played = true;
+    if (!st.spectate) this.passOnAutoBuy(now);
     this.updateFocus(orbit, now);
     if (orbit) {
       this.updateOrbit(orbit, now);
@@ -179,6 +182,19 @@ export class GameController {
     this.updatePlacementPreview();
     this.updateAim();
     this.expire(now);
+  }
+
+  /**
+   * Auto-buy (D-ECON-13) is a setting of the player's, and the sim does the buying: tell it whenever it has it wrong (a
+   * new match, a change, another device), again after a second in case that got lost.
+   */
+  private passOnAutoBuy(now: number): void {
+    const on = this.st.settings.autoBuy;
+    if (this.client.view!.you.autoBuy === on) this.autoBuyAt = 0;
+    else if (now >= this.autoBuyAt) {
+      this.autoBuyAt = now + 1000;
+      this.client.send({ t: 'auto_buy', on });
+    }
   }
 
   /** Marks, banners, medals and alerts go away on their own. */
@@ -758,6 +774,9 @@ export class GameController {
       }
       case 'Upgrade':
         c.send(i.id === undefined ? { t: 'upgrade', upgrade: i.upgrade } : { t: 'upgrade', upgrade: i.upgrade, id: i.id });
+        return;
+      case 'Setting':
+        st.settings = { ...st.settings, [i.key]: i.value };
         return;
       case 'Trade': {
         if (i.material) this.tradeMaterial = i.material;

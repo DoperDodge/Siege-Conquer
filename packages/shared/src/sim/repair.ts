@@ -6,7 +6,7 @@ import { structureDef, unitDef } from '../data/registry';
 import type { MaterialId } from '../data/types';
 import { MILLI, SUB_PER_TILE, secToTicks } from '../math/fixed';
 import { satisfactionOf } from './grid';
-import { canAfford, costFor, spend } from './resources';
+import { costFor, hasAll, LACK_VOX, spend } from './resources';
 import { forUnitsInRadius } from './spatial';
 import { canAct } from './status';
 import { dist2ToRect } from './targeting';
@@ -41,8 +41,8 @@ function mend(world: World, u: Unit, pct: number): boolean {
   const mats: Partial<Record<MaterialId, number>> = {};
   for (const [k, v] of Object.entries(full.mats)) mats[k as MaterialId] = share(v as number);
   const c = { cash: share(full.cash), mats };
-  if (!canAfford(p, c)) {
-    vox(world, p.id, c.cash > p.cash ? 'Insufficient funds.' : 'Insufficient materials.', BUILD.brokeVoxCooldownSec);
+  if (!hasAll(p, c)) {
+    vox(world, p.id, c.cash > p.cash ? LACK_VOX.funds : LACK_VOX.materials, BUILD.brokeVoxCooldownSec);
     return false;
   }
   spend(p, c);

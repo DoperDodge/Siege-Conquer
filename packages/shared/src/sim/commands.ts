@@ -55,6 +55,7 @@ export type Command =
   | { t: 'relic_use'; slot: 0 | 1; x?: number; y?: number; player?: number }
   | { t: 'relaunch'; x: number; y: number }
   | { t: 'exchange'; material: MaterialId; amount: number; buy: boolean }
+  | { t: 'auto_buy'; on: boolean }
   | { t: 'contraband'; item: string; x?: number; y?: number; target?: number }
   | { t: 'sweep'; x: number; y: number }
   | { t: 'drop_pick'; x: number; y: number }

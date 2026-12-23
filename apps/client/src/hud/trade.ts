@@ -46,6 +46,8 @@ export interface TradeLayout {
   buttons: Rect[];
   /** Where those are: without an Exchange something else stands there. */
   desk: Rect;
+  /** The switch for auto-buy, under it all. */
+  auto: Rect;
 }
 
 /** The materials over the buttons, or beside them where the area is low (phones lying down). */
@@ -55,7 +57,8 @@ export function tradeLayout(area: Rect, layout: Layout): TradeLayout {
   const rows = Math.ceil(MATERIALS.length / COLS);
   const gridH = rows * (z.cellH + GAP) - GAP;
   const deskH = 2 * z.btnH + GAP;
-  const stacked = headH + gridH + PAD + BODY_H + PAD + deskH + PAD;
+  const autoH = z.btnH + PAD;
+  const stacked = headH + gridH + PAD + BODY_H + PAD + deskH + PAD + autoH;
   const both = area.w - 3 * PAD;
   const beside = area.h < 1.5 * stacked && both >= gridW(CELL_MIN) + DESK_MIN;
   const room = beside ? both / 2 : area.w - 2 * PAD;
@@ -63,18 +66,19 @@ export function tradeLayout(area: Rect, layout: Layout): TradeLayout {
   const colW = gridW(cellW);
   const deskW = beside ? Math.min(gridW(z.cellW), both - colW) : colW;
   const w = 2 * PAD + colW + (beside ? PAD + deskW : 0);
-  const h = beside ? headH + gridH + PAD : stacked;
+  const h = beside ? headH + gridH + PAD + autoH : stacked;
   const x = area.x + (layout === 'phone' ? Math.floor((area.w - w) / 2) : area.w - w);
   const y = area.y + Math.max(0, Math.floor((area.h - h) / 3));
   const gy = y + headH;
   const cells = MATERIALS.map((_, i) => rect(x + PAD + (i % COLS) * (cellW + GAP), gy + Math.floor(i / COLS) * (z.cellH + GAP), cellW, z.cellH));
   const dx = beside ? x + 2 * PAD + colW : x + PAD;
-  const desk = rect(dx, y + h - PAD - deskH, deskW, deskH);
+  const auto = rect(x + PAD, y + h - autoH, w - 2 * PAD, z.btnH);
+  const desk = rect(dx, auto.y - PAD - deskH, deskW, deskH);
   const detail = rect(dx, beside ? gy + Math.floor((gridH - deskH - BODY_H) / 2) : gy + gridH + PAD, deskW, BODY_H);
   const buttons = [0, 1].flatMap((i) => rowRects(desk.x, desk.y + i * (z.btnH + GAP), desk.w, z.btnH, BUNDLES.length, GAP));
   const close = rect(x + w - 3 - z.close, y + 3, z.close, z.close);
   const head = rect(x + PAD, y + Math.floor((headH - HEAD_H) / 2), close.x - 2 * PAD - x, HEAD_H);
-  return { rect: rect(x, y, w, h), head, close, cells, detail, buttons, desk };
+  return { rect: rect(x, y, w, h), head, close, cells, detail, buttons, desk, auto };
 }
 
 /** Whole $ on a button: exact up to six digits. */
@@ -110,11 +114,13 @@ export class TradeWindow {
   private readonly cells: Button[];
   private readonly build: Button;
   private readonly buttons: Button[];
+  private readonly auto: Button;
   private l: TradeLayout | null = null;
   private phone = false;
-  /** What is on show: rebuilt with every snapshot and for another material. */
+  /** What is on show: rebuilt with every snapshot, for another material and when the switch moves. */
   private shownView: ViewSnapshot | null = null;
   private shownFor: object | null = null;
+  private shownAuto = false;
 
   constructor(private readonly ctx: HudCtx) {
     const shut = () => ctx.emit({ t: 'Trade', open: false });
@@ -155,6 +161,12 @@ export class TradeWindow {
         }),
       ),
     );
+    this.auto = ctx.button(this.view, {
+      name: 'trade-auto',
+      label: 'AUTO-BUY: OFF',
+      z: Z_POPUP_BUTTON,
+      tap: () => ctx.emit({ t: 'Setting', key: 'autoBuy', value: !ctx.st.settings.autoBuy }),
+    });
     this.hide();
   }
 
@@ -174,6 +186,7 @@ export class TradeWindow {
     this.close.setRect(l.close);
     this.cells.forEach((b, i) => b.setRect(l.cells[i]));
     this.buttons.forEach((b, i) => b.setRect(l.buttons[i]));
+    this.auto.setRect(l.auto);
     const { h } = l.buttons[0];
     this.build.setRect(rect(desk.x, desk.y + desk.h - h, desk.w, h));
     this.shownView = null;
@@ -187,9 +200,11 @@ export class TradeWindow {
       if (this.view.visible) this.hide();
       return;
     }
-    if (v === this.shownView && st.trade === this.shownFor) return;
+    const { autoBuy } = st.settings;
+    if (v === this.shownView && st.trade === this.shownFor && autoBuy === this.shownAuto) return;
     this.shownView = v;
     this.shownFor = st.trade;
+    this.shownAuto = autoBuy;
     this.view.visible = true;
     const { full } = this.ctx.geom;
     this.scrim.setRect(full, this.phone);
@@ -209,6 +224,10 @@ export class TradeWindow {
     });
     this.updateDetail(you, material, l);
     this.updateDesk(v, material, l);
+    this.auto.active = autoBuy;
+    this.auto.setLabel(`AUTO-BUY: ${autoBuy ? 'ON' : 'OFF'}`);
+    this.auto.setSub(!you.trade ? 'NEEDS AN EXCHANGE' : autoBuy ? 'MISSING MATERIALS ARE BOUGHT' : 'ORDERS WAIT FOR MATERIALS', INK.text);
+    this.auto.setVisible(true);
   }
 
   /** "COPPER 1,240/1,500" and how fast that changes. */
@@ -259,6 +278,6 @@ export class TradeWindow {
     this.scrim.active = false;
     this.bg.set(null);
     this.shownView = null;
-    for (const b of [this.close, this.build, ...this.cells, ...this.buttons]) b.setVisible(false);
+    for (const b of [this.close, this.build, this.auto, ...this.cells, ...this.buttons]) b.setVisible(false);
   }
 }

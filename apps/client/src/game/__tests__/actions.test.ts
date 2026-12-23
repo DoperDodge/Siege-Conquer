@@ -128,6 +128,12 @@ describe('selection actions: research', () => {
     expect(shortfall(world({ you: { cash: 800_000 } }).view, { cash: 800 })).toBe('');
     expect(shortfall(world({ you: { cash: 799_999 } }).view, { cash: 800 })).toBe('NEEDS $800');
     expect(shortfall(world({ you: { materials: { silicon: 40_000 } as PrivateState['materials'] } }).view, { materials: { silicon: 40 } })).toBe('');
+    // Auto-buy (D-ECON-13) turns what you lack into money; what nobody sells stays missing.
+    const you = { cash: 1_000_000, materials: { copper: 10_000 } as PrivateState['materials'], autoBuy: true, trade: { sell: {}, buy: { copper: 1500 } } };
+    const v = world({ you }).view;
+    expect(shortfall(v, { cash: 955, materials: { copper: 40 } })).toBe('');
+    expect(shortfall(v, { cash: 956, materials: { copper: 40 } })).toBe('NEEDS $1,001');
+    expect(shortfall(v, { cash: 900, materials: { copper: 40, aetherite: 5 } })).toBe('NEEDS 5 AETHERITE');
   });
 });
 

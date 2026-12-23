@@ -2,7 +2,7 @@
 // (drills, pumps, tappers, extractors → Bank on the Main Grid, Depots / internal buffers when isolated, flush
 // 50/s on reconnect, §8.5), crafting (§8.6), Core stipend (§8.2), Derricks, storage caps, gold vein regrowth
 // (§8.3), Mass Drivers (massdriver.ts), Harvesters (harvest.ts), Exchange trades (§8.8).
-// Command handlers: exchange (and harvest, in harvest.ts).
+// Command handlers: exchange, auto_buy (and harvest, in harvest.ts).
 
 import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, SURGE } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
@@ -440,4 +440,9 @@ defineCommand('exchange', (world, pid, cmd) => {
     p.materials[cmd.material] -= units * MILLI;
     addCash(world, p, units * price, 'exchange');
   }
+});
+
+/** What it buys is part of paying (resources.ts, D-ECON-13); an Exchange may come later. */
+defineCommand('auto_buy', (world, pid, cmd) => {
+  world.players[pid].autoBuy = !!cmd.on;
 });

@@ -15,7 +15,7 @@ import { issueMove, isMoving, moveClassOf, nearestPassable, stopMoving } from '.
 import { linkLimit, nodeRange, nodeTakes, onMainGrid, spareLinksOf } from '../grid';
 import { conducts, needsGrid, nodeReaches, rectsTouch } from '../placerules';
 import { healBase } from '../repair';
-import { addMaterial, addCash, canAfford, costFor, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
+import { addMaterial, addCash, canAfford, costFor, hasAll, LACK_VOX, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
 import { addStructure, areEnemies, emit, indexPlan, markStructuresChanged, removeStructure, setStructureState, spawnUnit, structureMaxHp, unitMaxHp, unitSpeed, vox } from '../world';
@@ -109,11 +109,6 @@ export function hpAtProgress(maxHp: number, progress: number): number {
   return Math.floor((maxHp * (100_000 + Math.floor((progress * 9) / 10))) / PPM);
 }
 
-function lackOf(p: Player, cost: MilliCost, paidCash: number, next: number): 'Insufficient funds.' | 'Insufficient materials.' {
-  const wantCash = Math.floor((cost.cash * next) / PPM) - paidCash;
-  return wantCash > 0 && p.cash < wantCash ? 'Insufficient funds.' : 'Insufficient materials.';
-}
-
 function stall(world: World, s: Structure, why: string | null): void {
   s.fx.stallTick = world.tick;
   if (why) vox(world, s.owner, why, BUILD.brokeVoxCooldownSec);
@@ -180,8 +175,8 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
   const cost = costFor(world, p, 'structure', d);
   const next = Math.min(PPM, s.progress + Math.max(1, Math.floor((speedPct * 10_000) / buildTicks(world, p, d))));
   const pay = payProgress(p, cost, s.spentCash, s.spentMat, next, PPM);
-  if (!pay.ok) {
-    stall(world, s, lackOf(p, cost, s.spentCash, next));
+  if (pay.lack) {
+    stall(world, s, LACK_VOX[pay.lack]);
     return false;
   }
   if (s.state === 'plan') {
@@ -425,9 +420,8 @@ function tickCoreUpgrade(world: World, p: Player): void {
   const cost = coreUpgradeCost(up.toTier);
   const next = Math.min(up.total, up.progress + 1000);
   const pay = payProgress(p, cost, up.paidCash, up.paidMat, next, up.total);
-  if (!pay.ok) {
-    const wantCash = Math.floor((cost.cash * next) / up.total) - up.paidCash;
-    vox(world, p.id, wantCash > 0 && p.cash < wantCash ? 'Insufficient funds.' : 'Insufficient materials.', BUILD.brokeVoxCooldownSec);
+  if (pay.lack) {
+    vox(world, p.id, LACK_VOX[pay.lack], BUILD.brokeVoxCooldownSec);
     return;
   }
   up.paidCash += pay.cash;
@@ -509,8 +503,8 @@ export function repairStep(world: World, s: Structure): boolean {
     if (m > 0) mats[k as MaterialId] = m;
   }
   const c = { cash, mats };
-  if (!canAfford(p, c)) {
-    vox(world, p.id, cash > p.cash ? 'Insufficient funds.' : 'Insufficient materials.', BUILD.brokeVoxCooldownSec);
+  if (!hasAll(p, c)) {
+    vox(world, p.id, cash > p.cash ? LACK_VOX.funds : LACK_VOX.materials, BUILD.brokeVoxCooldownSec);
     return false;
   }
   spend(p, c);

@@ -148,6 +148,8 @@ export interface Player {
   storageCap: number;
   /** Water capacity (milli). */
   waterCap: number;
+  /** Orders buy the materials they lack at the player's Exchange (D-ECON-13). */
+  autoBuy: boolean;
 
   coreId: number;
   coreTier: 1 | 2 | 3;

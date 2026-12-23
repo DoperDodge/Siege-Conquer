@@ -42,7 +42,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 17;
+export const VIEW_VERSION = 18;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -413,6 +413,8 @@ export interface PrivateState {
   waterCap: number;
   /** What your Exchange pays and asks per unit, in milli-$ (§8.8); null without a finished one. */
   trade: TradePrices | null;
+  /** Orders buy the materials they lack there (D-ECON-13). */
+  autoBuy: boolean;
   power: PowerView;
   supply: { used: number; cap: number };
   harvesters: number;
@@ -1327,6 +1329,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     storageCap: p.storageCap,
     waterCap: p.waterCap,
     trade: tradePrices(world, p),
+    autoBuy: p.autoBuy,
     power,
     supply: { used: p.supplyUsed, cap: p.supplyCap },
     harvesters: p.harvesters,

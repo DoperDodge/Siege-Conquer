@@ -1,11 +1,11 @@
 // The trade window (§8.8, D-CLIENT-48): its place on every screen, what it says, what its buttons do and what opens it.
 import { MATERIALS, MATERIAL_SHORT, type Command, type MaterialId } from '@fallpoint/shared';
-import type { PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
+import type { BuildableView, PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { exchangePrice } from '@fallpoint/shared/sim/exchange';
 import { describe, expect, it } from 'vitest';
 import { PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
-import { computeLayout, overlaps, phoneCashTap, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
+import { cellRect, computeLayout, overlaps, phoneCashTap, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
 import { INK, STYLE } from '../panel';
 import { textWidth } from '../text';
 import { tradeLayout } from '../trade';
@@ -18,7 +18,7 @@ describe('layout', () => {
   function rules(layout: Layout, W: number, H: number): string[] {
     const { popupArea } = computeLayout({ screenW: W, screenH: H, hudScale: 1, layout, leftHanded: false });
     const l = tradeLayout(popupArea, layout);
-    const parts = [l.head, l.close, ...l.cells, l.detail, ...l.buttons];
+    const parts = [l.head, l.close, ...l.cells, l.detail, ...l.buttons, l.auto];
     const bad: string[] = [];
     const rule = (ok: boolean, name: string) => ok || bad.push(name);
     rule(inside(popupArea, l.rect), 'on the screen');
@@ -28,8 +28,8 @@ describe('layout', () => {
     rule(l.buttons.every((r) => inside(l.desk, r)), 'desk');
     // An icon and a short name; "SELL 100": with the button's border.
     rule(l.cells.every((r) => r.w >= 8 + 2 + textWidth('H2O') + 6), 'names fit');
-    rule(l.buttons.every((r) => r.w >= textWidth('SELL 100') + 5), 'labels fit');
-    if (layout !== 'desktop') rule([...l.cells, ...l.buttons].every((r) => r.w >= 33 && r.h >= 26) && l.close.w >= 20 && l.close.h >= 20, 'big enough for a finger');
+    rule(l.buttons.every((r) => r.w >= textWidth('SELL 100') + 5) && l.auto.w >= textWidth('MISSING MATERIALS ARE BOUGHT') + 5, 'labels fit');
+    if (layout !== 'desktop') rule([...l.cells, ...l.buttons, l.auto].every((r) => r.w >= 33 && r.h >= 26) && l.close.w >= 20 && l.close.h >= 20, 'big enough for a finger');
     return bad;
   }
 
@@ -81,7 +81,7 @@ function market(s: Setup, have: Partial<Record<MaterialId, number>>, you: Partia
     tick: last.tick + 1,
     events: [],
     structures: [...last.structures.filter((x) => x.id !== EXCHANGE), struct(EXCHANGE, 0, 'exchange', 24, 4, 2, 2)],
-    you: { ...last.you, materials: Object.fromEntries(MATERIALS.map((m) => [m, (have[m] ?? 0) * 1000])) as Record<MaterialId, number>, storageCap: 1_500_000, waterCap: 500_000, trade: PRICES, ...you },
+    you: { ...last.you, materials: Object.fromEntries(MATERIALS.map((m) => [m, (have[m] ?? 0) * 1000])) as Record<MaterialId, number>, storageCap: 1_500_000, waterCap: 500_000, trade: PRICES, autoBuy: s.state.settings.autoBuy, ...you },
   };
   more(v);
   s.t.views.emit(v);
@@ -92,7 +92,12 @@ const open = (s: Setup, material?: MaterialId) => {
   s.frame();
 };
 const windowOf = (s: Setup) => s.hud['common']!.trade;
-const reads = (s: Setup) => texts(s, windowOf(s)['view']).map((t) => t.text);
+/** What the window says, but for its switch. */
+const reads = (s: Setup) => {
+  const t = texts(s, windowOf(s)['view']).map((x) => x.text);
+  const own = texts(s, button(s, 'trade-auto').view).map((x) => x.text);
+  return t.filter((x) => !own.includes(x));
+};
 const trades = (s: Setup) => s.t.sent.filter((c: Command) => c.t === 'exchange');
 const button = (s: Setup, name: string) => s.hud.ctx.buttons.find((x) => x.region.name === name)!;
 
@@ -165,6 +170,28 @@ describe('the trade window', () => {
       ]);
       press(s, 'trade-close', how);
       expect([s.state.trade, windowOf(s).rect, region(s, 'trade-steel').active]).toEqual([null, null, false]);
+      s.hud.destroy();
+    }
+  });
+
+  it('has a switch for auto-buy, which is a setting of yours', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      const how = layout === 'desktop' ? {} : TOUCH;
+      const now = () => [...texts(s, button(s, 'trade-auto').view).map((t) => t.text), button(s, 'trade-auto').active, s.state.settings.autoBuy];
+      market(s, {});
+      open(s);
+      expect(now()).toEqual(['AUTO-BUY: OFF', 'ORDERS WAIT FOR MATERIALS', false, false]);
+      press(s, 'trade-auto', how);
+      expect(now()).toEqual(['AUTO-BUY: ON', 'MISSING MATERIALS ARE BOUGHT', true, true]);
+      expect(contrast(button(s, 'trade-auto')['subColor'], STYLE.active.fill)).toBeGreaterThan(4);
+      expect(s.state.trade).not.toBeNull(); // no trade, no reason to shut
+      market(s, {}, { trade: null });
+      expect(now()).toEqual(['AUTO-BUY: ON', 'NEEDS AN EXCHANGE', true, true]);
+      press(s, 'trade-auto', how);
+      expect(now()).toEqual(['AUTO-BUY: OFF', 'NEEDS AN EXCHANGE', false, false]);
+      press(s, 'trade-close', how);
+      expect(region(s, 'trade-auto').active).toBe(false);
       s.hud.destroy();
     }
   });
@@ -263,6 +290,41 @@ describe('what opens it', () => {
       expect([s.state.trade, region(s, 'materials-list').active, region(s, 'materials-steel').active]).toEqual([{ material: 'steel' }, false, false]);
       s.hud.destroy();
     }
+  });
+});
+
+describe('what auto-buy will buy for an order (D-ECON-13)', () => {
+  const COST = { cash: 800, materials: { copper: 30, iron: 20 } };
+
+  it('stands under the price: on the tooltip of a cameo (PC), on its info card (touch)', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      const card = (id: string) => s.hud['common']!.info['spec']({ defId: id })!.lines!.map((l) => l.text);
+      const lines = (have: Partial<Record<MaterialId, number>>, you: Partial<PrivateState>, cost: BuildableView['cost'] = COST) => {
+        market(s, have, { buildables: [b('refinery', 'structure', 'CMD', { cost })], ...you });
+        if (layout !== 'desktop') return card('refinery');
+        const p = s.at(cellRect((s.hud.layout as DesktopLayout).sidebar.grid, 0, 0)!);
+        s.canvas.fire('pointermove', p.x, p.y);
+        s.frame(500);
+        return s.hud['pointer']!.hoverRegion!.tooltip!()!.lines!.map((l) => l.text);
+      };
+      expect(lines({ copper: 12.5 }, { autoBuy: true }).slice(0, 2), layout).toEqual(['$800 Cu30 Fe20', 'AUTO-BUY Cu17.5 Fe20: $72']); // $26.25 + $45
+      expect(card('relaunch').slice(0, 2)).toEqual(['$2,500 St150', 'AUTO-BUY St150: $1,125']);
+      // All there; switched off; one of them not for sale.
+      expect(lines({ copper: 30, iron: 20 }, { autoBuy: true }).join()).not.toContain('AUTO-BUY');
+      expect(lines({}, { autoBuy: false }).join()).not.toContain('AUTO-BUY');
+      expect(lines({}, { autoBuy: true }, { materials: { copper: 30, aetherite: 1 } }).join()).not.toContain('AUTO-BUY');
+      s.hud.destroy();
+    }
+  });
+
+  it('is on the tooltip of the Core upgrade too', () => {
+    const s = setup('desktop', 1920, 1080, 1, 3);
+    market(s, { copper: 300, steel: 200, silicon: 100 }, { autoBuy: true }, (v) => v.structures.push(struct(62, 0, 'tech_lab', 28, 4, 3, 3)));
+    s.client.intents.emit({ t: 'Select', id: 50 });
+    s.frame();
+    expect(region(s, 'sel-action-0').tooltip!()!.lines!.map((l) => l.text)).toContain('AUTO-BUY Cu100: $150');
+    s.hud.destroy();
   });
 });
 

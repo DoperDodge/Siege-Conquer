@@ -69,7 +69,7 @@ function struct(id: number, owner: number, def: string, tx: number, ty: number, 
 function view(tick: number): ViewSnapshot {
   const n = W * H;
   const you = {
-    pid: 0, coreId: 50, coreTier: 1, commanderId: 1, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null,
+    pid: 0, coreId: 50, coreTier: 1, commanderId: 1, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, autoBuy: false,
     buildables: [
       { id: 'rifleman', kind: 'unit', tab: 'INF', cat: 'infantry', cost: {}, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0 },
       { id: 'barracks', kind: 'structure', tab: 'CMD', cat: null, cost: {}, enabled: true, reason: null, afford: true, hotkey: 'B', queued: 0, progress: 0 },
@@ -514,7 +514,7 @@ describe('drop phase and landing', () => {
 
   function dropView(info: MatchInfo, tick: number, phase: ViewSnapshot['phase'], drop: DropView | null): ViewSnapshot {
     const n = info.mapW * info.mapH;
-    const you = { pid: 0, coreId: 0, coreTier: 1, commanderId: 0, buildableVersion: 1, buildable: new Uint8Array(n), severed: null, buildables: [], drop } as unknown as PrivateState;
+    const you = { pid: 0, coreId: 0, coreTier: 1, commanderId: 0, buildableVersion: 1, buildable: new Uint8Array(n), severed: null, buildables: [], autoBuy: false, drop } as unknown as PrivateState;
     return {
       tick, phase, matchSec: 0, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false, players: [],
       units: [], structures: [], ghosts: [], projectiles: [], pickups: [], fogVersion: tick, fog: new Uint8Array(n), tilePatches: null, events: [], you,
@@ -585,6 +585,13 @@ describe('drop phase and landing', () => {
     expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
     client.intents.emit({ t: 'Cancel' });
     expect(state.menuOpen).toBe(true);
+  });
+
+  it('already tells the match about auto-buy (D-ECON-13)', () => {
+    const { t, state, emit } = dropSetup();
+    state.settings = { ...state.settings, autoBuy: true };
+    emit('drop', base());
+    expect(t.sent).toEqual([{ t: 'auto_buy', on: true }]);
   });
 
   it('centres the landing on your spot, pans from the pin when rerouted, and hands back the camera at touchdown', () => {

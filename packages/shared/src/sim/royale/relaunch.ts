@@ -11,12 +11,11 @@
 // sees the spot sees it coming.
 import { CORE_SIZE, POD_DESCENT_TICKS, RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { TERRAIN } from '../../data/terrain';
-import type { MaterialId } from '../../data/types';
 import { SUB_PER_TILE, secToTicks } from '../../math/fixed';
 import { moveClassOf, nearestPassable } from '../nav';
 import { damageEntity } from '../damage';
 import { forUnitsInRadius } from '../spatial';
-import { type MilliCost, spend, toMilli } from '../resources';
+import { lackFor, type MilliCost, spend, toMilli } from '../resources';
 import { defineCommand } from '../systems/apply';
 import { relink } from '../systems/construction';
 import { isLandable } from '../systems/matchflow';
@@ -65,10 +64,8 @@ export function relaunchClosed(world: World, p: Player, o: RelaunchOpts = {}): s
 export function relaunchBlocked(world: World, p: Player, o: RelaunchOpts = {}): string | null {
   const why = relaunchClosed(world, p, o);
   if (why) return why;
-  const cost = relaunchCost(p, o);
-  if (p.cash < cost.cash) return 'Insufficient funds';
-  for (const [m, v] of Object.entries(cost.mats)) if (p.materials[m as MaterialId] < v) return 'Insufficient materials';
-  return null;
+  const lack = lackFor(p, relaunchCost(p, o));
+  return lack ? `Insufficient ${lack}` : null;
 }
 
 /**

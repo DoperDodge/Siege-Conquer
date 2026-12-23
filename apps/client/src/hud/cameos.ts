@@ -10,9 +10,10 @@
 import { MATERIAL_SHORT, type Cost, type MaterialId } from '@fallpoint/shared';
 import { CAMEO_NAME, FONT_5x7, POWER_CAMEO_NAME, cameoKey, fitText } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
-import type { QueueView } from '@fallpoint/shared/net/index';
+import type { PrivateState, QueueView } from '@fallpoint/shared/net/index';
 import { clock } from '../game/aim';
 import { powerDesc, powerShortName, type PowerItem } from '../game/powers';
+import { lacking } from '../game/trade';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { defDesc, defName, type HudCtx } from './context';
@@ -31,10 +32,19 @@ export function costText(c: Cost): string {
   return parts.length ? parts.join(' ') : 'FREE';
 }
 
+/** "AUTO-BUY Cu30 Fe20: $90": what paying this would buy right now (D-ECON-13); '' for nothing. */
+export function autoBuyText(you: PrivateState, c: Cost): string {
+  const { bought, cash, missing } = lacking(you, c);
+  return cash && !missing.length ? `AUTO-BUY ${costText({ materials: bought })}: $${fmtInt(Math.ceil(cash / 1000))}` : '';
+}
+
 /** Tooltip / info-card lines for a buildable (§18.3 tooltip with disabled reason), or for a power. */
-export function buildableTooltip(b: CameoItem): TooltipSpec {
-  if (b.kind === 'power') return powerTooltip(b);
-  const lines: { text: string; color?: number }[] = [{ text: costText(b.cost), color: b.afford ? INK.accent : INK.bad }];
+export function buildableTooltip(b: CameoItem, you?: PrivateState): TooltipSpec {
+  if (b.kind === 'power') return powerTooltip(b, you);
+  const color = b.afford ? INK.accent : INK.bad;
+  const lines: { text: string; color?: number }[] = [{ text: costText(b.cost), color }];
+  const buys = you && autoBuyText(you, b.cost);
+  if (buys) lines.push({ text: buys, color });
   if (b.hotkey) lines.push({ text: `HOTKEY ${b.hotkey}`, color: INK.dim });
   if (b.reason) lines.push({ text: b.reason, color: INK.bad });
   const d = defDesc(b.id);
@@ -46,10 +56,13 @@ export function buildableTooltip(b: CameoItem): TooltipSpec {
  * Tooltip / info card for a power: its cost per use, its letter, whether it's ready (or why not), what it does. A
  * Relaunch under way shows its stage and, until the pod comes down, that its landing spot can move, instead of a cost.
  */
-export function powerTooltip(p: PowerItem): TooltipSpec {
+export function powerTooltip(p: PowerItem, you?: PrivateState): TooltipSpec {
   const lines: { text: string; color?: number }[] = [];
+  const color = p.afford ? INK.accent : INK.bad;
+  const buys = !p.stage && you && autoBuyText(you, p.cost);
   if (p.stage) lines.push({ text: p.reason, color: INK.warn });
-  else lines.push({ text: powerPaid(p) ? costText(p.cost) : 'FREE TO USE', color: p.afford ? INK.accent : INK.bad });
+  else lines.push({ text: powerPaid(p) ? costText(p.cost) : 'FREE TO USE', color });
+  if (buys) lines.push({ text: buys, color });
   lines.push({ text: `HOTKEY ${p.hotkey}`, color: INK.dim });
   if (p.aiming) lines.push({ text: 'PICK A SPOT (RMB / ESC: CANCEL)', color: INK.good });
   else if (p.enabled) lines.push({ text: p.stage ? 'MOVE THE LANDING: FREE' : 'READY', color: INK.good });
@@ -173,6 +186,7 @@ export interface CameoGridHandlers {
   press?(b: CameoItem, e: HudPointerEvent): void;
   tap?(b: CameoItem, e: HudPointerEvent): void;
   longPress?(b: CameoItem, e: HudPointerEvent): void;
+  tooltip(b: CameoItem): TooltipSpec;
   /** Grid dragged by whole rows (+1 = scroll down). */
   scroll(rows: number): void;
 }
@@ -227,7 +241,7 @@ export class CameoGrid {
         release: () => {
           this.pressed = null;
         },
-        tooltip: () => (this.hoverIndex >= 0 && this.items[this.hoverIndex] ? buildableTooltip(this.items[this.hoverIndex]) : null),
+        tooltip: () => (this.hoverIndex >= 0 && this.items[this.hoverIndex] ? this.h.tooltip(this.items[this.hoverIndex]) : null),
         part: (hx, hy) => cellAt(this.spec, hx, hy, this.scroll, this.items.length),
       }),
     );
@@ -347,6 +361,7 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoIte
         else ctx.emit({ t: 'Build', id: b.id, count: e.shift ? 5 : 1 });
       } else if (e.button === 2 && ctx.st.placement?.defId === b.id) ctx.emit({ t: 'SetMode', mode: 'normal' });
     },
+    tooltip: (b) => buildableTooltip(b, ctx.client.view?.you),
     longPress(b, e) {
       // Touch only: a slow mouse click must not swap a placement for the info card (desktop has tooltips).
       if (!e.touch) return;

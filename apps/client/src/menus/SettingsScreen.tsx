@@ -1,7 +1,8 @@
 // Settings (§17.5 controls, §18.1 HUD scale step, §18.9 accessibility, §20 volumes).
+import { ECON } from '@fallpoint/shared';
 import { useState } from 'react';
 import type { Settings, VolumeSettings } from '../game/settings';
-import { Button, C, OptionRow, Panel, PixelText, ToggleRow } from './pixel';
+import { Button, C, FORM_TEXT_W, OptionRow, Panel, PixelText, ToggleRow } from './pixel';
 
 export interface SettingsScreenProps {
   settings: Settings;
@@ -14,6 +15,7 @@ export interface SettingsScreenProps {
 type Tab = 'controls' | 'display' | 'audio';
 const STEPS_0_10 = Array.from({ length: 11 }, (_, i) => i);
 const VOL = Array.from({ length: 11 }, (_, i) => i * 10);
+const AUTO_BUY_NOTE = `When you build, missing materials are bought with cash, at ${ECON.exchangeBuyFrac * 100}% of their value. Needs an Exchange.`;
 
 export function SettingsScreen({ settings, onChange, onBack, overlay }: SettingsScreenProps) {
   const [tab, setTab] = useState<Tab>('controls');
@@ -43,6 +45,8 @@ export function SettingsScreen({ settings, onChange, onBack, overlay }: Settings
             <ToggleRow label="Confirm before sell" value={settings.confirmBeforeSell} onChange={(v) => set('confirmBeforeSell', v)} />
             <OptionRow label="Ability cast" value={settings.smartCast} options={['press', 'release'] as const} format={(v) => (v === 'press' ? 'On press' : 'On release')} onChange={(v) => set('smartCast', v)} />
             <OptionRow label="Modifiers" value={settings.modifierMode} options={['hold', 'toggle'] as const} onChange={(v) => set('modifierMode', v)} />
+            <ToggleRow label="Auto-buy materials" value={settings.autoBuy} onChange={(v) => set('autoBuy', v)} />
+            <PixelText text={AUTO_BUY_NOTE} color={C.dim} maxW={FORM_TEXT_W} />
           </>
         )}
         {tab === 'display' && (

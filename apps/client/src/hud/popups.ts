@@ -193,10 +193,10 @@ export class InfoCard {
     if (card.defId) {
       if (isPowerId(card.defId)) {
         const p = spcPowers(c, this.ctx.st.aim?.kind ?? null).find((x) => x.id === card.defId);
-        return p ? powerTooltip(p) : null;
+        return p ? powerTooltip(p, c.view?.you) : null;
       }
       const b = c.view?.you.buildables.find((x) => x.id === card.defId);
-      if (b) return buildableTooltip(b);
+      if (b) return buildableTooltip(b, c.view!.you);
       const relic = relicDef(card.defId);
       if (relic) return { title: relic.name, lines: [{ text: relic.desc }, { text: `TARGET: ${relic.targeting.toUpperCase()}`, color: INK.dim }] };
       if (!hasUnitDef(card.defId) && !hasStructureDef(card.defId)) return null;

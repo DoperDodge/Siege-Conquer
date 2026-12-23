@@ -5,14 +5,15 @@ import { MATERIALS, type Command, type MaterialId } from '@fallpoint/shared';
 import type { PrivateState } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { fallen, setup as inputSetup } from '../../input/__tests__/helpers';
-import { tradeOffer, type TradeStock } from '../trade';
+import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
+import { lacking, tradeOffer, type TradeStock } from '../trade';
 
 const PRICES: PrivateState['trade'] = { sell: { copper: 600, sand: 300, aetherite: 15_000 }, buy: { copper: 1500, sand: 750 } };
 
 /** Whole units in store and whole $ in the bank. */
 function stock(have: Partial<Record<MaterialId, number>>, cash = 1000, o: Partial<TradeStock> = {}): TradeStock {
   const materials = Object.fromEntries(MATERIALS.map((m) => [m, (have[m] ?? 0) * 1000])) as TradeStock['materials'];
-  return { cash: cash * 1000, materials, storageCap: 500_000, trade: PRICES, ...o };
+  return { cash: cash * 1000, materials, storageCap: 500_000, trade: PRICES, autoBuy: false, ...o };
 }
 
 describe('what the Exchange offers for a material', () => {
@@ -55,6 +56,83 @@ describe('what the Exchange offers for a material', () => {
     expect(tradeOffer(s, 'aetherite', true, 10)).toEqual({ units: 0, cash: 0, ok: false, why: 'NOT SOLD' });
     for (const buy of [false, true]) expect(tradeOffer(s, 'water', buy, 10)).toEqual({ units: 0, cash: 0, ok: false, why: 'NO TRADE' });
     expect(tradeOffer(stock({ copper: 50 }, 1000, { trade: null }), 'copper', false, 10)).toMatchObject({ ok: false });
+  });
+});
+
+describe('what a price lacks (auto-buy, D-ECON-13)', () => {
+  const PRICE = { cash: 500, materials: { copper: 40, sand: 5 } };
+
+  it('is bought at the Exchange when auto-buy is on', () => {
+    // 29.5 Cu at $1.50 and 5 sand at $0.75.
+    expect(lacking(stock({ copper: 10.5 }, 1, { autoBuy: true }), PRICE)).toEqual({ bought: { copper: 29.5, sand: 5 }, cash: 48_000, missing: [] });
+    expect(lacking(stock({ copper: 40, sand: 5 }, 1, { autoBuy: true }), PRICE)).toEqual({ bought: {}, cash: 0, missing: [] });
+    // What it costs is never shown too low: a thousandth of a copper is $0.0015.
+    const hair = stock({}, 1, { autoBuy: true });
+    hair.materials.copper = 39_999;
+    expect(lacking(hair, { materials: { copper: 40 } })).toEqual({ bought: { copper: 0.001 }, cash: 2, missing: [] });
+  });
+
+  it('is missing when it is off, without an Exchange, or when nobody sells it', () => {
+    for (const o of [{ autoBuy: false }, { autoBuy: true, trade: null }]) expect(lacking(stock({ copper: 10 }, 1, o), PRICE)).toEqual({ bought: {}, cash: 0, missing: ['copper', 'sand'] });
+    expect(lacking(stock({}, 1, { autoBuy: true }), { materials: { copper: 2, aetherite: 10 } })).toEqual({ bought: { copper: 2 }, cash: 3000, missing: ['aetherite'] });
+    expect(lacking(stock({}), { cash: 5 })).toEqual({ bought: {}, cash: 0, missing: [] });
+  });
+});
+
+describe('controller: auto-buy (D-ECON-13)', () => {
+  function rig() {
+    const f = inputSetup({ controller: true });
+    const { you } = f.client.view!;
+    return {
+      ...f,
+      you,
+      want: (autoBuy: boolean) => f.client.intents.emit({ t: 'Setting', key: 'autoBuy', value: autoBuy }),
+      /** What it sends in one frame, `ms` after the last one. */
+      frame: (ms: number) => {
+        f.clock.t += ms;
+        f.ctl!.update(f.clock.t, ms);
+        return f.transport.sent.splice(0).filter((c: Command) => c.t === 'auto_buy');
+      },
+    };
+  }
+
+  it('is a setting of yours, off at first', () => {
+    expect(DEFAULT_SETTINGS.autoBuy).toBe(false);
+    expect([mergeSettings({ autoBuy: true }).autoBuy, mergeSettings({ autoBuy: 1 }).autoBuy]).toEqual([true, false]);
+    const { st, want } = rig();
+    const before = st.settings;
+    want(true);
+    expect(st.settings).toEqual({ ...before, autoBuy: true });
+    expect(before.autoBuy).toBe(false);
+  });
+
+  it('tells the match until the match has it, once a second at most', () => {
+    const { you, want, frame } = rig();
+    expect(frame(16)).toEqual([]);
+    want(true);
+    expect(frame(16)).toEqual([{ t: 'auto_buy', on: true }]);
+    expect([frame(16), frame(900)]).toEqual([[], []]);
+    expect(frame(100)).toEqual([{ t: 'auto_buy', on: true }]); // the first one got lost
+    you.autoBuy = true;
+    expect(frame(2000)).toEqual([]);
+    want(false);
+    expect(frame(16)).toEqual([{ t: 'auto_buy', on: false }]);
+    // Once the match has it, a change of mind goes out at once.
+    you.autoBuy = false;
+    expect(frame(16)).toEqual([]);
+    want(true);
+    expect(frame(16)).toEqual([{ t: 'auto_buy', on: true }]);
+  });
+
+  it('keeps out of it once you are out of the match, or the match is over', () => {
+    for (const over of [false, true]) {
+      const f = rig();
+      f.want(true);
+      if (over) f.client.view!.phase = 'ended';
+      else fallen(f, 1);
+      f.client.view!.you.autoBuy = false;
+      expect(f.frame(16), String(over)).toEqual([]);
+    }
   });
 });
 

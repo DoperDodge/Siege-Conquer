@@ -12,9 +12,10 @@ const handlers: Partial<Record<CommandType, Handler<any>>> = {};
 const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'spectate', 'vote', 'ping_mark', 'presence']);
 /**
  * Commands that don't count as actions for APM (§3.3): link state, camera reports, what you do once you're out, the
- * commander stick (sent on every change while flying), control-group mirroring and chat (D-BR-23).
+ * commander stick (sent on every change while flying), control-group mirroring, a setting the client passes on by itself
+ * (auto-buy) and chat (D-BR-23).
  */
-const PASSIVE_COMMANDS = new Set<CommandType>(['presence', 'camera', 'spectate', 'vote', 'cmdr', 'control_group', 'chat']);
+const PASSIVE_COMMANDS = new Set<CommandType>(['presence', 'camera', 'spectate', 'vote', 'cmdr', 'control_group', 'auto_buy', 'chat']);
 
 export function defineCommand<K extends CommandType>(t: K, h: Handler<K>): void {
   handlers[t] = h as Handler<any>;

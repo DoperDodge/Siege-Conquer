@@ -38,6 +38,8 @@ export interface Settings {
   /** Mirror the phone layout (§17.4). */
   leftHanded: boolean;
   confirmBeforeSell: boolean;
+  /** Orders buy the materials they lack at your Exchange (§8.8, D-ECON-13); the controller tells the match. */
+  autoBuy: boolean;
   /** Abilities cast on key press or on release (§17.5 "smart cast"). */
   smartCast: 'press' | 'release';
   /** Hold-vs-toggle for modifiers (Shift queue, etc.). */
@@ -73,6 +75,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cameraFollowDefault: true,
   leftHanded: false,
   confirmBeforeSell: false,
+  autoBuy: false,
   smartCast: 'press',
   modifierMode: 'hold',
   bindings: {},
