@@ -485,6 +485,8 @@ export type SimEvent =
   | { t: 'eliminated'; player: number; by: number; placement: number }
   /** A medal (data/medals.ts). `open`: everybody hears about it, else only the player's own team. */
   | { t: 'medal'; player: number; id: MedalId; open?: boolean }
+  /** The Afterlife Vote: it opens (zone −1), or this zone was chosen, with so many votes. */
+  | { t: 'vote'; zone: number; votes: number }
   | { t: 'chat'; from: number; text: string; team: boolean }
   /** Map ping from a player to their team (§18). */
   | { t: 'ping'; from: number; x: number; y: number }
@@ -583,6 +585,8 @@ export interface World {
   exposure: boolean;
   /** The Overcharge Surge announced or under way (royale/surge.ts): a Derrick, and from which tick until which. */
   surge: { site: number; from: number; until: number } | null;
+  /** The Afterlife Vote under way (royale/vote.ts): when it closes, the landing zones, and which one each player wants. */
+  vote: { until: number; spots: { x: number; y: number }[]; by: Record<number, number> } | null;
   /**
    * Conquest timelapse (§3.3, §13.1): at touchdown, every 30 s and at the end, who holds each cell of a coarse
    * grid (`cell`×`cell` tiles, `w`×`h` cells, at most 128 a side). A frame is run-length encoded as

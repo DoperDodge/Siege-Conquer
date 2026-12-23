@@ -11,6 +11,7 @@
 //    bottom-left, cash + compact power bar under them. Settings.leftHanded mirrors all of it. In the
 //    Tactical View the build panel and the minimap make room for the whole map (D-CLIENT-46).
 
+import { ZONE_NAMES } from '../game/br';
 import { NO_INSETS, tacticalTilePx, type Insets } from '../game/layout';
 import type { Layout } from '../game/settings';
 
@@ -491,6 +492,8 @@ export interface LayoutOptions {
   map?: boolean;
   /** You are out and watch the match (viewFocus, mapView: the spectator's HUD). */
   spectate?: boolean;
+  /** An Afterlife Vote is on (mapView: its row takes some of the spectator's room). */
+  vote?: boolean;
   /** The match is over (mapView: nothing but the letterbox bars). */
   finale?: boolean;
 }
@@ -582,7 +585,7 @@ export interface FeedLoad {
  * Phones keep their column's bottom: the alerts give up slots (landscape keeps one, portrait two), then the chat under
  * them gives up its oldest lines, then it moves down. The kill feed is beside the strip and the alerts, as wide as they
  * leave it; in portrait (and over the whole map) it needs all the width, so it goes under those on screen. A spectator's
- * chat stays put: it is over the bar at the bottom.
+ * chat stays over the bar at the bottom: it only gives up its oldest lines, where all of that comes down to it.
  */
 export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, load: FeedLoad): { status: StatusAnchor; alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
   const { alerts: a, canvas } = l;
@@ -606,6 +609,10 @@ export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, loa
     const lines = Math.max(1, Math.min(l.feed.maxLines, Math.floor((canvas.H - y - 2) / FEED_LINE_H) - 1));
     const feed = { ...l.feed, y, w: room - 3, maxLines: lines };
     const bottom = Math.max(top + n * pitch, load.feed > 0 ? y + Math.min(load.feed, lines) * FEED_LINE_H + 2 : 0);
+    if (l.kind === 'spectate') {
+      const over = bottom - (l.chat.y - (l.chat.maxLines - 1) * FEED_LINE_H);
+      return { status: s, alerts, chat: { ...l.chat, maxLines: Math.max(1, l.chat.maxLines - Math.max(0, Math.ceil(over / FEED_LINE_H))) }, feed };
+    }
     return { status: s, alerts, chat: under(bottom - end), feed };
   }
   // Keep 4 px off whichever shows. A small phone has no room for a line beside the strip: the feed goes under it.
@@ -1298,6 +1305,8 @@ export interface SpectateLayout {
   next: Rect;
   follow: Rect;
   map: Rect;
+  /** While an Afterlife Vote is on: what it is about, and a button for each landing zone. */
+  vote: { title: Rect; zones: Rect[] } | null;
   feed: FeedAnchor;
   chat: FeedAnchor;
   alerts: AlertAnchor;
@@ -1309,9 +1318,45 @@ export interface SpectateLayout {
   popupArea: Rect;
 }
 
-export function spectateLayout(canvas: HudCanvas, layout: Layout, leftHanded: boolean): SpectateLayout {
-  if (layout !== 'phone') return watchWide(canvas, layout === 'tablet');
-  return canvas.H > canvas.W ? watchUpright(canvas, leftHanded) : watchLying(canvas, leftHanded);
+export function spectateLayout(canvas: HudCanvas, layout: Layout, leftHanded: boolean, vote = false): SpectateLayout {
+  const l = layout !== 'phone' ? watchWide(canvas, layout === 'tablet') : canvas.H > canvas.W ? watchUpright(canvas, leftHanded) : watchLying(canvas, leftHanded);
+  return vote ? withVote(l) : l;
+}
+
+/** The vote's title: "NEXT CACHE" and the panel's padding. */
+const VOTE_TITLE_W = 68;
+/** A banner's lines (hud/feed.ts). */
+const BANNER_H = 22;
+
+/**
+ * The Afterlife Vote's row (D-CLIENT-47): the title, then the zones X, Y and Z. It comes over the bar and the numbers; on
+ * a phone lying down it goes under the numbers instead. The chat makes room, nothing else moves: the vote is on for less
+ * than a minute.
+ */
+function withVote(l: SpectateLayout): SpectateLayout {
+  const { W, H } = l.canvas;
+  const n = ZONE_NAMES.length;
+  const upright = l.phone && H > W;
+  const lying = l.phone && !upright;
+  const h = l.name.h;
+  const y = (upright ? l.stats.y : l.name.y) - 3 - h;
+  const gap = l.phone ? 3 : 2;
+  // Upright the row is as wide as the screen.
+  const zoneW = lying ? 34 : upright ? Math.min(48, Math.floor((W - 4 - VOTE_TITLE_W) / n) - gap) : l.touch ? 44 : 36;
+  const zonesW = n * (zoneW + gap) - gap;
+  const titleW = upright ? W - 4 - gap - zonesW : VOTE_TITLE_W;
+  const w = titleW + gap + zonesW;
+  const x = lying ? (l.mirrored ? 2 : W - 2 - w) : upright ? 2 : l.banner.cx - (w >> 1);
+  const zonesX = l.mirrored ? x : x + titleW + gap;
+  const zones = Array.from({ length: n }, (_, i) => rect(zonesX + i * (zoneW + gap), y, zoneW, h));
+  const chat = { ...l.chat };
+  if (lying) chat.w = Math.min(chat.w!, W - w - 9);
+  else {
+    chat.y = y - 4 - 7;
+    // On a small phone it gives up a line rather than run through the banner.
+    chat.maxLines = Math.min(chat.maxLines, 1 + Math.floor((chat.y - l.banner.y - BANNER_H) / FEED_LINE_H));
+  }
+  return { ...l, vote: { title: rect(l.mirrored ? x + zonesW + gap : x, y, titleW, h), zones }, chat, clearArea: { ...l.clearArea, h: y - 6 - l.clearArea.y } };
 }
 
 /** The bar in one row, centred on `cx` over `bottom`: buttons `h` high, the name as wide as `room` leaves it. */
@@ -1352,6 +1397,7 @@ function watchWide(canvas: HudCanvas, touch: boolean): SpectateLayout {
     list: rect(minimap.x, listY, WATCH_COL_W, H - 2 - listY),
     rowH: touch ? 20 : 12,
     ...bar,
+    vote: null,
     feed: { x: viewW - 3, y: 2 + ch + 4, align: 'right', maxLines: 6 },
     chat: { x: 3, y: bar.name.y - 4 - 7, align: 'left', maxLines: 6, w: Math.min(300, viewW - 8) },
     alerts: { x: 2, y: 19, w: 132, itemH: touch ? 16 : 12, maxItems: 4, align: 'left' },
@@ -1460,6 +1506,7 @@ function watchPhone(canvas: HudCanvas, mirrored: boolean, p: WatchPhoneParts): S
     next: m(mirrored ? p.prev : p.next),
     follow: m(p.follow),
     map: m(p.map),
+    vote: null,
     feed: flip(p.feed),
     chat: flip(p.chat),
     alerts: { x: mirrored ? W - 2 - alertsW : 2, y: p.listY, w: alertsW, itemH: 16, maxItems: 3, align: mirrored ? 'right' : 'left' },
@@ -1511,12 +1558,21 @@ export function mapView(o: LayoutOptions, mapW: number, mapH: number): MapView {
   const canvas = hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe);
   const { area, focus } = mapPlace(o, canvas);
   const { ox, oy, scale } = canvas;
-  const w = area.w * scale;
-  const h = area.h * scale;
-  const k = Math.min(MAP_TILE_MAX, Math.floor(Math.min(w / Math.max(1, mapW), h / Math.max(1, mapH))));
   const least = tacticalTilePx(o.hudScale);
-  if (k < least) return { k: least, still: false, x: Math.floor(ox + focus.x * scale), y: Math.floor(oy + focus.y * scale) };
-  return { k, still: true, x: Math.round(ox + area.x * scale + (w - mapW * k) / 2), y: Math.round(oy + area.y * scale + (h - mapH * k) / 2) };
+  /** As big as it gets in the middle of `r`; null: it doesn't fit. */
+  const whole = (r: Rect): MapView | null => {
+    const w = r.w * scale;
+    const h = r.h * scale;
+    const k = Math.min(MAP_TILE_MAX, Math.floor(Math.min(w / Math.max(1, mapW), h / Math.max(1, mapH))));
+    return k < least ? null : { k, still: true, x: Math.round(ox + r.x * scale + (w - mapW * k) / 2), y: Math.round(oy + r.y * scale + (h - mapH * k) / 2) };
+  };
+  const v = whole(area);
+  if (!v) return { k: least, still: false, x: Math.floor(ox + focus.x * scale), y: Math.floor(oy + focus.y * scale) };
+  if (!o.spectate || !o.vote) return v;
+  // The vote's row comes and goes: only a map that it would lie over makes way for it.
+  const l = spectateLayout(canvas, o.layout, o.leftHanded, true);
+  const map = rect((v.x - ox) / scale, (v.y - oy) / scale, (mapW * v.k) / scale, (mapH * v.k) / scale);
+  return [l.vote!.title, ...l.vote!.zones].some((r) => overlaps(r, map)) ? (whole(l.clearArea) ?? v) : v;
 }
 
 /** The clear part of the canvas, and where the camera's point shows in it. */

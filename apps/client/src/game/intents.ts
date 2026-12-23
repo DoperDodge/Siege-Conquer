@@ -134,6 +134,8 @@ export type Intent =
   // ---- spectating (§13.10) --------------------------------------------------------------------
   /** Out of the match: watch this player, or the next (1) / previous (−1) of those you may watch. */
   | { t: 'Spectate'; player?: number; step?: 1 | -1 }
+  /** Out of the match: your vote on where the next cache lands (docs/IDEAS.md #2). The zone you already have: look there. */
+  | { t: 'Vote'; zone: number }
   // ---- UI -------------------------------------------------------------------------------------
   | { t: 'ToggleOverlay'; overlay: OverlayId; on?: boolean }
   | { t: 'SidebarTab'; tab: SidebarTab }

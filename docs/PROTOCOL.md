@@ -157,8 +157,8 @@ more than that player does. `you.spectate` is `null` while they play and once th
 `{placement, behind, until, options}`: the spectator's own placement, how many ticks behind the match this
 view is, the tick their own view gives way (0 = it has, or there is nobody to watch), and whom they may
 watch as `{player, behind}`, the default first. `spectate {player}` picks one of them. Of their other
-commands only `chat`, `camera`, `ping_mark` and `presence` count. Chat of a player whose whole team is out
-reaches only others who are out.
+commands only `vote` (§9), `chat`, `camera`, `ping_mark` and `presence` count. Chat of a player whose whole
+team is out reaches only others who are out.
 
 ## 7. Disconnects and reconnection (§22.4)
 
@@ -258,6 +258,7 @@ The battle-royale messages map like this:
 | Most Wanted | `players[].wanted` (3 min bounty window), the `MOST WANTED` banner and a `most_wanted` kill-feed entry; the 15 s reveal arrives as ordinary vision of the core |
 | Battle Smoke | `you.smoke` (`{x, y, untilTick}`, the same list for every player) |
 | Overcharge Surges (D-BR-32) | `you.surge` (`{tx, ty, w, h, from, until}`: the Derrick's tiles and the ticks between which it pays more, the same for every player, or null), a `surge` alert per player and the VOX line. Who owns the Derrick is not part of it |
+| Afterlife Vote (D-BR-34) | the `vote {zone}` command, which counts only from a player who is out; `you.vote` (`{until, zones: [{x, y, votes}], mine}`, or null: the same zones and counts for every player, `mine` is your own vote or −1); a `vote` event when it opens (`zone` −1) and when it closes (the zone chosen and its votes). For a spectator with a delay all of it is the live match's (D-NET-30) |
 | Grace Veils (§5.1) | `you.veils` (`{owner, x, y}`: your team's and those whose edge it has seen; radius `MatchInfo.coreRadius`), empty once weapons are free |
 | Sweep | `you.sweepReadyTick`; the reveal itself is ordinary vision |
 | `ELIMINATED` | the `eliminated` event (player, by, placement), sent at the end of the tick so same-tick eliminations carry their final, net-worth-ranked placements; the eliminated player also gets a `#N OF M` banner |

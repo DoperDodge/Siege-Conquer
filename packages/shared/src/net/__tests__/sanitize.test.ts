@@ -61,6 +61,7 @@ const GOOD: Command[] = [
   { t: 'camera', x: 409600, y: 409600 },
   { t: 'spectate', player: 3 },
   { t: 'spectate', player: -1 },
+  { t: 'vote', zone: 2 },
   { t: 'chat', text: 'gg', team: true },
   { t: 'surrender' },
 ];
@@ -114,6 +115,9 @@ describe('sanitizeCommand', () => {
       { t: 'spectate', player: 64 },
       { t: 'spectate', player: -2 },
       { t: 'spectate' },
+      { t: 'vote', zone: -1 },
+      { t: 'vote', zone: 1.5 },
+      { t: 'vote' },
     ];
     for (const b of bad) expect(sanitizeCommand(b), JSON.stringify(b)).toBeNull();
   });

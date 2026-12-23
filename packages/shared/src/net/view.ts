@@ -35,10 +35,11 @@ import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
 import { relaunchStageTicks } from '../sim/royale/relaunch';
 import type { WatchOption } from '../sim/royale/spectate';
 import { matchSummary, type MatchSummary } from '../sim/royale/stats';
+import { voteTally } from '../sim/royale/vote';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 15;
+export const VIEW_VERSION = 16;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -444,6 +445,8 @@ export interface PrivateState {
   /** The Overcharge Surge announced or under way (docs/IDEAS.md #1), everybody's: the Derrick's tiles, from which tick
    *  until which it pays more. Whose it is, everybody has to see for themselves. */
   surge: { tx: number; ty: number; w: number; h: number; from: number; until: number } | null;
+  /** The Afterlife Vote under way (docs/IDEAS.md #2), everybody's. A spectator gets the live match's, whatever they watch. */
+  vote: VoteView | null;
   /** Grace Veils (§5.1): your team's, and those whose edge it has seen. Centres in sub-units; the radius is
    *  `MatchInfo.coreRadius`. Empty outside the grace period. */
   veils: { owner: number; x: number; y: number }[];
@@ -473,6 +476,15 @@ export interface PrivateState {
   summary: MatchSummary | null;
   /** Set while you spectate (net/spectate.ts), null while you play and once the match is over. */
   spectate: SpectateView | null;
+}
+
+export interface VoteView {
+  /** The tick it closes and the wave is announced. */
+  until: number;
+  /** The landing zones, centres in sub-units, and how many have voted for each. */
+  zones: { x: number; y: number; votes: number }[];
+  /** The zone you have voted for (−1 = none). Only those who are out have a vote. */
+  mine: number;
 }
 
 /** A stretch of an Energy Barrier's beam, west to east or north to south, in sub-units (see `shownBeams`). */
@@ -823,7 +835,7 @@ export function buildView(world: World, pid: number, state: ViewerState = create
     fog: fogOut,
     tilePatches: patches,
     events: filterEvents(world, pid, team, world.events, reader),
-    you: privateState(world, p, state, power),
+    you: privateState(world, p, state, power, reader),
   };
   state.resync = false;
   return view;
@@ -1094,7 +1106,7 @@ function shownFx(world: World, team: number, e: FxEvent): FxView | null {
  * visible, and only as much of them; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
  * the viewer's team; team chat only within the team. In the tick the match ends, every fx and sound (D-BR-27).
  *
- * A spectator (`reader`) sees and hears what the player `pid` does, except that chat is their own to read, and
+ * A spectator (`reader`) sees and hears what the player `pid` does, except that chat and votes are their own, and
  * that "you have been eliminated" isn't said to them again when that player falls (§13.10).
  */
 export function filterEvents(world: World, pid: number, team: number, events: SimEvent[], reader: number = pid): ViewEvent[] {
@@ -1132,6 +1144,7 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
         break;
       case 'eliminated':
       case 'presence':
+      case 'vote':
         out.push(e);
         break;
       case 'chat': {
@@ -1258,7 +1271,7 @@ function locatorStalled(world: World, p: Player): boolean {
   return !!loc && locatorPaused(world, p, loc);
 }
 
-function privateState(world: World, p: Player, state: ViewerState, power: PowerView): PrivateState {
+function privateState(world: World, p: Player, state: ViewerState, power: PowerView, reader: number): PrivateState {
   const tick = world.tick;
 
   // Build Area bitsets: only when changed.
@@ -1344,6 +1357,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     sweepReadyTick: p.abilityReady.sweep ?? 0,
     smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
     surge: surgeView(world),
+    vote: voteView(world, reader),
     veils: shownVeils(world, p.team),
     beams: shownBeams(world, state.scratch),
     outposts: outposts(world, p.id),
@@ -1367,6 +1381,14 @@ function surgeView(world: World): PrivateState['surge'] {
   const g = world.surge;
   const s = g && world.structures.get(g.site);
   return s ? { tx: s.tx, ty: s.ty, w: s.w, h: s.h, from: g.from, until: g.until } : null;
+}
+
+/** The vote as `reader` sees it, on the clock of a match that runs `behind` ticks behind this one. */
+export function voteView(world: World, reader: number, behind = 0): VoteView | null {
+  const v = world.phase === 'ended' ? null : world.vote;
+  if (!v) return null;
+  const votes = voteTally(v);
+  return { until: v.until - behind, zones: v.spots.map((s, i) => ({ x: s.x, y: s.y, votes: votes[i] })), mine: v.by[reader] ?? -1 };
 }
 
 function outposts(world: World, pid: number): OutpostView[] {

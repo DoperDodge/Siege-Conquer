@@ -55,8 +55,9 @@ describe('the loading screen', () => {
     const bare = tips({ orbitalCaches: 'off', surges: false, exileProtocol: false, battleSmoke: false, graceSec: 0, skipDrop: true });
     expect(bare.filter((t) => /cache|surg|derelict|smoke|hurt each other|locked in/i.test(t))).toEqual([]);
     expect(bare.length).toBeGreaterThan(4);
+    expect([true, false].map((afterlifeVote) => tips({ afterlifeVote }).filter((t) => /vote/i.test(t)).length)).toEqual([1, 0]);
     // Classic Conquest and Duels have none of the battle-royale extras, whatever their switches say (§14.1).
-    expect([...seen].filter((t) => /cache|surg|vault|smoke/i.test(t))).toHaveLength(4);
+    expect([...seen].filter((t) => /cache|surg|vault|smoke/i.test(t))).toHaveLength(5);
     for (const mode of ['classic', 'duel'] as const) expect(tips({ mode }).filter((t) => /cache|surg|vault|smoke/i.test(t)), mode).toEqual([]);
     // The Iron Caravan drives; its Core never takes off (§13.8).
     const caravan = info().players.map((p) => ({ ...p, faction: 'iron_caravan' as const }));

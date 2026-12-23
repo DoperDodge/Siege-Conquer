@@ -9,6 +9,7 @@
 // Ctrl or Alt is held (so Ctrl+A selects the army instead of flying); Shift boosts only while flying.
 import type { SidebarTab } from '@fallpoint/shared';
 import { selectionHasCargo } from '../game/actions';
+import { ZONE_NAMES } from '../game/br';
 import { orbitPhase } from '../game/drop';
 import { finaleCovers } from '../game/finale';
 import type { AbilitySlot } from '../game/intents';
@@ -127,6 +128,12 @@ export class KeyboardAdapter {
     else if (!k.repeat) this.shiftTap = true;
     if (MODIFIER_CODES.has(k.code)) return b.heldCodes.has(k.code);
 
+    // Out of the match while a vote is on (D-CLIENT-47): each zone's name is its key.
+    const zone = st.spectate && !k.ctrl && !k.alt ? ZONE_NAMES.indexOf(letterOf(k) ?? ' ') : -1;
+    if (zone >= 0 && zone < (this.ctx.client.view?.you.vote?.zones.length ?? 0)) {
+      if (!k.repeat) this.ctx.emit({ t: 'Vote', zone });
+      return true;
+    }
     const r = resolveKey(b, k.code, k.ctrl, k.alt, k.shift, this.res);
     // B, then the letter shown on the cameo (§17.1). Any other key disarms; Esc only disarms.
     if (this.quickBuild) {

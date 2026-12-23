@@ -65,6 +65,8 @@ export type Command =
   | { t: 'camera'; x: number; y: number }
   /** Once you're out (§13.10): watch this player; −1 = whoever comes first. */
   | { t: 'spectate'; player: number }
+  /** Once you're out: the next Orbital Cache should land in this zone (sim/royale/vote.ts). */
+  | { t: 'vote'; zone: number }
   | { t: 'chat'; text: string; team: boolean }
   | { t: 'surrender' }
   // Server only (never accepted from clients, net/sanitize.ts): socket dropped / came back (§22.4).

@@ -644,7 +644,7 @@ describe('lobby settings', () => {
       ['graceSec', GRACE_STEPS_SEC],
       ['locatorIntervalSec', [LOCATOR_RANGE[0], 120, 150, 180, 210, LOCATOR_RANGE[1]]],
       ['pausesPerPlayer', [PAUSES_RANGE[0], 1, 2, PAUSES_RANGE[1]]],
-      ...(['exposure', 'surges', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'uniqueFactions', 'spectators'] as const).map((k): [keyof LobbySettings, readonly unknown[]] => [k, [false, true]]),
+      ...(['exposure', 'surges', 'afterlifeVote', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'uniqueFactions', 'spectators'] as const).map((k): [keyof LobbySettings, readonly unknown[]] => [k, [false, true]]),
     ];
     for (const [key, values] of offered) {
       for (const v of values) {

@@ -283,6 +283,13 @@ describe('the camera', () => {
     const map = mapView({ ...o, spectate: true }, mapW, mapH);
     expect([t.st.camera.tacticalPx, t.st.camera.map]).toEqual([map.k, map]);
     expect(map.still && map.k > mapView(o, mapW, mapH).k).toBe(true); // no sidebar any more
+    // The row of an Afterlife Vote takes some of it for as long as that is on.
+    t.see(1, {}, (v) => (v.you.vote = { until: 900, zones: [{ x: 1, y: 1, votes: 0 }], mine: -1 }));
+    const voting = mapView({ ...o, spectate: true, vote: true }, mapW, mapH);
+    expect(voting).not.toEqual(map);
+    expect(t.st.camera.map).toEqual(voting);
+    t.see(1, {}, (v) => (v.you.vote = null));
+    expect(t.st.camera.map).toEqual(map);
   });
 });
 
@@ -332,6 +339,51 @@ describe('whom you watch', () => {
     t.emit({ t: 'Spectate', player: 2 });
     t.emit({ t: 'Spectate', step: 1 });
     expect(t.sent().filter((c) => c.t === 'spectate')).toEqual([]);
+  });
+});
+
+describe('the Afterlife Vote (docs/IDEAS.md #2, D-CLIENT-47)', () => {
+  /** Three zones, their middles at these tiles. */
+  const AT = [[20, 22], [40, 30], [30, 44]];
+  const vote = (mine: number) => ({ until: 900, zones: AT.map(([x, y], i) => ({ x: x * 4096, y: y * 4096, votes: Number(i === mine) })), mine });
+  const orders = (t: ReturnType<typeof match>) => t.sent().filter((c) => c.t !== 'camera');
+
+  it('sends your vote; the zone you have voted for already is shown', () => {
+    const t = match();
+    t.see(1, {}, (v) => (v.you.vote = vote(-1)));
+    t.sent();
+    const before = t.cam();
+    t.emit({ t: 'Vote', zone: 1 });
+    t.emit({ t: 'Vote', zone: 0 });
+    expect(orders(t)).toEqual([{ t: 'vote', zone: 1 }, { t: 'vote', zone: 0 }]);
+    expect(t.cam()).toEqual(before);
+    t.see(1, {}, (v) => (v.you.vote = vote(1)));
+    t.emit({ t: 'Vote', zone: 1 });
+    t.frame();
+    expect(orders(t)).toEqual([]);
+    expect([t.cam(), t.st.camera.follow]).toEqual([{ x: 40 * 16, y: 30 * 16 }, false]);
+  });
+
+  it('no zone of that number, no vote under way, or still in the match: nothing', () => {
+    const t = match();
+    t.see(1, {}, (v) => (v.you.vote = vote(-1)));
+    t.sent();
+    for (const zone of [-1, 3, 0.5]) t.emit({ t: 'Vote', zone });
+    t.see(1, {}, (v) => (v.you.vote = null));
+    t.emit({ t: 'Vote', zone: 0 });
+    expect(orders(t)).toEqual([]);
+    const playing = match();
+    const v = playing.client.view!;
+    playing.transport.views.emit({ ...v, tick: v.tick + 1, events: [], you: { ...v.you, vote: vote(-1) } });
+    playing.emit({ t: 'Vote', zone: 0 });
+    expect(orders(playing)).toEqual([]);
+  });
+
+  it('everybody’s feed says that a vote is on and what came of it', () => {
+    const t = match();
+    t.see(1, {}, (v) => (v.events = [{ t: 'vote', zone: -1, votes: 0 }]));
+    t.see(1, {}, (v) => (v.events = [{ t: 'vote', zone: 2, votes: 3 }]));
+    expect(t.st.killFeed).toMatchObject([{ big: true, vote: { zone: -1, votes: 0 } }, { big: true, vote: { zone: 2, votes: 3 } }]);
   });
 });
 

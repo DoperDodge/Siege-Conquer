@@ -37,6 +37,7 @@ const LOOK_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([...FINALE_INT
 /** Out of the match (§13.10): whom you watch, the camera, the chat, pings for a team mate and the menus. */
 const SPECTATE_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([
   'Spectate',
+  'Vote',
   'Pan',
   'PanTo',
   'Zoom',
@@ -350,6 +351,15 @@ export class GameController {
     c.send({ t: 'spectate', player });
   }
 
+  /** Vote on where the next cache lands (D-CLIENT-47). The zone you have voted for already: have a look at it. */
+  private vote(zone: number): void {
+    const v = this.st.spectate && this.client.view?.you.vote;
+    const at = v && v.zones[zone];
+    if (!at) return;
+    if (v.mine === zone) this.panTo(at.x / SUB_PER_PX, at.y / SUB_PER_PX);
+    else this.client.send({ t: 'vote', zone });
+  }
+
   // ------------------------------------------------------------------------------------------ the end (§3.3)
   /** The last explosion, then the results on their own; after that the camera is free if you put them away. */
   private updateFinale(now: number): void {
@@ -463,16 +473,17 @@ export class GameController {
     st.focus = { x: Math.round(from.x + (to.x - from.x) * e), y: Math.round(from.y + (to.y - from.y) * e) };
   }
 
-  /** The HUD's focus and where the Tactical View has the map: new when the screen, the HUD's scale, the layout or the map is. */
+  /** The HUD's focus and where the Tactical View has the map: new when the screen, the HUD or the map is. */
   private places(finale = false): { focus: { x: number; y: number }; map: MapView } {
     const st = this.st;
     const { w, h, safe } = st.screen;
     const { mapW, mapH } = this.client.info!;
     const leftHanded = st.settings.leftHanded;
     const spectate = st.spectate !== null;
-    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded},${spectate},${finale},${mapW},${mapH}`;
+    const vote = spectate && !!this.client.view?.you.vote;
+    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded},${spectate},${vote},${finale},${mapW},${mapH}`;
     if (!this.placed || key !== this.placedFor) {
-      const o = { screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe, spectate, finale };
+      const o = { screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe, spectate, vote, finale };
       this.placed = { focus: viewFocus(o), map: mapView(o, mapW, mapH) };
       this.placedFor = key;
     }
@@ -662,6 +673,8 @@ export class GameController {
         return this.showFinale(i.show);
       case 'Spectate':
         return this.watch(i);
+      case 'Vote':
+        return this.vote(i.zone);
       case 'DropPick': {
         const t = centreTileAt(i.x, i.y);
         return this.pickDrop(t.x, t.y);

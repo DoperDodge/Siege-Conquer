@@ -2,6 +2,7 @@
 // (§13.1, §13.6), the cache mini drop (§13.2), Battle Smoke fading (§13.7), pattern markers (§18.9).
 import '@fallpoint/shared';
 import { LOCATOR, TICK_RATE } from '@fallpoint/shared';
+import { P } from '@fallpoint/shared/data/palette';
 import type { PickupView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import {
@@ -24,6 +25,7 @@ import {
   pingIsThreat,
   smokeStage,
   surgeStage,
+  zoneColor,
   type PingView,
 } from '../br';
 
@@ -103,6 +105,15 @@ describe('Overcharge Surges (D-BR-32)', () => {
     expect([0, 599].map((t) => surgeStage(g, t))).toEqual(['soon', 'soon']);
     expect([600, 2399].map((t) => surgeStage(g, t))).toEqual(['on', 'on']);
     expect(surgeStage(g, 2400)).toBeNull();
+  });
+});
+
+describe('the zones of an Afterlife Vote (D-BR-34)', () => {
+  it('are brighter with the most votes, alone or together, but not without any', () => {
+    const leads = (...votes: number[]) => votes.map((_, i) => zoneColor({ until: 900, zones: votes.map((n) => ({ x: 0, y: 0, votes: n })), mine: -1 }, i) === P.yellow);
+    expect(leads(0, 0, 0)).toEqual([false, false, false]);
+    expect(leads(1, 3, 2)).toEqual([false, true, false]);
+    expect(leads(2, 0, 2)).toEqual([true, false, true]);
   });
 });
 

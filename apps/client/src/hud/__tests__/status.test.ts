@@ -351,6 +351,37 @@ describe('Exile arrow and banners', () => {
   }
 });
 
+describe('the kill feed', () => {
+  it('tells of a fallen Core and of the elimination that came with it, also once newer lines push them down', () => {
+    const f = open('desktop', 1920, 1080, 1);
+    push(f);
+    const lines = () => f.hud['common']!.feed['lines'].filter((l) => l.visible).map((l) => l.text);
+    const at = { killer: 1, victim: 0, what: 'core', big: true, time: f.now() };
+    f.state.killFeed.push(at, { ...at, eliminated: true, placement: 5 });
+    f.frame();
+    const [out, core] = lines();
+    expect([out, core]).toEqual([expect.stringMatching(/ ELIMINATED #5 BY /), expect.stringMatching(/ CORE$/)]);
+    f.advance(1000);
+    f.state.killFeed.push({ killer: 1, victim: 0, what: 'harvester', big: true, time: f.now() });
+    f.frame();
+    expect(lines()).toEqual([expect.stringMatching(/ HARVESTER$/), out, core]);
+  });
+
+  it('keeps the colours of every line when the phone is turned', () => {
+    const f = open('phone', 1170, 2532, 3);
+    push(f);
+    const { feed } = f.hud['common']!;
+    f.state.killFeed.push({ killer: 1, victim: 0, what: 'core', big: true, time: f.now() }, { killer: 0, victim: 1, what: 'harvester', big: true, time: f.now() });
+    f.frame();
+    const colors = () => feed['lines'].filter((l) => l.visible).map((l) => l['glyphs'].filter((g) => g.visible).map((g) => g.tint));
+    const upright = colors();
+    expect(upright[0]).not.toEqual(upright[1]);
+    feed.layout({ ...feed['anchor'], align: feed['anchor'].align === 'left' ? 'right' : 'left' });
+    f.frame();
+    expect(colors()).toEqual(upright);
+  });
+});
+
 describe('kill feed beside the alerts', () => {
   it('portrait: goes under the alerts on screen, with shorter names where a line is too long', () => {
     const f = open('phone', 1170, 2532, 3);
@@ -540,6 +571,29 @@ describe('radar', () => {
     expect([seen(49, 49, surge(600)).has(P.lavender), seen(50, 50, surge(600)).has(P.white)]).toEqual([true, false]);
     expect([seen(49, 49, surge(0)).has(P.lavender), seen(50, 50, surge(0)).has(P.white)]).toEqual([true, true]);
     expect(seen(49, 49, surge(-1800)).has(P.lavender)).toBe(false);
+  });
+});
+
+describe('the zones of an Afterlife Vote (D-CLIENT-47)', () => {
+  it('are their letters on the radar, on ink, the one in the lead brighter', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const radar = f.hud['desktop']!.sidebar['radar'];
+    radar.forceOnline = true;
+    for (let i = 0; i < 30; i++) f.frame(50); // the boot-up scan
+    const spots = [[50, 12], [20, 40], [45, 50]];
+    push(f, (v) => (v.you.vote = { until: v.tick + 600, zones: spots.map(([x, y], i) => ({ x: (x + 0.5) * 4096, y: (y + 0.5) * 4096, votes: [1, 3, 0][i] })), mine: -1 }));
+    for (let i = 0; i < 6; i++) f.frame(50);
+    const g = radar['geom'];
+    const sign = ([tx, ty]: number[], color: number) => {
+      const rows: string[] = [];
+      for (let y = -3; y <= 3; y++) {
+        rows.push([-2, -1, 0, 1, 2].map((x) => PALETTE_RGBA32.indexOf(radar['buf32'][(Math.floor(ty / g.k) + y) * g.tw + Math.floor(tx / g.k) + x])).map((c) => (c === color ? '#' : c === P.ink ? '.' : '?')).join(''));
+      }
+      return rows;
+    };
+    expect(sign(spots[0], P.amber)).toEqual(['.....', '.#.#.', '.#.#.', '..#..', '.#.#.', '.#.#.', '.....']);
+    expect(sign(spots[1], P.yellow)).toEqual(['.....', '.#.#.', '.#.#.', '..#..', '..#..', '..#..', '.....']);
+    expect(sign(spots[2], P.amber)).toEqual(['.....', '.###.', '...#.', '..#..', '.#...', '.###.', '.....']);
   });
 });
 

@@ -1,6 +1,6 @@
 // Spectating (§13.10, §14.2, D-BR-28): whom an eliminated player may watch, and what their client is shown.
 import { describe, expect, it } from 'vitest';
-import { SPECTATE } from '../../data/constants';
+import { CACHES, SPECTATE } from '../../data/constants';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { watching, watchOptions, type Past } from '../../sim/royale/spectate';
 import type { LobbySettings } from '../../sim/settings';
@@ -232,6 +232,72 @@ describe('choosing', () => {
     wait(other, HOLD);
     fell(other, 2, -1);
     expect(seatOf(other.world, 1, SOON)).toMatchObject({ pid: 2, wants: LAG });
+  });
+});
+
+describe('the Afterlife Vote (docs/IDEAS.md #2, D-BR-34)', () => {
+  const VOTE = CACHES.vote.sec * TICK_RATE;
+  const look = (w: World, you: number, past: Past | null = null) => seatView(w, you, seatOf(w, you, past), createViewerState(w, you));
+
+  /** The vote on the next wave opens now. */
+  function polls(sim: Sim): NonNullable<World['vote']> {
+    sim.world.timers.cacheNext = sim.world.tick + 1 + VOTE;
+    sim.step();
+    return sim.world.vote!;
+  }
+
+  it('everybody sees the zones, how the vote stands and when it closes; which one is yours, only you', () => {
+    const sim = match({ settings: { spectatorDelaySec: 0 } });
+    const w = sim.world;
+    fell(sim, 0, 2);
+    fell(sim, 1, 2);
+    expect(look(w, 0).you.vote).toBeNull();
+    const v = polls(sim);
+    sim.command(0, { t: 'vote', zone: 1 });
+    sim.step();
+    const zones = v.spots.map((s, i) => ({ ...s, votes: i === 1 ? 1 : 0 }));
+    expect(look(w, 0).you.vote).toEqual({ until: v.until, zones, mine: 1 });
+    for (const pid of [1, 2, 3]) expect(look(w, pid).you.vote, `${pid}`).toEqual({ until: v.until, zones, mine: -1 });
+    // The spectator's own vote even while they look through the eyes of somebody else.
+    wait(sim, HOLD);
+    expect(look(w, 0).you).toMatchObject({ pid: 2, vote: { mine: 1 } });
+    const bytes = new SnapshotEncoder().encode(look(w, 0), 0).bytes;
+    expect(new SnapshotDecoder().decode(bytes).view.you.vote).toEqual({ until: v.until, zones, mine: 1 });
+    fell(sim, 3, 2);
+    expect(w.phase).toBe('ended');
+    expect(look(w, 0).you.vote).toBeNull();
+  });
+
+  it('those who watch the match as it was take part in today\'s vote, on the clock of what they see', () => {
+    const sim = match();
+    const w = sim.world;
+    fell(sim, 0, 2);
+    wait(sim, 100);
+    const past = match();
+    fell(past, 1, 2);
+    polls(past);
+    pick(sim, 0, 3);
+    const seat = seatOf(w, 0, past);
+    expect(seat.world).toBe(past.world);
+    expect(look(w, 0, past).you.vote).toBeNull(); // the one of two minutes ago is over
+    const v = polls(sim);
+    const got = look(w, 0, past);
+    expect(got.tick).toBe(past.world.tick);
+    expect(got.you.vote!.zones.map(({ x, y }) => ({ x, y }))).toEqual(v.spots);
+    expect(got.you.vote!.until - got.tick).toBe(VOTE);
+  });
+
+  it('it opens and closes for everybody at the same time', () => {
+    const sim = match();
+    const w = sim.world;
+    fell(sim, 0, 2);
+    pick(sim, 0, 1);
+    const past = match();
+    const seat = seatOf(w, 0, past);
+    past.world.events = [{ t: 'vote', zone: 2, votes: 1 }];
+    w.events = [{ t: 'vote', zone: -1, votes: 0 }];
+    expect(seatEvents(w, 0, seat)).toEqual([{ t: 'vote', zone: -1, votes: 0 }]);
+    for (const pid of [1, 2, 3]) expect(seatEvents(w, pid, seatOf(w, pid))).toEqual(w.events);
   });
 });
 

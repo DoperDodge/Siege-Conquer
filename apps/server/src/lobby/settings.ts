@@ -35,6 +35,7 @@ export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: b
   s.exposure = bool(o.exposure, cur.exposure);
   s.orbitalCaches = pick(O.orbitalCaches, o.orbitalCaches, cur.orbitalCaches);
   s.surges = bool(o.surges, cur.surges);
+  s.afterlifeVote = bool(o.afterlifeVote, cur.afterlifeVote);
   s.superweapons = bool(o.superweapons, cur.superweapons);
   s.exileProtocol = bool(o.exileProtocol, cur.exileProtocol);
   s.mostWanted = bool(o.mostWanted, cur.mostWanted);

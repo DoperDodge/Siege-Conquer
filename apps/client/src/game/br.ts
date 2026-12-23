@@ -3,7 +3,8 @@
 // Cores are revealed and why, a cache's mini drop, the stage of a surge, Battle Smoke fading, and the colorblind
 // pattern markers (§18.9) that stand in for a faction emblem at a ping's centre (D-CLIENT-27).
 import { LOCATOR, TICK_MS, TICK_RATE } from '@fallpoint/shared';
-import type { PickupView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
+import { P } from '@fallpoint/shared/data/palette';
+import type { PickupView, PrivateState, ViewSnapshot, VoteView } from '@fallpoint/shared/net/index';
 
 export type PingView = PrivateState['pings'][number];
 
@@ -87,6 +88,23 @@ export function cacheDropHeight(landTick: number, rt: number): number {
 export function surgeStage(g: PrivateState['surge'], tick: number): 'soon' | 'on' | null {
   if (!g || tick >= g.until) return null;
   return tick < g.from ? 'soon' : 'on';
+}
+
+// ------------------------------------------------------------------------------------------ the Afterlife Vote (docs/IDEAS.md #2)
+/** What a vote's landing zones are called, in order. Each name is the key that votes for it, too. */
+export const ZONE_NAMES = 'XYZ';
+
+/** Their letters on the radar (3×5). */
+export const ZONE_GLYPHS: readonly (readonly string[])[] = [
+  ['#.#', '#.#', '.#.', '#.#', '#.#'],
+  ['#.#', '#.#', '.#.', '.#.', '.#.'],
+  ['###', '..#', '.#.', '#..', '###'],
+];
+
+/** The colour of a zone: amber, or yellow while it leads, alone or together with others. */
+export function zoneColor(vote: VoteView, zone: number): number {
+  const { votes } = vote.zones[zone];
+  return votes > 0 && vote.zones.every((z) => z.votes <= votes) ? P.yellow : P.amber;
 }
 
 // ------------------------------------------------------------------------------------------ Battle Smoke (§13.7)

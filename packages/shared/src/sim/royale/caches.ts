@@ -68,17 +68,37 @@ function landableTile(world: World, tx: number, ty: number): boolean {
   return TERRAIN[world.map.terrain[i]].landable && world.occ[i] === 0;
 }
 
-interface Spot {
+export interface LandingSpot {
   x: number;
   y: number;
+}
+
+interface Spot extends LandingSpot {
   w: number;
+}
+
+const within = (a: LandingSpot, b: LandingSpot, d: number): boolean => (a.x - b.x) ** 2 + (a.y - b.y) ** 2 < d * d;
+
+/** Where the Cores of those still in stand. */
+function livingCores(world: World): LandingSpot[] {
+  const out: LandingSpot[] = [];
+  for (const p of world.players) {
+    const c = p.alive ? coreOf(world, p.id) : null;
+    if (c) out.push({ x: c.x, y: c.y });
+  }
+  return out;
+}
+
+/** Far enough from every living Core for a cache to land there (§13.2). */
+export function clearOfCores(world: World, at: LandingSpot, cores = livingCores(world)): boolean {
+  return !cores.some((c) => within(c, at, CACHES.minDistFromCore * SUB));
 }
 
 /**
  * "Between players" weight (D-BR-5): with d1 ≤ d2 the distances to the two nearest living cores, a spot whose
  * d1/d2 is near 1 sits between two bases; one deep in a single player's backyard scores near 0.
  */
-function betweenWeight(cores: { x: number; y: number }[], x: number, y: number): number {
+function betweenWeight(cores: LandingSpot[], x: number, y: number): number {
   if (cores.length < 2) return 1;
   let d1 = Infinity;
   let d2 = Infinity;
@@ -106,44 +126,24 @@ function weightedPick(rng: Rng, spots: Spot[]): Spot {
 
 /**
  * Up to `n` landing spots: valid land, ≥ 25 tiles from every living core, spread apart within the wave, weighted
- * toward the ground between players. Fewer when the map has no room.
+ * toward the ground between players. Fewer when the map has no room. `first`: one that is settled already.
  */
-export function pickCacheSpots(world: World, n: number): { x: number; y: number }[] {
+export function pickCacheSpots(world: World, n: number, first: LandingSpot | null = null): LandingSpot[] {
   const rng = world.rng.caches;
   const { width: W, height: H } = world.map;
   const m = CACHES.edgeMargin;
-  const cores: { x: number; y: number }[] = [];
-  for (const p of world.players) {
-    if (!p.alive) continue;
-    const c = coreOf(world, p.id);
-    if (c) cores.push({ x: c.x, y: c.y });
-  }
-  const minCore = CACHES.minDistFromCore * SUB;
+  const cores = livingCores(world);
   const spacing = CACHES.waveSpacing * SUB;
-  const out: { x: number; y: number }[] = [];
-  for (let k = 0; k < n; k++) {
+  const out: LandingSpot[] = first ? [{ x: first.x, y: first.y }] : [];
+  while (out.length < n) {
     const cands: Spot[] = [];
     for (let t = 0; t < CACHES.spotTries && cands.length < CACHES.spotCandidates; t++) {
       const tx = rng.range(m, W - 1 - m);
       const ty = rng.range(m, H - 1 - m);
       if (!landableTile(world, tx, ty)) continue;
-      const x = tx * SUB + (SUB >> 1);
-      const y = ty * SUB + (SUB >> 1);
-      let ok = true;
-      for (const c of cores) {
-        const dx = c.x - x;
-        const dy = c.y - y;
-        if (dx * dx + dy * dy < minCore * minCore) {
-          ok = false;
-          break;
-        }
-      }
-      for (const o of out) {
-        const dx = o.x - x;
-        const dy = o.y - y;
-        if (ok && dx * dx + dy * dy < spacing * spacing) ok = false;
-      }
-      if (ok) cands.push({ x, y, w: betweenWeight(cores, x, y) });
+      const at = { x: tx * SUB + (SUB >> 1), y: ty * SUB + (SUB >> 1) };
+      if (!clearOfCores(world, at, cores) || out.some((o) => within(o, at, spacing))) continue;
+      cands.push({ ...at, w: betweenWeight(cores, at.x, at.y) });
     }
     if (!cands.length) break;
     const s = weightedPick(rng, cands);
@@ -164,9 +164,12 @@ function rollContents(rng: Rng): string {
 }
 
 // ------------------------------------------------------------------------------------------ waves
-/** Announce a wave: caches appear with their landing tick; everyone gets the marker, a VOX line and an alert. */
-export function announceWave(world: World): number {
-  const spots = pickCacheSpots(world, cachesPerWave(world));
+/**
+ * Announce a wave: caches appear with their landing tick; everyone gets the marker, a VOX line and an alert. `first` is
+ * where its first cache comes down, if that is settled (royale/vote.ts).
+ */
+export function announceWave(world: World, first: LandingSpot | null = null): number {
+  const spots = pickCacheSpots(world, cachesPerWave(world), first);
   if (!spots.length) return 0;
   const landTick = world.tick + secToTicks(CACHES.announceSec);
   for (const s of spots) spawnCache(world, s.x, s.y, rollContents(world.rng.caches), landTick);
@@ -194,11 +197,11 @@ function land(world: World, pk: Pickup): void {
 }
 
 /** First wave at 6:00 (announced; it lands 45 s later), then every interval (§3.1, §13.2). */
-export function cachesTick(world: World): void {
+export function cachesTick(world: World, first: LandingSpot | null = null): void {
   if (!cachesEnabled(world)) return;
   if (world.timers.cacheNext === undefined) world.timers.cacheNext = world.touchdownTick + secToTicks(CACHES.firstWaveSec);
   if (world.tick >= world.timers.cacheNext) {
-    announceWave(world);
+    announceWave(world, first);
     world.timers.cacheNext += cacheIntervalTicks(world);
   }
   if (!world.timers.cachesAirborne) return;

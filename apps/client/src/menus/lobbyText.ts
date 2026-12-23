@@ -4,6 +4,7 @@ import { FACTIONS, FACTION_IDS, mapDef, type FactionId, type MapDef } from '@fal
 import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, lobbyMaps, MAX_PLAYERS_RANGE, maxPlayersFor, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
 import { paletteHex, PLAYER_RAMPS, rampById } from '@fallpoint/shared/data/palette';
 import type { LobbyFaction, LobbyRow, LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
+import { cachesOn } from '@fallpoint/shared/sim/royale/caches';
 import { brExtrasEnabled, type GameMode, type LobbySettings } from '@fallpoint/shared/sim/settings';
 
 /** Production builds talk to a production server, which offers only the real maps (no sandbox). */
@@ -102,6 +103,7 @@ export function settingRows(): SettingRow[] {
     { key: 'exposure', label: 'Exposure', options: [false, true], format: onOff },
     { key: 'orbitalCaches', label: 'Orbital Caches', options: O.orbitalCaches, format: titled, unused: classic },
     { key: 'surges', label: 'Power Surges', options: [false, true], format: onOff, unused: classic },
+    { key: 'afterlifeVote', label: 'Afterlife Vote', options: [false, true], format: onOff, unused: (s) => !cachesOn(s) },
     { key: 'superweapons', label: 'Superweapons', options: [false, true], format: onOff },
     { key: 'exileProtocol', label: 'Exile Protocol', options: [false, true], format: onOff },
     { key: 'mostWanted', label: 'Most Wanted', options: [false, true], format: onOff, unused: classic },

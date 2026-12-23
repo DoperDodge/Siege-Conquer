@@ -12,7 +12,9 @@ import { MATERIALS, TICK_RATE } from '@fallpoint/shared';
 import type { MaterialId, QueueCategory } from '@fallpoint/shared';
 import { MEDALS, type MedalId } from '@fallpoint/shared/data/medals';
 import type { BuildableView, PlayerStatus, PowerView, QueueView, ViewSnapshot } from '@fallpoint/shared/net/index';
+import { ZONE_NAMES } from '../game/br';
 import type { PowerItem } from '../game/powers';
+import type { KillFeedEntry } from '../game/state';
 
 // ------------------------------------------------------------------------------------------ cameos
 /** A cameo: a buildable from the server, or one of the SPC tab's powers (client-side, game/powers.ts). */
@@ -361,11 +363,18 @@ const PRESENCE_TEXT = { online: ' RECONNECTED', offline: ' LINK LOST', caretaker
  * "VICTIM ELIMINATED #5" (by KILLER). `nameOf` resolves player ids; `thing` resolves def ids.
  */
 export function killFeedSegments(
-  e: { killer: number; victim: number; what: string; eliminated?: boolean; placement?: number; presence?: 'online' | 'offline' | 'caretaker' | 'abandoned'; medal?: boolean },
+  e: Omit<KillFeedEntry, 'big' | 'time'>,
   nameOf: (pid: number) => string,
   thing: (def: string) => string,
 ): FeedSegment[] {
   const out: FeedSegment[] = [];
+  if (e.vote) {
+    // Everybody's news (D-CLIENT-47); at most as long as a phone's line, for there is no name in it to shorten.
+    const { zone, votes } = e.vote;
+    const names = [...ZONE_NAMES];
+    out.push({ text: zone < 0 ? `THE FALLEN VOTE: ${names.slice(0, -1).join(', ')} OR ${names.at(-1)}` : `${votes ? 'THE FALLEN CHOSE' : 'NOBODY VOTED:'} ZONE ${names[zone]}`, player: -1 });
+    return out;
+  }
   if (e.presence) {
     out.push({ text: nameOf(e.victim), player: e.victim });
     out.push({ text: PRESENCE_TEXT[e.presence], player: -1 });

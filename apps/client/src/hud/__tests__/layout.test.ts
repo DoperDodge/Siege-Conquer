@@ -561,6 +561,29 @@ describe('where the Tactical View shows a map (§18.6, D-CLIENT-46)', () => {
     }
   });
 
+  it('makes way for the Afterlife Vote only where that would lie over it (D-CLIENT-47)', () => {
+    let moved = 0;
+    for (const d of DEVICES) {
+      const o = { ...options(d), spectate: true };
+      const s = spectateLayout(hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe), o.layout, false, true);
+      const row = [s.vote!.title, ...s.vote!.zones].map((r) => onScreen(s, r));
+      const over = (v: ReturnType<typeof mapView>, n: number) => row.some((r) => overlaps(r, { x: v.x, y: v.y, w: v.k * n, h: v.k * n }));
+      const before = mapView(o, 96, 96);
+      const during = mapView({ ...o, vote: true }, 96, 96);
+      expect(over(during, 96), d[0]).toBe(false);
+      if (over(before, 96)) {
+        moved++;
+        expectWhole(during, onScreen(s, s.clearArea), 96, `${d[0]}, voting`);
+        expect(during.k, d[0]).toBeGreaterThanOrEqual(before.k - 1);
+      } else expect(during, d[0]).toEqual(before);
+      // One that only just fits stays whole, and one that scrolls stays where it is.
+      for (const n of [256, 512]) expect(mapView({ ...o, vote: true }, n, n), `${d[0]}, ${n} tiles`).toMatchObject({ still: mapView(o, n, n).still });
+      expect(mapView({ ...o, vote: true }, 512, 512), d[0]).toEqual(mapView(o, 512, 512));
+    }
+    expect(moved).toBeGreaterThan(0);
+    expect(moved).toBeLessThan(DEVICES.length);
+  });
+
   it('is never bigger than the first pixel zoom, whose tiles are 16 px', () => {
     const v = mapView(options(DEVICES[5]), 40, 60);
     expect([v.k, v.still]).toEqual([16, true]);

@@ -13,6 +13,8 @@
 //  - The Overcharge Surge (docs/IDEAS.md #1), in violet over its Derrick: a light like a cache's, brackets and a bolt. While
 //    it is announced the light blinks, the brackets close in and a spark jumps now and then; under way, lightning
 //    plays about the Derrick all the time.
+//  - The zones of an Afterlife Vote (docs/IDEAS.md #2): brackets round each spot the next cache may land on and a sign over
+//    them, its letter and its votes; amber, the one in the lead yellow.
 //  - Battle Smoke (§13.7): dithered smoke puffs rising from the fuzzed spot, thinning over the marker's last 5 s.
 //  - Revealed Cores: red corner brackets on enemy Cores under Exposure (§13.1); gold brackets and a "$" bounty tag
 //    on the Most Wanted player's Core, or on its last-seen ghost once the 15 s reveal ends (§13.6).
@@ -22,9 +24,10 @@
 // Big rings use cached textures up to RING_TEX_MAX_R and clipped runs / culled points beyond, so a 48-tile ring
 // costs only what is on screen.
 import { DERELICT, PX_PER_TILE, SUB_PER_PX } from '@fallpoint/shared';
-import type { IndexedImage } from '@fallpoint/shared/art/index';
+import { measureLine, renderText } from '@fallpoint/shared/art/font';
+import { createImage, type IndexedImage } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
-import type { ViewSnapshot } from '@fallpoint/shared/net/index';
+import type { ViewSnapshot, VoteView } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import {
@@ -33,6 +36,7 @@ import {
   MARKER_GLYPHS,
   MINI_DROP_H,
   THREAT_GLYPH,
+  ZONE_NAMES,
   armyPips,
   cacheDropHeight,
   cacheInbound,
@@ -44,6 +48,7 @@ import {
   pingIsThreat,
   smokeStage,
   surgeStage,
+  zoneColor,
   type CoreReveal,
 } from '../game/br';
 import { commanderPos, exileSites, nearestSite, type ExileSite } from '../game/status';
@@ -157,6 +162,40 @@ export function chipImage(glyph: readonly string[], color: number): IndexedImage
   return { w, h, px };
 }
 
+/** The sign of a zone in an Afterlife Vote, on ink: its letter and, once it has some, its votes under it. */
+export function zoneSignImage(zone: number, votes: number, color: number): IndexedImage {
+  const count = votes ? String(votes) : '';
+  const w = 2 + Math.max(measureLine(ZONE_NAMES[zone]), measureLine(count));
+  const img = createImage(w, votes ? 17 : 9, P.ink);
+  renderText(img, ZONE_NAMES[zone], w >> 1, 1, color, { align: 'center' });
+  renderText(img, count, w >> 1, 9, P.white, { align: 'center' });
+  return img;
+}
+
+/** These signs as textures (the world and the Tactical View have their own). */
+export class ZoneSigns {
+  private readonly map = new Map<string, { tex: Texture; w: number; h: number }>();
+
+  get(vote: VoteView, zone: number): { tex: Texture; w: number; h: number } {
+    const { votes } = vote.zones[zone];
+    const color = zoneColor(vote, zone);
+    const k = `${zone},${votes},${color}`;
+    let s = this.map.get(k);
+    if (!s) {
+      const img = zoneSignImage(zone, votes, color);
+      this.map.set(k, (s = { tex: indexedTexture(img), w: img.w, h: img.h }));
+    }
+    return s;
+  }
+
+  clear(): void {
+    for (const s of this.map.values()) s.tex.destroy(true);
+    this.map.clear();
+  }
+}
+/** Half the brackets round a zone, px. */
+const ZONE_R = 12;
+
 const GLYPH_THREAT = MARKER_GLYPHS.length;
 const GLYPH_BOUNTY = MARKER_GLYPHS.length + 1;
 const GLYPH_BOLT = MARKER_GLYPHS.length + 2;
@@ -174,6 +213,7 @@ export class BrMarks {
   private readonly arcs: Texture[] = [];
   private readonly puffs = new Map<number, Texture>();
   private readonly chips = new Map<number, Texture>();
+  private readonly signs = new ZoneSigns();
   /** Dotted reach boxes by size (w · 4096 + h). */
   private readonly boxes = new Map<number, Texture>();
   private readonly sites: ExileSite[] = [];
@@ -194,6 +234,7 @@ export class BrMarks {
       this.drawChannels(ctx, v);
       this.drawBeacons(ctx, v, rt);
       this.drawSurge(ctx, v, rt);
+      this.drawVote(ctx, v);
       this.drawPings(ctx, v, rt);
     }
     layer.end();
@@ -360,6 +401,21 @@ export class BrMarks {
     this.layer.tex((this.arcs[f] ??= indexedTexture(surgeArcsImage(f))), x + ((w - ARC_SIZE) >> 1) - ARC_PAD, y + ((h - ARC_SIZE) >> 1) - ARC_PAD);
   }
 
+  /** Where the next cache may land, while whoever is out votes on it (docs/IDEAS.md #2). */
+  private drawVote(ctx: RenderCtx, v: ViewSnapshot): void {
+    const { vote } = v.you;
+    if (!vote) return;
+    for (let i = 0; i < vote.zones.length; i++) {
+      const x = Math.round(vote.zones[i].x / SUB_PER_PX);
+      const y = Math.round(vote.zones[i].y / SUB_PER_PX);
+      const sign = this.signs.get(vote, i);
+      const top = y - ZONE_R - 2 - sign.h;
+      if (!this.boxOnScreen(ctx, x - ZONE_R, top, 2 * ZONE_R, y + ZONE_R - top)) continue;
+      this.corners(x - ZONE_R, y - ZONE_R, x + ZONE_R, y + ZONE_R, 5, zoneColor(vote, i));
+      this.layer.tex(sign.tex, x - (sign.w >> 1), top);
+    }
+  }
+
   /** Claim progress 0..1000 as a green ring filling clockwise from the top over a dotted slate one. */
   private claimRing(ctx: RenderCtx, x: number, y: number, claim: number): void {
     const R = 11;
@@ -493,6 +549,7 @@ export class BrMarks {
     this.arcs.length = 0;
     this.puffs.clear();
     this.chips.clear();
+    this.signs.clear();
     this.ctx = null;
   }
 }

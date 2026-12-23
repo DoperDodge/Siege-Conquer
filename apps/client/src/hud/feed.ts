@@ -79,7 +79,7 @@ export class KillFeed {
       for (const p of parts) this.segs.push({ text: p.text, color: p.player >= 0 ? ctx.teamInk(p.player) : e.big ? INK.accent : INK.text });
       const t = this.lines[line];
       t.visible = true;
-      t.setSegments(this.segs, `${e.time}|${e.killer}|${e.victim}|${e.what}`);
+      t.setSegments(this.segs, this.segs.map((s) => `${s.color}:${s.text}`).join('|'));
       t.position.set(a.x, a.y + line * FEED_LINE_H);
       line++;
     }

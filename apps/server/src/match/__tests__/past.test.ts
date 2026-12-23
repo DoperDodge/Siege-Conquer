@@ -1,7 +1,7 @@
 // Spectating with a delay (§13.10, D-NET-25), through the runner: an eliminated player sees another player's screen exactly
 // as it was the lobby's delay ago, while the match, the chat and everyone else's views go on.
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SPECTATE } from '@fallpoint/shared/data/constants';
+import { CACHES, SPECTATE } from '@fallpoint/shared/data/constants';
 import { NET } from '@fallpoint/shared/data/net';
 import { TICK_MS, TICK_RATE, type Command } from '@fallpoint/shared';
 import { Bot } from '@fallpoint/shared/ai/bot';
@@ -233,6 +233,23 @@ describe('an eliminated player who watches with the delay', () => {
     expect(c.view).toMatchObject({ tick: n.tick - DELAY, you: { pid: 3 } });
     expect(n.past['run']!.sim.checksum()).toBe(n.sums.get(n.tick - DELAY));
   }, 30_000);
+
+  it('votes on where today\'s next cache lands (D-BR-34)', async () => {
+    const w = m.core.world;
+    expect(me.view.you.vote).toBeNull();
+    // Not in the log, so the copy never sees this one.
+    w.timers.cacheNext = w.tick + 1 + CACHES.vote.sec * TICK_RATE;
+    await m.run(1);
+    await m.frame();
+    expect(me.view).toMatchObject({ tick: m.tick - DELAY, you: { pid: 3, vote: { mine: -1 } } });
+    expect(me.view.you.vote!.until - me.view.tick).toBe(w.timers.cacheNext - w.tick);
+    m.send(20, { t: 'vote', zone: 1 });
+    m.send(1, { t: 'vote', zone: 0 }); // still in
+    await m.frame();
+    const votes = (c: Client) => [c.view.you.vote!.mine, c.view.you.vote!.zones.map((z) => z.votes).slice(0, 2)];
+    expect(votes(me)).toEqual([1, [0, 1]]);
+    expect(votes(m.clients.get(1)!)).toEqual([-1, [0, 1]]);
+  });
 
   it('sees the present once only bots are left, and their own seat at the end', async () => {
     m.send(1, { t: 'surrender' });

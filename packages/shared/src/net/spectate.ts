@@ -3,7 +3,7 @@
 // take every view from here.
 import { looksBack, viewEndsAt, watching, watchOptions, type Past } from '../sim/royale/spectate';
 import type { SimEvent, World } from '../sim/types';
-import { aimViewer, buildView, filterEvents, type SpectateView, type ViewerState, type ViewEvent, type ViewSnapshot } from './view';
+import { aimViewer, buildView, filterEvents, voteView, type SpectateView, type ViewerState, type ViewEvent, type ViewSnapshot } from './view';
 
 /** Whose eyes a client looks through, and the match they see: the live one, or the copy that runs behind it. */
 export interface Seat {
@@ -38,19 +38,23 @@ export function seatOf(world: World, you: number, past: Past | null = null): Sea
 export function seatView(world: World, you: number, seat: Seat, state: ViewerState): ViewSnapshot {
   aimViewer(state, seat.world, seat.pid, seat.spectate?.behind ?? 0);
   const view = buildView(seat.world, seat.pid, state, you);
-  if (seat.world !== world) view.events = seatEvents(world, you, seat);
+  if (seat.world !== world) {
+    view.events = seatEvents(world, you, seat);
+    view.you.vote = voteView(world, you, world.tick - seat.world.tick);
+  }
   view.you.spectate = seat.spectate;
   return view;
 }
 
-const isChat = (e: SimEvent): boolean => e.t === 'chat';
+/** What people who are out take part in: the chat, and the vote on the next cache. */
+const isNow = (e: SimEvent): boolean => e.t === 'chat' || e.t === 'vote';
 
-/** What the last tick brought for a seat. In a match seen with a delay the chat is still today's. */
+/** What the last tick brought for a seat. In a match seen with a delay the chat and the votes are still today's. */
 export function seatEvents(world: World, you: number, seat: Seat): ViewEvent[] {
   const { world: seen, pid } = seat;
   const team = seen.players[pid].team;
   if (seen === world) return seen.events.length ? filterEvents(seen, pid, team, seen.events, you) : [];
-  const out = filterEvents(seen, pid, team, seen.events.filter((e) => !isChat(e)), you);
-  if (world.events.some(isChat)) out.push(...filterEvents(world, you, world.players[you].team, world.events.filter(isChat)));
+  const out = filterEvents(seen, pid, team, seen.events.filter((e) => !isNow(e)), you);
+  if (world.events.some(isNow)) out.push(...filterEvents(world, you, world.players[you].team, world.events.filter(isNow)));
   return out;
 }

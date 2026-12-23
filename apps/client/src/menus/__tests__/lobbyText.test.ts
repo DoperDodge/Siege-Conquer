@@ -19,7 +19,7 @@ describe('lobby text', () => {
   it('offers every §14.2 setting with its defaults among the options', () => {
     const rows = settingRows();
     const keys = rows.map((r) => r.key);
-    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'surges', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
+    for (const k of ['teams', 'startingResources', 'graceSec', 'locatorIntervalSec', 'exposure', 'orbitalCaches', 'surges', 'afterlifeVote', 'superweapons', 'exileProtocol', 'mostWanted', 'battleSmoke', 'medals', 'dropIntel', 'uniqueFactions', 'fog', 'unitCapPct', 'gameSpeed', 'fillBots', 'spectators', 'spectatorDelaySec', 'pausesPerPlayer', 'caretakerMin', 'abandonMin', 'visibility']) {
       expect(keys).toContain(k);
     }
     const d = defaultSettings();
@@ -40,8 +40,9 @@ describe('lobby text', () => {
       return settingRows().map((r) => r.key).filter((k) => !shown.includes(k));
     };
     for (const mode of ['royale', 'squads', 'custom'] as const) expect(gone({ mode }), mode).toEqual([]);
-    expect(gone({ mode: 'classic' })).toEqual(['orbitalCaches', 'surges', 'mostWanted', 'battleSmoke']);
-    expect(gone({ mode: 'duel' })).toEqual(['teams', 'orbitalCaches', 'surges', 'mostWanted', 'battleSmoke']);
+    expect(gone({ mode: 'classic' })).toEqual(['orbitalCaches', 'surges', 'afterlifeVote', 'mostWanted', 'battleSmoke']);
+    expect(gone({ mode: 'duel' })).toEqual(['teams', 'orbitalCaches', 'surges', 'afterlifeVote', 'mostWanted', 'battleSmoke']);
+    expect(gone({ orbitalCaches: 'off' })).toEqual(['afterlifeVote']);
     expect(gone({ spectators: false })).toEqual(['spectatorDelaySec']);
   });
 

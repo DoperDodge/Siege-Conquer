@@ -9,12 +9,12 @@ type Handler<K extends CommandType> = (world: World, pid: number, cmd: Extract<C
 const handlers: Partial<Record<CommandType, Handler<any>>> = {};
 
 /** Commands a dead / eliminated player may still send (spectating, chat). */
-const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'spectate', 'ping_mark', 'presence']);
+const ALLOWED_WHEN_ELIMINATED = new Set<CommandType>(['chat', 'camera', 'spectate', 'vote', 'ping_mark', 'presence']);
 /**
- * Commands that don't count as actions for APM (§3.3): link state, camera reports, whom you watch, the commander stick
- * (sent on every change while flying), control-group mirroring and chat (D-BR-23).
+ * Commands that don't count as actions for APM (§3.3): link state, camera reports, what you do once you're out, the
+ * commander stick (sent on every change while flying), control-group mirroring and chat (D-BR-23).
  */
-const PASSIVE_COMMANDS = new Set<CommandType>(['presence', 'camera', 'spectate', 'cmdr', 'control_group', 'chat']);
+const PASSIVE_COMMANDS = new Set<CommandType>(['presence', 'camera', 'spectate', 'vote', 'cmdr', 'control_group', 'chat']);
 
 export function defineCommand<K extends CommandType>(t: K, h: Handler<K>): void {
   handlers[t] = h as Handler<any>;

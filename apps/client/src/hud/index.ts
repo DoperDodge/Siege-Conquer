@@ -114,6 +114,7 @@ export class HudImpl implements Hud {
   private kLeft = false;
   private kPhase: HudPhase = 'match';
   private kMap = false;
+  private kVote = false;
   /** Height of the status strip the feeds are laid out for. */
   private load: FeedLoad = { strip: 0, alerts: 0, feed: 0, card: 0 };
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
@@ -167,6 +168,11 @@ export class HudImpl implements Hud {
     return layout === 'phone' && camera.zoom === ZOOM_TACTICAL && this.phase() === 'match';
   }
 
+  /** An Afterlife Vote is on, and yours to take part in (D-CLIENT-47). */
+  private voting(): boolean {
+    return this.phase() === 'spectate' && !!this.client.view?.you.vote;
+  }
+
   private layoutChanged(): boolean {
     const st = this.client.state;
     return (
@@ -177,7 +183,8 @@ export class HudImpl implements Hud {
       st.layout !== this.kLayout ||
       st.settings.leftHanded !== this.kLeft ||
       this.phase() !== this.kPhase ||
-      this.overMap() !== this.kMap
+      this.overMap() !== this.kMap ||
+      this.voting() !== this.kVote
     );
   }
 
@@ -192,6 +199,7 @@ export class HudImpl implements Hud {
     this.kLeft = st.settings.leftHanded;
     const phase = (this.kPhase = this.phase());
     const map = (this.kMap = this.overMap());
+    const vote = (this.kVote = this.voting());
     // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so do spectating (§13.10) and the end (§3.3).
     const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale, st.screen.safe);
     const l: AnyLayout = !whole
@@ -199,7 +207,7 @@ export class HudImpl implements Hud {
       : phase === 'orbit'
         ? orbitLayout(whole, st.layout !== 'desktop')
         : phase === 'spectate'
-          ? spectateLayout(whole, st.layout, st.settings.leftHanded)
+          ? spectateLayout(whole, st.layout, st.settings.leftHanded, vote)
           : finaleLayout(whole, st.layout !== 'desktop');
     const built = this.finale ? 'finale' : this.orbit ? 'orbit' : this.spectate ? 'spectate' : this.phone ? 'phone' : this.desktop?.kind ?? null;
     if (built !== l.kind || (l.kind === 'spectate' && !this.spectate!.fits(l))) this.build(l);

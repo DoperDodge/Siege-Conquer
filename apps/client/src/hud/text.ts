@@ -131,7 +131,7 @@ export class PixelText extends Container {
     let s = '';
     for (const seg of segments) s += seg.text;
     this.text = s;
-    this.segs = segments;
+    this.segs = segments.slice();
     this.layoutSegments(s, segments);
     return true;
   }

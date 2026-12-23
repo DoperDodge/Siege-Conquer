@@ -8,7 +8,8 @@
 //  - The camera's frame: white corner brackets round what the pixel zoom shows when you go back to it.
 //  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
 //    with an ink outline (white when selected); structures as team-colored outlines with a darker fill, a Core with a
-//    bright heart (plans and ghosts: only an outline, in a darker shade); cache / vault beacons as gold diamonds.
+//    bright heart (plans and ghosts: only an outline, in a darker shade); cache / vault beacons as gold diamonds, the zones
+//    of an Afterlife Vote as their signs (as in brmarks.ts).
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
@@ -34,6 +35,7 @@ import { blipScale } from '../game/layout';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
+import { ZoneSigns } from './brmarks';
 import { drawRing, type BlipClass, type RenderCtx } from './context';
 import { buildAreaEdges } from './overlays';
 import { stringImage } from './shapes';
@@ -103,6 +105,7 @@ export class TacticalView {
   private night = false;
   private info: unknown = null;
   private readonly blips = new Map<number, Blip>();
+  private readonly signs = new ZoneSigns();
   private edges: Int32Array = new Int32Array(0);
   private edgeVersion = -1;
   private ctx: RenderCtx | null = null;
@@ -333,6 +336,10 @@ export class TacticalView {
       this.place(this.blip('beacon', stage === 'on' && blink ? P.white : P.lavender, P.ink), Math.round(x + w / 2), Math.round(y + h / 2), bu, W, H);
     }
 
+    // Where the next cache may land, while whoever is out votes on it (docs/IDEAS.md #2): text, so as big as the HUD's.
+    const { vote } = view.you;
+    vote?.zones.forEach((z, i) => this.place(this.signs.get(vote, i), Math.round(ox + (z.x / SUB_PER_PX) * ppw), Math.round(oy + (z.y / SUB_PER_PX) * ppw), st.hudScale, W, H));
+
     // Cache / vault beacons; an inbound cache's spot flashes (§13.2).
     for (const pk of view.pickups) {
       if (!pk.beacon && !pk.relic) continue;
@@ -476,6 +483,7 @@ export class TacticalView {
     this.data = null;
     for (const b of this.blips.values()) b.tex.destroy(true);
     this.blips.clear();
+    this.signs.clear();
     this.ctx = null;
   }
 }

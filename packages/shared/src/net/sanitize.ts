@@ -241,6 +241,8 @@ function build(c: Record<string, unknown>): Command {
       return { t: 'camera', x: coord(c.x), y: coord(c.y) };
     case 'spectate':
       return { t: 'spectate', player: int(c.player, -1, 63) };
+    case 'vote':
+      return { t: 'vote', zone: int(c.zone, 0, 9) };
     case 'chat': {
       const text = cleanChat(c.text);
       if (text === null) fail();

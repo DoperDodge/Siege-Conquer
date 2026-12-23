@@ -5,12 +5,14 @@
 //   PC, iPad   down the right side: the map, money / supply / power, the list of players (keys 1 to 0)
 //   phones     the match's top row, the map and the numbers; the list opens from the name
 //   all        the bar at the bottom: ◄ (Q), whose view this is, ► (E), FOLLOW (F), MAP (M)
+//              during an Afterlife Vote (docs/IDEAS.md #2) a row for it: the zones X, Y and Z, whose names are their keys
 //
 // Places: layout.ts spectateLayout. The feeds, the banner, the status strip and the Exile's arrow are the match's own.
 import { TICK_RATE } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { SpectateView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { ZONE_NAMES } from '../game/br';
 import { firstFit } from './actions';
 import type { HudCtx } from './context';
 import { phoneClockRect, type Rect, type SpectateLayout } from './layout';
@@ -263,6 +265,76 @@ class WatchList {
   }
 }
 
+/** The vote's last seconds, in the warning colour. */
+const HURRY_SEC = 10;
+
+/** The Afterlife Vote (D-CLIENT-47): where the next cache lands, a button for each zone, how it stands and what is left. */
+class VoteRow {
+  private readonly view = new Container();
+  private readonly bg: PanelBox;
+  private readonly title = new PixelText({ color: INK.accent });
+  private readonly left = new PixelText();
+  private readonly zones: Button[];
+  private l: SpectateLayout['vote'] = null;
+  private seen: ViewSnapshot | null = null;
+
+  constructor(
+    private readonly ctx: HudCtx,
+    parent: Container,
+    touch: boolean,
+  ) {
+    this.view.eventMode = 'none';
+    parent.addChild(this.view);
+    this.bg = new PanelBox(ctx.regions, 'vote', STYLE.panel, Z_PANEL, {
+      tooltip: () => ({ title: 'AFTERLIFE VOTE', lines: [{ text: 'You are out, but not without a say: the next Orbital Cache lands in the zone with the most votes.' }] }),
+    });
+    this.title.setText('NEXT CACHE');
+    this.view.addChild(this.bg.view, this.title, this.left);
+    this.zones = [...ZONE_NAMES].map((name, zone) =>
+      ctx.button(this.view, {
+        name: `vote-${zone}`,
+        label: name,
+        font: 'header',
+        tap: () => ctx.emit({ t: 'Vote', zone }),
+        tooltip: () => (this.mine === zone ? { title: `YOUR VOTE: ZONE ${name}`, lines: [{ text: touch ? 'Again: have a look at it' : `Again (${name}): have a look at it` }] } : { title: `VOTE FOR ZONE ${name}${touch ? '' : ` (${name})`}` }),
+      }),
+    );
+  }
+
+  private get mine(): number {
+    return this.ctx.client.view?.you.vote?.mine ?? -1;
+  }
+
+  layout(l: SpectateLayout['vote']): void {
+    this.l = l;
+    this.seen = null;
+    if (!l) return;
+    const { title } = l;
+    const y = title.y + ((title.h - 17) >> 1);
+    this.title.position.set(title.x + PAD, y);
+    this.left.position.set(title.x + PAD, y + 10);
+    this.zones.forEach((b, i) => b.setRect(l.zones[i]));
+  }
+
+  /** `covered`: the phone's list lies over it. */
+  update(covered: boolean): void {
+    const v = this.ctx.client.view!;
+    const { vote } = v.you;
+    const on = !!this.l && !!vote && !covered;
+    this.view.visible = on;
+    this.bg.set(on ? this.l!.title : null);
+    this.zones.forEach((b, i) => b.setVisible(on && i < vote.zones.length));
+    if (!on || v === this.seen) return;
+    this.seen = v;
+    const sec = secondsUntil(vote.until, v.tick);
+    this.left.setText(`VOTE ${fmtClock(sec)}`, sec <= HURRY_SEC ? INK.warn : INK.text);
+    vote.zones.forEach((z, i) => {
+      this.zones[i].active = i === vote.mine;
+      this.zones[i].setBadge(z.votes ? String(z.votes) : '');
+    });
+  }
+}
+
 export class SpectateHud {
   private readonly view = new Container();
   private readonly clockBg: PanelBox;
@@ -271,6 +343,7 @@ export class SpectateHud {
   private readonly talk: Button;
   private readonly radar: Radar;
   private readonly stats: WatchStats;
+  private readonly vote: VoteRow;
   readonly list: WatchList;
   private readonly prev: Button;
   private readonly next: Button;
@@ -320,6 +393,7 @@ export class SpectateHud {
     this.radar.forceOnline = true;
     v.addChild(this.radar.view);
     this.stats = new WatchStats(ctx, v);
+    this.vote = new VoteRow(ctx, v, touch);
     this.list = new WatchList(ctx, phone);
 
     // ---- the bar ----
@@ -357,6 +431,7 @@ export class SpectateHud {
     this.talk.setRect(l.talk);
     this.radar.layout(l.minimap, STYLE.frame);
     this.stats.layout(l.stats);
+    this.vote.layout(l.vote);
     this.list.layout(l);
     this.prev.setRect(l.prev);
     this.next.setRect(l.next);
@@ -390,6 +465,7 @@ export class SpectateHud {
     this.talk.setVisible(client.transport.kind === 'remote');
     this.radar.update(now);
     this.stats.update(now);
+    this.vote.update(this.covers);
     this.follow.active = st.camera.follow;
     this.map.active = st.overlays.tactical;
     const pick = st.spectate?.pick ?? -1;

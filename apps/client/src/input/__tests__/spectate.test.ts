@@ -50,6 +50,38 @@ describe('keyboard', () => {
     }
   });
 
+  it('X, Y and Z vote on where the next cache lands while a vote is on, by the letter on the key (D-CLIENT-47)', () => {
+    const t = out();
+    const vote = (n: number) => fallen(t, 1, {}, (v) => (v.you.vote = { until: 900, zones: [1, 2, 3].slice(0, n).map((i) => ({ x: i, y: i, votes: 0 })), mine: -1 }));
+    for (const code of ['KeyX', 'KeyY', 'KeyZ']) t.key(code);
+    expect(t.take()).toEqual([]);
+    vote(3);
+    for (const code of ['KeyX', 'KeyY', 'KeyZ']) expect(t.key(code), code).toBe(true);
+    // A German keyboard has its Z where others have their Y.
+    t.key('KeyY', { key: 'z' });
+    t.key('KeyZ', { key: 'Y', shift: true });
+    expect(t.take()).toEqual([0, 1, 2, 2, 1].map((zone) => ({ t: 'Vote', zone })));
+    t.key('KeyX', { repeat: true });
+    t.key('KeyX', { ctrl: true });
+    t.key('KeyA');
+    vote(2);
+    t.key('KeyZ');
+    expect(t.take()).toEqual([]);
+    // Q and E are still there for something else.
+    t.key('KeyQ');
+    expect(t.take()).toEqual([{ t: 'Spectate', step: -1 }]);
+  });
+
+  it('while you play X, Y and Z stay what they are, vote or not', () => {
+    const f = setup();
+    const keyboard = new KeyboardAdapter(f.ctx, { aim: () => false, abortDrag: () => false });
+    const v = f.client.view!;
+    f.transport.views.emit({ ...v, tick: v.tick + 1, events: [], you: { ...v.you, vote: { until: 900, zones: [{ x: 1, y: 1, votes: 0 }], mine: -1 } } });
+    f.take();
+    keyboard.keyDown({ code: 'KeyX', key: 'x', repeat: false, shift: false, ctrl: false, alt: false, meta: false, typing: false, t: f.clock.t });
+    expect(types(f.take())).not.toContain('Vote');
+  });
+
   it('there is no ship to fly: the flight keys pan as the arrows do', () => {
     const pan = (code: string) => {
       const t = out();

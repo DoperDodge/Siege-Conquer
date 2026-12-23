@@ -2,13 +2,14 @@
 import type { SpectateView, ViewSnapshot, WatchOption } from '@fallpoint/shared/net/index';
 import type { Container } from 'pixi.js';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ZONE_NAMES } from '../../game/br';
 import { PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import { FEED_LINE_H, feedAnchors, hudCanvas, overlaps, phoneClockRect, spectateLayout, type Rect, type SpectateLayout } from '../layout';
 import { radarToWorld } from '../model';
 import type { Region } from '../regions';
 import { statusHeight } from '../status';
-import { FONT_METRICS, type PixelText } from '../text';
+import { FONT_METRICS, textWidth, type PixelText } from '../text';
 import { info, setup } from './helpers';
 
 const inside = (o: Rect, r: Rect) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
@@ -33,16 +34,17 @@ const PHONES: [string, Layout, number, number][] = [
 
 /** What is always there, but for the clock controls and CHAT: offline matches have the first, online ones the second. */
 const fixed = (l: SpectateLayout): Rect[] => [l.controls.menu, l.minimap, l.stats, l.prev, l.name, l.next, l.follow, l.map];
+const voteRow = (l: SpectateLayout): Rect[] => (l.vote ? [l.vote.title, ...l.vote.zones] : []);
 const clockAt = (l: SpectateLayout): Rect => {
   const h = (l.clock.lines - 1) * 9 + 7;
   return l.phone ? phoneClockRect({ topText: l.clock }, l.clock.w, h) : { x: l.clock.x - 4, y: l.clock.y - 3, w: l.clock.w + 8, h: h + 6 };
 };
 
-function rules(layout: Layout, W: number, H: number, leftHanded = false): string[] {
-  const l = spectateLayout(hudCanvas(W, H, 1), layout, leftHanded);
+function rules(layout: Layout, W: number, H: number, leftHanded = false, vote = false): string[] {
+  const l = spectateLayout(hudCanvas(W, H, 1), layout, leftHanded, vote);
   const C: Rect = { x: 0, y: 0, w: W, h: H };
   const clockControls = [l.controls.pause, ...l.controls.speeds];
-  const all = fixed(l);
+  const all = [...fixed(l), ...voteRow(l)];
   const bad: string[] = [];
   const rule = (ok: boolean, name: string) => ok || bad.push(name);
   rule([...all, ...clockControls, l.talk, l.list, l.clearArea, l.popupArea].every((r) => inside(C, r) && [r.x, r.y, r.w, r.h].every(Number.isInteger)), 'inside');
@@ -54,9 +56,9 @@ function rules(layout: Layout, W: number, H: number, leftHanded = false): string
   rule(l.clock.w >= 60, 'clock width');
   // Previous, name, next: left to right in both hands.
   rule(l.prev.x < l.name.x && l.name.x < l.next.x && l.name.w >= 133 && l.name.h >= 24, 'bar');
-  // The list of a full match (11 others).
+  // The list of a full match (11 others). A phone's lies over the vote.
   const rows = l.phone ? 6 * (19 + 2) - 2 + 6 : 11 * (l.rowH + 1) - 1;
-  rule(l.list.h >= rows && !hits(l.list, all), 'list');
+  rule(l.list.h >= rows && !hits(l.list, l.phone ? fixed(l) : all), 'list');
   rule(!hits(l.clearArea, all) && Math.min(l.clearArea.w, l.clearArea.h) >= 48, 'clear area');
   // Room for the ship around the camera's point; the banner's two lines keep off it and off the panels.
   const { x, y } = l.focus;
@@ -78,6 +80,7 @@ function rules(layout: Layout, W: number, H: number, leftHanded = false): string
         const chatTop = p.chat.y - (p.chat.maxLines - 1) * FEED_LINE_H;
         boxes.push({ x: p.chat.align === 'right' ? p.chat.x - p.chat.w! : p.chat.x, y: chatTop, w: p.chat.w!, h: p.chat.maxLines * FEED_LINE_H - 2 });
         const at = `${n} rows, ${alerts} alerts, ${feed} feed lines`;
+        rule(!overlaps(boxes[boxes.length - 1], banner), `chat over the banner: ${at}`);
         rule(boxes.every((b) => inside(C, b) && !hits(b, [...all, ...clockControls, l.talk])), `messages over the HUD: ${at}`);
         rule(!boxes.some((b, i) => hits(b, boxes.slice(i + 1))), `messages apart: ${at}`);
       }
@@ -92,6 +95,21 @@ describe('layout', () => {
       expect(rules(layout, W, H)).toEqual([]);
       if (layout === 'phone') expect(rules(layout, W, H, true)).toEqual([]);
     });
+    it(`${name} ${W}×${H}: the vote has room too, and only the chat makes way (D-CLIENT-47)`, () => {
+      for (const lh of layout === 'phone' ? [false, true] : [false]) {
+        expect(rules(layout, W, H, lh, true)).toEqual([]);
+        const [a, b] = [false, true].map((vote) => spectateLayout(hudCanvas(W, H, 1), layout, lh, vote));
+        expect(a.vote).toBeNull();
+        expect({ ...b, vote: null, chat: a.chat, clearArea: a.clearArea }).toEqual(a);
+        const { title, zones } = b.vote!;
+        // X, Y, Z from left to right in either hand, as big as the bar's buttons, with the title beside them.
+        expect(zones).toHaveLength(ZONE_NAMES.length);
+        expect(zones.every((z, i) => z.y === title.y && z.h === b.name.h && z.w >= 30 && (!i || z.x > zones[i - 1].x))).toBe(true);
+        expect(title.x < zones[0].x).toBe(!lh);
+        expect(title.w).toBeGreaterThanOrEqual(textWidth('NEXT CACHE') + 8);
+        expect(b.chat.maxLines).toBeGreaterThanOrEqual(3);
+      }
+    });
   }
 
   it('every canvas a phone can have', () => {
@@ -99,7 +117,7 @@ describe('layout', () => {
     const sweep = (w0: number, w1: number, heights: (W: number) => [number, number]) => {
       for (let W = w0; W <= w1; W += 3) {
         const [h0, h1] = heights(W);
-        for (let H = Math.ceil(h0); H <= h1; H += 5) for (const r of rules('phone', W, H)) bad.push(`${W}x${H}: ${r}`);
+        for (let H = Math.ceil(h0); H <= h1; H += 5) for (const vote of [false, true]) for (const r of rules('phone', W, H, false, vote)) bad.push(`${W}x${H}${vote ? ' vote' : ''}: ${r}`);
       }
     };
     sweep(362, 640, (W) => [PHONE_MIN_SHORT, Math.min(290, (W * 9) / 16)]);
@@ -129,6 +147,9 @@ type Setup = ReturnType<typeof setup>;
 
 const LONG = 'WWWWWWWWWWWWWWWW';
 const at = (behind = 0): WatchOption[] => [{ player: 1, behind: 0 }, ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((player) => ({ player, behind }))];
+
+/** A vote that closes at `until`, with this many votes for each zone and yours for `mine`. */
+const vote = (until: number, votes: number[], mine = -1) => ({ until, zones: votes.map((n, i) => ({ x: (i + 1) * 40960, y: 81920, votes: n })), mine });
 
 /** A match of twelve; you came last and watch `pid` (0 = your own view still runs on). */
 function out(s: Setup, pid: number, o: Partial<SpectateView> = {}, more: (v: ViewSnapshot) => void = () => {}): void {
@@ -274,10 +295,11 @@ describe('the screen', () => {
   it('every text stays on the screen and off its neighbours, with the longest there are', () => {
     for (const [layout, w, h, scale] of SCREENS) {
       const s = setup(layout, w, h, 1, scale);
-      for (const [pid, behind, until] of [[0, 0, 100], [1, 0, 0], [2, 2400, 0]] as const) {
+      for (const [pid, behind, until, ballot] of [[0, 0, 100, false], [1, 0, 0, false], [2, 2400, 0, false], [1, 0, 0, true]] as const) {
         out(s, pid, { behind, until, options: at(2400).map((o) => (o.player === 1 && pid === 0 ? { ...o, player: 2 } : o)) }, (v) => {
           v.matchSec = 3599;
           v.you = { ...v.you, cash: 1_234_567_000, cashRate: 1_234_000, supply: { used: 200, cap: 200 }, coreTier: 3, locatorNextTick: v.tick + 9000 };
+          if (ballot) v.you.vote = vote(v.tick + 800, [11, 10, 88], 1);
         });
         const list = texts(s).filter((t) => t.text !== ' ');
         const { W, H } = s.hud.layout!.canvas;
@@ -297,6 +319,72 @@ describe('the screen', () => {
       expect(s.history).toEqual([{ t: 'Spectate', step: -1 }, { t: 'Spectate', step: 1 }, { t: 'CameraFollow' }, { t: 'ToggleOverlay', overlay: 'tactical' }]);
       s.hud.destroy();
     }
+  });
+
+  describe('the Afterlife Vote (docs/IDEAS.md #2, D-CLIENT-47)', () => {
+    const names = ['X', 'Y', 'Z'];
+    const lit = (s: Setup) => names.map((_, i) => s.hud.ctx.buttons.find((b) => b.region.name === `vote-${i}`)!.active);
+    /** What stands in the row, left to right. */
+    const row = (s: Setup) => {
+      const l = watched(s).vote;
+      if (!l) return null;
+      const says = (r: Rect) => texts(s).filter((t) => t.text !== ' ' && inside(r, t.r)).map((t) => t.text);
+      return [says(l.title), ...l.zones.map(says)];
+    };
+
+    it('asks where the next cache is to land, with a button for each zone and its votes, on every device', () => {
+      for (const [layout, w, h, scale] of SCREENS) {
+        const s = setup(layout, w, h, 1, scale);
+        out(s, 1);
+        expect(row(s)).toBeNull();
+        out(s, 1, {}, (v) => (v.you.vote = vote(v.tick + 640, [0, 0, 0])));
+        expect(row(s)).toEqual([['NEXT CACHE', 'VOTE 0:32'], ['X'], ['Y'], ['Z']]);
+        expect(lit(s)).toEqual([false, false, false]);
+        s.history.length = 0;
+        s.t.sent.length = 0;
+        for (const i of [0, 1, 2]) press(s, `vote-${i}`, layout === 'desktop' ? {} : touch);
+        expect(s.history).toEqual([0, 1, 2].map((zone) => ({ t: 'Vote', zone })));
+        expect(s.t.sent.filter((c) => c.t !== 'camera')).toEqual([0, 1, 2].map((zone) => ({ t: 'vote', zone })));
+        out(s, 1, {}, (v) => (v.you.vote = vote(v.tick + 100, [0, 12, 1], 1)));
+        expect(row(s)).toEqual([['NEXT CACHE', 'VOTE 0:05'], ['X'], ['Y', '12'], ['Z', '1']]);
+        expect(lit(s)).toEqual([false, true, false]);
+        out(s, 1, {}, (v) => (v.you.vote = null));
+        expect(row(s)).toBeNull();
+        expect(names.map((_, i) => region(s, `vote-${i}`).active)).toEqual([false, false, false]);
+        s.hud.destroy();
+      }
+    });
+
+    it('while your own view still runs on, too; and only as many zones as there are', () => {
+      const s = setup('phone', 1170, 1990, 1, 5);
+      out(s, 0, { until: 100 }, (v) => (v.you.vote = vote(v.tick + 640, [0, 1])));
+      expect(row(s)).toEqual([['NEXT CACHE', 'VOTE 0:32'], ['X'], ['Y', '1'], []]);
+      expect(names.map((_, i) => region(s, `vote-${i}`).active)).toEqual([true, true, false]);
+      s.hud.destroy();
+    });
+
+    it('those who are still in have no row', () => {
+      const s = setup('desktop', 1920, 1080, 1, 3);
+      const v = s.client.view!;
+      s.t.views.emit({ ...v, tick: v.tick + 1, events: [], fog: null, you: { ...v.you, vote: vote(v.tick + 640, [0, 0, 0]) } } as unknown as ViewSnapshot);
+      s.frame(0);
+      expect(s.hud.layout!.kind).toBe('desktop');
+      expect(says(s, 'NEXT CACHE')).toBe(false);
+      s.hud.destroy();
+    });
+
+    it('a phone’s list of players lies over it', () => {
+      const s = setup('phone', 2250, 985, 1, 5);
+      out(s, 1, {}, (v) => (v.you.vote = vote(v.tick + 640, [0, 0, 0])));
+      press(s, 'watching', touch);
+      s.frame(0);
+      expect(says(s, 'NEXT CACHE')).toBe(false);
+      expect(region(s, 'vote-0').active).toBe(false);
+      press(s, 'watching', touch);
+      s.frame(0);
+      expect(says(s, 'NEXT CACHE')).toBe(true);
+      s.hud.destroy();
+    });
   });
 
   describe('the list of players', () => {

@@ -117,6 +117,8 @@ export interface KillFeedEntry {
   placement?: number;
   /** A connection change of `victim` (§22.4: LINK LOST / back / Caretaker / Abandoned) instead of a kill. */
   presence?: 'online' | 'offline' | 'caretaker' | 'abandoned';
+  /** The Afterlife Vote instead of a kill: it is on (zone −1), or the zone it chose and how many voted. */
+  vote?: { zone: number; votes: number };
   time: number;
 }
 

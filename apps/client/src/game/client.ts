@@ -499,6 +499,10 @@ export class GameClient {
           if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
         }
         break;
+      case 'vote':
+        st.killFeed.push({ killer: -1, victim: -1, what: 'vote', big: true, vote: { zone: e.zone, votes: e.votes }, time: now });
+        if (st.killFeed.length > KILL_FEED_MAX) st.killFeed.shift();
+        break;
       case 'chat':
         st.chat.push({ from: e.from, text: e.text, team: e.team, time: now });
         if (st.chat.length > CHAT_MAX) st.chat.shift();

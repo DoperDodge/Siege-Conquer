@@ -32,6 +32,8 @@ import {
   worldToRadar,
   type SelectionEntry,
 } from '../model';
+import { FEED_MIN_W } from '../layout';
+import { textWidth } from '../text';
 
 function buildable(o: Partial<BuildableView> & { id: string }): BuildableView {
   return { kind: 'unit', tab: 'INF', cat: 'infantry', cost: { cash: 100 }, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0, ...o } as BuildableView;
@@ -292,6 +294,14 @@ describe('kill feed lines (§13.10)', () => {
       { text: 'FOE', player: 1 },
       { text: ': DOUBLE KILL', player: -1 },
     ]);
+  });
+  it('the Afterlife Vote: that it is on, then the zone it chose (D-CLIENT-47)', () => {
+    const line = (zone: number, votes: number) => killFeedSegments({ killer: -1, victim: -1, what: 'vote', vote: { zone, votes } }, name, thing);
+    expect(line(-1, 0)).toEqual([{ text: 'THE FALLEN VOTE: X, Y OR Z', player: -1 }]);
+    expect(line(1, 2)).toEqual([{ text: 'THE FALLEN CHOSE ZONE Y', player: -1 }]);
+    expect(line(0, 0)).toEqual([{ text: 'NOBODY VOTED: ZONE X', player: -1 }]);
+    // It has no names to shorten: it must fit a phone's line as it is.
+    for (const s of [line(-1, 0), line(1, 2), line(0, 0)]) expect(textWidth(s[0].text)).toBeLessThanOrEqual(FEED_MIN_W);
   });
   it('Most Wanted and Exile lines (§13.5, §13.6) read as sentences, not "X → Y\'S THING"', () => {
     const wanted = killFeedSegments({ killer: -1, victim: 1, what: 'most_wanted' }, name, thing);

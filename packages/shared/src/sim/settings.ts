@@ -22,6 +22,8 @@ export interface LobbySettings {
   medals: boolean;
   /** Overcharge Surges at Derricks (docs/IDEAS.md #1). */
   surges: boolean;
+  /** Those who are out vote on where the next Orbital Cache lands (docs/IDEAS.md #2). */
+  afterlifeVote: boolean;
   dropIntel: 'hidden' | 'flares' | 'full';
   uniqueFactions: boolean;
   fog: 'standard' | 'explored' | 'off';
@@ -58,6 +60,7 @@ export function defaultSettings(overrides: Partial<LobbySettings> = {}): LobbySe
     battleSmoke: true,
     medals: true,
     surges: true,
+    afterlifeVote: true,
     dropIntel: 'hidden',
     uniqueFactions: false,
     fog: 'standard',

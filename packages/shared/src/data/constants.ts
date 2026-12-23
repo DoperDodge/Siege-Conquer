@@ -422,6 +422,8 @@ export const CACHES = {
   impactRadius: 1.5,
   starfallBonus: 1.25,
   starfallEarlySec: 30,
+  /** Afterlife Vote (EXT, docs/IDEAS.md #2, D-BR-34): opens this long before a wave is announced, on this many zones. */
+  vote: { sec: 40, zones: 3 },
 };
 export const RELICS_MAX_HELD = 2;
 /** Relic Sites (§13.3): ~1,500 HP of Sentinels (3 × 500) on posts this far from the site's center; re-arm 8 min after clearing. */

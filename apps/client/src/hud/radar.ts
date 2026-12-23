@@ -5,8 +5,8 @@
 // radar is on-palette by construction:
 //  - base layer (terrain/ore colours, fog: explored = FOG_LUT darkening, shroud = ink) rebuilt when the
 //    fog or terrain version changes (throttled);
-//  - composite (base + structures, last-known ghosts (dithered), unit blips, commander, caches, Locator
-//    pings, your Relaunch's landing spot, alert/ping flashes) rebuilt at ~6 Hz and uploaded as one texture;
+//  - composite (base + structures, last-known ghosts (dithered), unit blips, commander, caches, the zones of an Afterlife
+//    Vote, Locator pings, your Relaunch's landing spot, alert/ping flashes) rebuilt at ~6 Hz and uploaded as one texture;
 //  - camera rectangle as four 1-px solids (moves every frame for free).
 // §18.3: the radar needs a powered Comms Array; without one (or when its Grid is under 100%) it shows
 // palette-cycled static noise; when it comes online a short scanline boot-up plays.
@@ -15,7 +15,7 @@ import { FOG_LUT, P, PALETTE_RGBA32, type RampDef } from '@fallpoint/shared/data
 import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { rampOf } from '../assets/art';
-import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
+import { ZONE_GLYPHS, cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage, zoneColor } from '../game/br';
 import { pixelFrame, screenFrame } from '../game/camera';
 import type { GameClient } from '../game/client';
 import { lookOnly, mapStill } from '../game/state';
@@ -281,6 +281,17 @@ export class Radar {
         this.fill(x, y, x + 1, y + 1, idx);
       } else this.plot(x, y, u.owner === c.me ? r.indices[3] : r.indices[2]);
     }
+    // Where the next cache may land, while whoever is out votes on it (docs/IDEAS.md #2): each zone's letter on ink.
+    const { vote } = v.you;
+    vote?.zones.forEach((z, i) => {
+      const x = Math.floor(z.x / tpx);
+      const y = Math.floor(z.y / tpx);
+      this.fill(x - 2, y - 3, x + 2, y + 3, P.ink);
+      const color = zoneColor(vote, i);
+      ZONE_GLYPHS[i].forEach((row, dy) => {
+        for (let dx = 0; dx < row.length; dx++) if (row[dx] === '#') this.plot(x - 1 + dx, y - 2 + dy, color);
+      });
+    });
     // Caches / relics (beacons) blink yellow; an inbound cache's spot flashes white and yellow (§13.2).
     for (const p of v.pickups) {
       if (!p.beacon && !p.relic) continue;
