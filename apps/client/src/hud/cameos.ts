@@ -246,6 +246,11 @@ export class CameoGrid {
     this.region.set(spec.x, spec.y, spec.cols * (spec.cellW + spec.gap) - spec.gap, spec.rows * (spec.cellH + spec.gap) - spec.gap);
   }
 
+  setVisible(on: boolean): void {
+    this.view.visible = on;
+    this.region.active = on;
+  }
+
   get visibleRows(): number {
     return this.spec.rows;
   }

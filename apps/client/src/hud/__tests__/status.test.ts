@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { hudScaleFor } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import type { HudImpl } from '../index';
-import { STATUS_W, overlaps, staticRects, viewFocus, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
+import { STATUS_W, mapView, overlaps, staticRects, viewFocus, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
 import { alertText, radarToWorld } from '../model';
 import { INK } from '../panel';
 import { entitySpec } from '../popups';
@@ -467,6 +467,27 @@ describe('SPC tab light', () => {
 });
 
 describe('radar', () => {
+  it('shows the frame of the Tactical View while the whole map is on screen (D-CLIENT-46)', () => {
+    const f = open('desktop', 1920, 1080, 1);
+    const { camera } = f.state;
+    const { mapW, mapH } = f.client.info!;
+    camera.x = camera.y = 500;
+    camera.lastZoom = 4;
+    const sides = () => {
+      f.frame();
+      return f.hud['desktop']!.sidebar['radar']['cam'].sides.map((s) => [s.x, s.y, s.width, s.height]);
+    };
+    const { screen, focus, hudScale, layout } = f.state;
+    f.state.focus = focus ?? viewFocus({ screenW: screen.w, screenH: screen.h, hudScale, layout, leftHanded: false });
+    camera.zoom = 4;
+    const close = sides();
+    camera.zoom = 0;
+    camera.map = mapView({ screenW: screen.w, screenH: screen.h, hudScale, layout, leftHanded: false }, mapW, mapH);
+    camera.tacticalPx = camera.map.k;
+    expect(camera.map.still).toBe(true);
+    expect(sides()).toEqual(close);
+  });
+
   it('frames the map on screen: centred on the camera, without what the sidebar hides', () => {
     for (const layout of ['desktop', 'tablet'] as const) {
       const f = open(layout, 1920, 1080, 1);

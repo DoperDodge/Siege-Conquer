@@ -183,24 +183,30 @@ export const RING_TEX_MAX_R = 160;
 /** Ring textures kept beyond this count are freed once unused for a while (never during the frame using them). */
 const RING_CACHE_SOFT_MAX = 64;
 
-/** A ring of any size around (cx, cy), only what lies in `box`: a cached texture, or points if it is too big for one. */
-export function drawRing(ctx: RenderCtx, layer: SpriteLayer, cx: number, cy: number, r: number, color: number, dotted: boolean, box: { x0: number; y0: number; x1: number; y1: number }): void {
-  r = Math.round(r);
-  cx = Math.round(cx);
-  cy = Math.round(cy);
-  if (r <= 0 || cx + r < box.x0 || cx - r > box.x1 || cy + r < box.y0 || cy - r > box.y1) return;
-  if (r <= RING_TEX_MAX_R) {
-    layer.tex(ctx.rings.get(r, color, dotted), cx - r, cy - r);
+/**
+ * A ring of any size around (cx, cy), only what lies in `box` (x1 / y1 exclusive): a cached texture, or points if it is
+ * too big for one or, with `cut`, reaches out of the box. (Without it, `box` only saves work: it lies off screen.)
+ * `px` is the size of its own pixels.
+ */
+export function drawRing(ctx: RenderCtx, layer: SpriteLayer, cx: number, cy: number, r: number, color: number, dotted: boolean, box: { x0: number; y0: number; x1: number; y1: number }, cut = false, px = 1): void {
+  if (Math.round(r) <= 0) return;
+  const n = Math.max(1, Math.round(r / px));
+  r = n * px;
+  cx = Math.round(cx) - (px >> 1);
+  cy = Math.round(cy) - (px >> 1);
+  if (cx + r < box.x0 || cx - r > box.x1 || cy + r < box.y0 || cy - r > box.y1) return;
+  if (n <= RING_TEX_MAX_R && !(cut && (cx - r < box.x0 || cx + r + px > box.x1 || cy - r < box.y0 || cy + r + px > box.y1))) {
+    layer.tex(ctx.rings.get(n, color, dotted), cx - r, cy - r, px, px);
     return;
   }
-  const o = circleOutline(r);
+  const o = circleOutline(n);
   const t = ctx.swatch.get(color);
   for (let k = 0; k < o.length; k += 2) {
     if (dotted && (k >> 1) % 2 === 1) continue;
-    const x = cx + o[k];
-    const y = cy + o[k + 1];
-    if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) continue;
-    layer.tex(t, x, y);
+    const x = cx + o[k] * px;
+    const y = cy + o[k + 1] * px;
+    if (x < box.x0 || x + px > box.x1 || y < box.y0 || y + px > box.y1) continue;
+    layer.tex(t, x, y, px, px);
   }
 }
 

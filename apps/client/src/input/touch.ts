@@ -1,8 +1,8 @@
 // Touch adapter (§17.3 tablet, §17.4 phone) and, with `pencil`, the Apple Pencil adapter (§17.3).
 // Owns the gesture recognizer (gestures.ts) and the gestures both layouts share:
-//  - one-finger drag pans the camera (Pan in world px, so the map stays under the finger);
-//  - pinch zooms by integer steps anchored at the fingers, pinching out past zoom 1 enters Tactical
-//    View (§18.6), and moving both fingers pans;
+//  - one-finger drag pans the camera (dragPan: the map stays under the finger);
+//  - pinch zooms by integer steps anchored at the fingers, and moving both fingers pans. Pinching out past zoom 1 enters
+//    the Tactical View (§18.6); spreading there goes back in at once, at the zoom you played at (D-CLIENT-46);
 //  - two-finger tap = Cancel (placement / mode / chat), or deselect when there is nothing to cancel;
 //  - the floating joystick (Settings.touchFlight 'joystick'): a plain drag that starts in the
 //    joystick half of the screen flies the commander; that finger then leaves the recognizer so the
@@ -16,8 +16,9 @@
 //
 // Pencil: its own recognizer and schemes, so a finger can pan while the Pencil selects. Every Pencil
 // drag is a "long" drag (box select, or a line at once while placing); lines and picks are precise.
-import { flightMode, lookOnly } from '../game/state';
-import { goThere, hasSomethingToCancel, type InputContext, type Mods, type PointerAdapter, type PointerIn } from './context';
+import { ZOOM_MIN, ZOOM_TACTICAL } from '../game/layout';
+import { flightMode, lookOnly, mapStill } from '../game/state';
+import { dragPan, goThere, hasSomethingToCancel, type InputContext, type Mods, type PointerAdapter, type PointerIn } from './context';
 import { GestureRecognizer, gestureConfig, pinchZoomLevel, type GestureHandler } from './gestures';
 import type { HoverTracker } from './hover';
 import { Joystick, inJoystickZone } from './joystick';
@@ -39,7 +40,14 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   private schemeDrag = false;
   /** This gesture's press closed the info card: its tap does nothing else. */
   private swallowTap = false;
+  /** Where the pinch counts from: a zoom, and how far apart the fingers were then (of the distance they started at). */
   private pinchZoom0 = 1;
+  private pinchRatio0 = 1;
+  /** This pinch leapt out of the Tactical View (> 0) or into it (< 0). */
+  private pinchLeap = 0;
+  /** How far the middle of the two fingers has gone over a map that stands still, and so stayed behind. */
+  private pinchDx = 0;
+  private pinchDy = 0;
   private readonly mods: Mods = { shift: false, ctrl: false, alt: false };
 
   constructor(
@@ -163,7 +171,7 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   dragMove(x: number, y: number, dx: number, dy: number): void {
     if (this.schemeDrag) return this.scheme.dragMove(x, y);
-    if (this.panning) this.pan(dx, dy);
+    if (this.panning) dragPan(this.ctx, dx, dy);
   }
 
   dragEnd(x: number, y: number): void {
@@ -178,13 +186,39 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
 
   pinchStart(): void {
     this.pinchZoom0 = this.ctx.st.camera.zoom;
+    this.pinchRatio0 = 1;
+    this.pinchLeap = this.pinchDx = this.pinchDy = 0;
   }
 
   pinchMove(ratio: number, cx: number, cy: number, dcx: number, dcy: number): void {
-    if (dcx || dcy) this.pan(dcx, dcy);
-    const z0 = this.ctx.st.camera.zoom;
-    const z = pinchZoomLevel(this.pinchZoom0, ratio, z0);
-    if (z !== z0) this.ctx.emit({ t: 'Zoom', delta: z - z0, anchorX: cx, anchorY: cy });
+    const cam = this.ctx.st.camera;
+    if (mapStill(this.ctx.st)) {
+      this.pinchDx += dcx;
+      this.pinchDy += dcy;
+    } else dragPan(this.ctx, dcx, dcy);
+    const z0 = cam.zoom;
+    // Out of the Tactical View or into it is a leap, however far the same fingers go on that way: they count again from
+    // where they turn back.
+    if (this.pinchLeap * (ratio - this.pinchRatio0) > 0) this.pinchRatio0 = ratio;
+    let z = pinchZoomLevel(this.pinchZoom0, ratio / this.pinchRatio0, z0);
+    if (z === z0) return;
+    if (z0 !== ZOOM_TACTICAL) this.ctx.emit({ t: 'Zoom', delta: z - z0, anchorX: cx, anchorY: cy });
+    else {
+      z = Math.max(ZOOM_MIN, cam.lastZoom);
+      // The pinch that led out to the map leads back to where it came from. Any other goes in where the fingers came
+      // down, and that place stays between them.
+      if (this.pinchLeap < 0) this.ctx.emit({ t: 'Zoom', delta: z });
+      else {
+        this.ctx.emit({ t: 'Zoom', delta: z, anchorX: cx - this.pinchDx, anchorY: cy - this.pinchDy });
+        dragPan(this.ctx, this.pinchDx, this.pinchDy);
+      }
+      this.pinchDx = this.pinchDy = 0;
+    }
+    if (z0 === ZOOM_TACTICAL || z === ZOOM_TACTICAL) {
+      this.pinchZoom0 = z;
+      this.pinchRatio0 = ratio;
+      this.pinchLeap = z - z0;
+    }
   }
 
   pinchEnd(): void {}
@@ -200,12 +234,6 @@ export class TouchAdapter implements PointerAdapter, GestureHandler {
   }
 
   // ------------------------------------------------------------------------------------------ internals
-  /** Move the camera so the map follows a finger that moved by (dx, dy) screen px. */
-  private pan(dx: number, dy: number): void {
-    const s = this.ctx.scale();
-    this.ctx.emit({ t: 'Pan', dx: -dx / s, dy: -dy / s });
-  }
-
   private endJoystick(): void {
     this.joyId = -1;
     this.joystick.end();

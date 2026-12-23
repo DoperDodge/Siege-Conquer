@@ -2,11 +2,13 @@
 // the floating joystick and the Pencil. The real GameController runs on the intents so placement
 // ghosts, selection and camera changes can be checked end to end.
 import { describe, expect, it } from 'vitest';
+import { ZOOM_STAY_MS } from '../../game/controller';
 import type { Intent } from '../../game/intents';
+import { ZOOM_TACTICAL } from '../../game/layout';
 import { HoverTracker } from '../hover';
 import { PencilAdapter } from '../pencil';
 import { TouchAdapter } from '../touch';
-import { BARRACKS, ENEMY, HARVESTER, PLAN, RIFLE_A, RIFLE_B, setup, types, type FixtureOptions } from './helpers';
+import { BARRACKS, ENEMY, HARVESTER, PLAN, RIFLE_A, RIFLE_B, openMap, setup, types, type FixtureOptions } from './helpers';
 import type { PointerKind } from '../context';
 
 function rig(o: FixtureOptions = {}, kind: PointerKind = 'touch') {
@@ -431,6 +433,116 @@ describe('phone (§17.4)', () => {
       { t: 'plan_remove', ids: [PLAN] },
       { t: 'sell', ids: [BARRACKS] },
     ]);
+  });
+});
+
+describe('over the whole map: the Tactical View (D-CLIENT-46)', () => {
+  const over = (layout: 'tablet' | 'phone', size?: number) => {
+    const t = rig({ layout, zoom: 4 });
+    t.client.intents.emit({ t: 'PanTo', x: 500, y: 400 });
+    openMap(t, size);
+    return t;
+  };
+  /** Two fingers `d` px apart, side by side round (x, y). */
+  const spread = (t: ReturnType<typeof rig>, x: number, y: number, d: number) => {
+    t.move(1, x - d / 2, y);
+    t.move(2, x + d / 2, y);
+    t.wait(16);
+    return t.st.camera.zoom;
+  };
+  const twoDown = (t: ReturnType<typeof rig>, x: number, y: number, d: number) => {
+    t.down(1, x - d / 2, y);
+    t.down(2, x + d / 2, y);
+    t.wait(16);
+  };
+
+  for (const layout of ['tablet', 'phone'] as const) {
+    it(`${layout}: a drag takes the frame along, and moves a map that is too big for the screen as ever`, () => {
+      for (const [size, way] of [[64, 1], [500, -1]]) {
+        const t = over(layout, size);
+        expect(t.st.camera.map!.still).toBe(way > 0);
+        const { x, y, tacticalPx } = t.st.camera;
+        t.drag(600, 300, 648, 324);
+        expect(Math.abs(t.st.camera.x - (x + (way * 48 * 16) / tacticalPx))).toBeLessThanOrEqual(1);
+        expect(Math.abs(t.st.camera.y - (y + (way * 24 * 16) / tacticalPx))).toBeLessThanOrEqual(1);
+      }
+    });
+
+    it(`${layout}: spreading two fingers goes in at once where they are, at the zoom you played at`, () => {
+      const t = over(layout);
+      // Far from the camera's frame.
+      const p = t.toScreen(800, 700);
+      twoDown(t, p.x, p.y, 100);
+      expect(spread(t, p.x, p.y, 140)).toBe(ZOOM_TACTICAL);
+      expect(spread(t, p.x, p.y, 180)).toBe(4);
+      const zooms = t.only('Zoom', t.take());
+      expect(zooms.map((z) => z.delta)).toEqual([4]);
+      const { anchorX, anchorY } = zooms[0] as { anchorX: number; anchorY: number };
+      expect([Math.abs(anchorX - p.x) <= 10, anchorY]).toEqual([true, p.y]);
+      // The place that was between the fingers then is between them now.
+      const w = t.world(p.x, p.y);
+      expect([Math.abs(w.x - 800) <= 1, Math.abs(w.y - 700) <= 1]).toEqual([true, true]);
+      // However wide they go on to spread, that is the zoom; together again they zoom out from there, step by step.
+      for (const d of [220, 300, 400]) expect(spread(t, p.x, p.y, d), `${d}`).toBe(4);
+      const u = t.world(p.x, p.y);
+      expect([Math.abs(u.x - w.x) <= 1, Math.abs(u.y - w.y) <= 1]).toEqual([true, true]);
+      expect(spread(t, p.x, p.y, 340)).toBe(4);
+      expect(spread(t, p.x, p.y, 310)).toBe(3);
+      // The next two fingers zoom in as usual.
+      t.up(1, p.x - 155, p.y);
+      t.up(2, p.x + 155, p.y);
+      twoDown(t, p.x, p.y, 100);
+      expect(spread(t, p.x, p.y, 126)).toBe(4);
+      expect(spread(t, p.x, p.y, 165)).toBe(5);
+    });
+  }
+
+  it('what was between two fingers when they came down stays between them, also if only one of them moves', () => {
+    for (const size of [64, 500]) {
+      const t = over('phone', size);
+      const p = t.toScreen(...(size === 64 ? [800, 700] : [1500, 900]) as [number, number]);
+      const at = t.world(p.x, p.y);
+      twoDown(t, p.x, p.y, 100);
+      for (let d = 110; d <= 200; d += 10) t.move(2, p.x - 50 + d, p.y + (d - 100) / 5);
+      expect(t.st.camera.zoom).toBe(4);
+      const w = t.world(p.x + 50, p.y + 10);
+      expect([Math.abs(w.x - at.x) <= 2, Math.abs(w.y - at.y) <= 2], `${size}`).toEqual([true, true]);
+    }
+  });
+
+  it('the pinch that led out to the map leads back to where it came from', () => {
+    for (const layout of ['tablet', 'phone'] as const) {
+      const t = rig({ layout, zoom: 4 });
+      t.client.intents.emit({ t: 'PanTo', x: 500, y: 400 });
+      t.wait(ZOOM_STAY_MS);
+      t.ctl!.update(t.clock.t, 16);
+      twoDown(t, 900, 200, 600);
+      for (let d = 590; d >= 60; d -= 10) spread(t, 900, 200, d);
+      expect(t.st.camera.zoom, layout).toBe(ZOOM_TACTICAL);
+      for (let d = 70; d <= 110; d += 10) spread(t, 900, 200, d);
+      expect(t.st.camera.zoom, layout).toBe(4);
+      // Give or take the wobble of fingers that move one after the other.
+      expect([Math.abs(t.st.camera.x - 500) <= 8, Math.abs(t.st.camera.y - 400) <= 8], layout).toEqual([true, true]);
+    }
+  });
+
+  it('one pinch goes out to the map and back in, without flickering between the two', () => {
+    const t = rig({ layout: 'phone', zoom: 4 });
+    twoDown(t, 600, 300, 600);
+    expect(spread(t, 600, 300, 90)).toBe(ZOOM_TACTICAL);
+    // Back in from where the fingers turn, however close together that is.
+    for (const d of [60, 40, 50, 58]) expect(spread(t, 600, 300, d), `${d}`).toBe(ZOOM_TACTICAL);
+    expect(spread(t, 600, 300, 64)).toBe(4);
+    for (const d of [60, 64, 90, 85]) expect(spread(t, 600, 300, d), `${d}`).toBe(4);
+  });
+
+  it('two fingers that only move leave the map and its frame alone', () => {
+    for (const [size, moves] of [[64, false], [500, true]] as const) {
+      const t = over('phone', size);
+      twoDown(t, 600, 300, 200);
+      for (let k = 1; k <= 4; k++) spread(t, 600 + 20 * k, 300, 200);
+      expect(t.only('Pan', t.take()).length > 0).toBe(moves);
+    }
   });
 });
 

@@ -8,16 +8,18 @@
 //   → SetMode sell, Rotate, ToggleDiagonal, CancelPlans, QueuePause plans, SetMode command, ConfirmPlans;
 //   cash + income and a compact power bar under them; a compact command card (bottom centre) while own
 //   units are selected or command mode is on. Settings.leftHanded mirrors everything (layout.ts).
+//   Over the whole map (Tactical View, D-CLIENT-46; two fingers together, or TACTICAL beside the full map) the build
+//   panel and the minimap are away, and [×] leads back.
 import { relicDef } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
-import type { BuildableView } from '@fallpoint/shared/net/index';
+import type { BuildableView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { selectionActions, type SelAction } from '../game/actions';
 import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText, powerRowTexts } from './cameos';
 import { defName, type HudCtx } from './context';
-import { TABS, clampScroll, maxScroll, phoneClockRect, phoneCommandRect, rowRects, type PhoneLayout, type Rect } from './layout';
+import { TABS, clampScroll, maxScroll, phoneClockRect, phoneCommandRect, phoneCountAt, rowRects, type PhoneLayout, type Rect } from './layout';
 import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE, Solid, drawPanel } from './panel';
@@ -46,12 +48,15 @@ export class PhoneHud {
   private readonly relic: Button;
   private readonly clock: ClockControls;
   private readonly minimap: Radar;
+  /** Back from the whole map. */
+  private readonly mapClose: Button;
   // ---- popups ----
   private popup: Popup = 'none';
   private readonly scrim: Region;
   private readonly shade = new Sprite();
   private readonly fullMap: Radar;
   private readonly fullClose: Button;
+  private readonly fullOpen: Button;
   private readonly relicBg: PanelBox;
   private readonly relicSlots: Button[];
   // ---- build panel ----
@@ -96,6 +101,8 @@ export class PhoneHud {
   private readonly cardButtons: Button[];
   private readonly cardCount = new PixelText({ color: INK.white, shadow: P.ink });
   private cardKey = -1;
+  /** Between the count and its word: a space, or a new line beside the card. */
+  private cardGap = ' ';
   private readonly relicKeys: (string | null | undefined)[] = [undefined, undefined];
   // Own-unit count of the selection, recomputed only when the selection or the snapshot changes.
   private selFor: unknown = null;
@@ -132,6 +139,7 @@ export class PhoneHud {
       longPress: (x, y) => ctx.emit({ t: 'Ping', x, y }),
     });
     v.addChild(this.minimap.view);
+    this.mapClose = ctx.button(v, { name: 'map-close', icon: hudIcon('cross'), tap: () => ctx.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: false }) });
 
     // ---- build panel ----
     this.tabsBg = new PanelBox(ctx.regions, 'category-tabs', STYLE.panel);
@@ -222,6 +230,8 @@ export class PhoneHud {
     this.fullMap.setVisible(false);
     pop.addChild(this.fullMap.view);
     this.fullClose = ctx.button(pop, { name: 'full-map-close', icon: hudIcon('cross'), z: Z_POPUP_BUTTON, tap: () => this.toggle('none') });
+    // Over the whole map this popup closes by itself (layout).
+    this.fullOpen = ctx.button(pop, { name: 'full-map-open', label: 'TACTICAL', z: Z_POPUP_BUTTON, tap: () => ctx.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: true }) });
     this.relicBg = new PanelBox(ctx.regions, 'relic-menu', STYLE.panel, Z_POPUP);
     pop.addChild(this.relicBg.view);
     this.relicSlots = [0, 1].map((slot) =>
@@ -254,14 +264,19 @@ export class PhoneHud {
     this.shade.visible = map;
     this.fullMap.setVisible(map);
     this.fullClose.setVisible(map);
+    this.fullOpen.setVisible(map);
     const relic = this.popup === 'relic';
     this.relicBg.set(relic && l ? l.relicMenu : null);
     for (const b of this.relicSlots) b.setVisible(relic);
     this.relic.active = relic;
   }
 
-  /** The category tabs, with the part of their column above the build panel. The aim card covers only the panel. */
+  /**
+   * The category tabs, with the part of their column above the build panel. The aim card covers only the panel. Over the
+   * whole map both are away.
+   */
   private showTabs(on: boolean): void {
+    if (this.l?.map) on = false;
     if (on === this.tabsShown) return;
     this.tabsShown = on;
     for (const b of this.cats) b.setVisible(on);
@@ -276,6 +291,11 @@ export class PhoneHud {
     return this.structCard.rect;
   }
 
+  /** How far down it reaches from the top of the whole map (0: it isn't there). */
+  get cardReach(): number {
+    return this.structCard.reach;
+  }
+
   layout(l: PhoneLayout): void {
     this.l = l;
     this.menu.setRect(l.menu);
@@ -286,16 +306,24 @@ export class PhoneHud {
     this.relic.setRect(l.relic);
     this.clock.layout(l.controls);
     this.minimap.layout(l.minimap, STYLE.frame);
+    this.minimap.setVisible(!l.map);
+    if (l.close) this.mapClose.setRect(l.close);
+    this.mapClose.setVisible(l.map);
     // Build panel.
-    this.panel.set(l.buildPanel);
+    this.panel.set(l.map ? null : l.buildPanel);
     this.cats.forEach((b, i) => b.setRect(l.cats[i]));
     this.tabsShown = null;
+    this.showTabs(true);
     this.grid.layout(l.grid);
+    this.grid.setVisible(!l.map);
+    this.infoBg.visible = this.info.visible = !l.map;
     this.infoBg.clear();
     drawPanel(this.infoBg, l.info.x, l.info.y, l.info.w, l.info.h, STYLE.inset);
     this.info.position.set(l.info.x + 3, l.info.y + 4);
     this.up.setRect(l.scrollUp);
     this.down.setRect(l.scrollDown);
+    this.up.setVisible(!l.map);
+    this.down.setVisible(!l.map);
     // Clusters.
     const c = l.clusters;
     this.cmdr.layout(c.q, c.e, c.lock, []);
@@ -314,18 +342,19 @@ export class PhoneHud {
     this.powerLabel.position.set(l.power.x + 3, l.power.y + 2);
     // Compact command card: 5 icon buttons.
     this.cardSlots = -1;
-    this.structCard.layout(l.command, l.cardArea, l.mirrored);
+    this.structCard.layout(l.cardAnchor, l.cardArea, l.mirrored, l.map);
     // Popups.
     const { full } = l.canvas;
     this.shade.texture = ditherTexture(full.w, full.h, P.ink);
     this.shade.position.set(full.x, full.y);
     this.fullMap.layout(l.fullMap);
     this.fullClose.setRect(l.fullClose);
+    this.fullOpen.setRect(l.fullOpen);
     const rm = l.relicMenu;
     rowRects(rm.x + 3, rm.y + 3, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[0].setRect(r));
     rowRects(rm.x + 3, rm.y + 25, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[1].setRect(r));
-    // Re-apply the open popup to the new rects.
-    const p = this.popup;
+    // Re-apply the open popup to the new rects; the full map closes over the whole map.
+    const p = l.map && this.popup === 'map' ? 'none' : this.popup;
     this.popup = 'none';
     this.toggle(p);
     this.cashKey = -1;
@@ -348,7 +377,7 @@ export class PhoneHud {
     const { textW, textH } = this.top.text;
     this.topBg.set(textW ? phoneClockRect(l, textW, textH) : null);
     this.clock.update();
-    this.minimap.update(now);
+    if (!l.map) this.minimap.update(now);
     if (this.popup === 'map') this.fullMap.update(now);
 
     // ---- RELIC button + slots ----
@@ -366,7 +395,44 @@ export class PhoneHud {
       }
     }
 
-    // ---- build panel ----
+    if (!l.map) this.updatePanel(now);
+
+    // ---- clusters ----
+    this.cmdr.update();
+    const pl = st.placement;
+    this.brk.active = st.mode === 'sell';
+    this.rot.disabled = !pl;
+    this.diag.disabled = !pl;
+    this.diag.active = !!pl?.diagonal;
+    this.pause.active = !you.cmdr.assist;
+    this.units.active = st.mode === 'command' || st.mode === 'attack_move';
+    const ghosts = pl ? pl.ghosts.length : 0;
+    // OK also fires an aimed power (ConfirmPlans → the controller), like the aim card's USE.
+    this.ok.disabled = ghosts === 0 && !(st.mode === 'aim' && st.aim);
+    if (ghosts !== this.okKey) {
+      this.okKey = ghosts;
+      this.ok.setBadge(ghosts > 0 ? String(ghosts) : '', INK.accent);
+    }
+
+    // ---- cash + power ----
+    const cash = Math.floor(you.cash / 1000);
+    if (cash !== this.cashKey) {
+      this.cashKey = cash;
+      this.cash.setText(`$${fmtInt(cash)}`);
+    }
+    if (you.cashRate !== this.rateKey) {
+      this.rateKey = you.cashRate;
+      this.rate.setText(fmtRate(you.cashRate), you.cashRate < 0 ? INK.bad : you.cashRate > 0 ? INK.good : INK.dim);
+    }
+    this.drawPower(now);
+    this.updateCards(l, v);
+  }
+
+  /** The build panel: its tabs, cameos and info row. */
+  private updatePanel(now: number): void {
+    const c = this.ctx.client;
+    const st = this.ctx.st;
+    const { you } = c.view!;
     this.showTabs(st.mode !== 'aim' || !st.aim);
     const all = you.buildables;
     const powers = spcPowers(c, st.aim?.kind ?? null, this.powers);
@@ -397,37 +463,11 @@ export class PhoneHud {
     this.up.disabled = scroll <= 0;
     this.down.disabled = scroll >= ms;
     this.updateInfo(all, powers);
+  }
 
-    // ---- clusters ----
-    this.cmdr.update();
-    const pl = st.placement;
-    this.brk.active = st.mode === 'sell';
-    this.rot.disabled = !pl;
-    this.diag.disabled = !pl;
-    this.diag.active = !!pl?.diagonal;
-    this.pause.active = !you.cmdr.assist;
-    this.units.active = st.mode === 'command' || st.mode === 'attack_move';
-    const ghosts = pl ? pl.ghosts.length : 0;
-    // OK also fires an aimed power (ConfirmPlans → the controller), like the aim card's USE.
-    this.ok.disabled = ghosts === 0 && !(st.mode === 'aim' && st.aim);
-    if (ghosts !== this.okKey) {
-      this.okKey = ghosts;
-      this.ok.setBadge(ghosts > 0 ? String(ghosts) : '', INK.accent);
-    }
-
-    // ---- cash + power ----
-    const cash = Math.floor(you.cash / 1000);
-    if (cash !== this.cashKey) {
-      this.cashKey = cash;
-      this.cash.setText(`$${fmtInt(cash)}`);
-    }
-    if (you.cashRate !== this.rateKey) {
-      this.rateKey = you.cashRate;
-      this.rate.setText(fmtRate(you.cashRate), you.cashRate < 0 ? INK.bad : you.cashRate > 0 ? INK.good : INK.dim);
-    }
-    this.drawPower(now);
-
-    // ---- compact command card ----
+  /** The compact command card, and a structure's card. */
+  private updateCards(l: PhoneLayout, v: ViewSnapshot): void {
+    const st = this.ctx.st;
     if (this.selFor !== v || this.selVersion !== st.selectionVersion) {
       this.selFor = v;
       this.selVersion = st.selectionVersion;
@@ -445,7 +485,11 @@ export class PhoneHud {
       this.cardSlots = slots;
       const cr = (this.cardRect = phoneCommandRect(l, slots));
       rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, slots, 2).forEach((r, i) => this.cardButtons[i].setRect(r));
-      this.cardCount.position.set(cr.x + 2, cr.y - 9);
+      const at = phoneCountAt(l, cr);
+      this.cardCount.setAlign(at.align);
+      this.cardCount.position.set(at.x, at.y);
+      this.cardGap = at.lines === 2 ? '\n' : ' ';
+      this.cardKey = -1;
     }
     this.cardBg.set(card ? this.cardRect : null);
     for (let i = 0; i < this.cardButtons.length; i++) this.cardButtons[i].setVisible(card && i < slots);
@@ -463,7 +507,7 @@ export class PhoneHud {
       this.cardButtons[4].disabled = n === 0;
       if (n !== this.cardKey) {
         this.cardKey = n;
-        this.cardCount.setText(n > 0 ? `${n} UNIT${n === 1 ? '' : 'S'}` : 'COMMAND MODE');
+        this.cardCount.setText(n > 0 ? `${n}${this.cardGap}UNIT${n === 1 ? '' : 'S'}` : `COMMAND${this.cardGap}MODE`);
       }
     }
   }

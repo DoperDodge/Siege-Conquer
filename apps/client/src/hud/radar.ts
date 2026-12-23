@@ -16,15 +16,15 @@ import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { rampOf } from '../assets/art';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
+import { pixelFrame, screenFrame } from '../game/camera';
 import type { GameClient } from '../game/client';
-import { effectiveScale } from '../game/layout';
-import { cameraAnchor, lookOnly } from '../game/state';
+import { lookOnly, mapStill } from '../game/state';
 import { landingSpotOf } from '../game/status';
 import { veilRing } from '../render/veil';
 import { STYLE, OutlineBox, drawPanel, type PanelStyle } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { radarGeom, radarToWorld, worldToRadar, type RadarGeom } from './model';
-import { mapViewWidth, type Rect } from './layout';
+import type { Rect } from './layout';
 
 const BASE_MIN_MS = 250;
 const COMPOSITE_MS = 160;
@@ -363,17 +363,14 @@ export class Radar {
   }
 
   /**
-   * Camera rectangle: the map on screen (nothing under the sidebar, while there is one). Drawn over the static too: it's
-   * the viewer's own camera, not intel (D: radar offline).
+   * Camera rectangle: the map on screen (nothing under the sidebar, while there is one), or the frame on the Tactical View
+   * while that has the whole map. Drawn over the static too: it's the viewer's own camera, not intel (D: radar offline).
    */
   private updateCamera(): void {
     const st = this.client.state;
-    const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
-    const at = cameraAnchor(st);
-    const { x, y } = st.camera;
-    const right = lookOnly(st) ? st.screen.w : mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
-    const a = worldToRadar(this.geom, x - at.x / s, y - at.y / s);
-    const b = worldToRadar(this.geom, x + (right - at.x) / s, y + (st.screen.h - at.y) / s);
+    const f = mapStill(st) ? pixelFrame(st) : screenFrame(st);
+    const a = worldToRadar(this.geom, f.x0, f.y0);
+    const b = worldToRadar(this.geom, f.x1, f.y1);
     const g = this.geom;
     const x0 = Math.max(g.ox, a.x);
     const y0 = Math.max(g.oy, a.y);

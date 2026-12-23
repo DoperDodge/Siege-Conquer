@@ -5,9 +5,10 @@
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
 import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
-import { mapViewWidth, orbitArea, orbitFit, viewFocus } from '../hud/layout';
+import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
+import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
 import type { GameClient } from './client';
 import type { Renderer } from './contracts';
@@ -18,7 +19,7 @@ import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
-import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
+import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
 
 const FLY_MAX = 1024;
@@ -56,6 +57,8 @@ const SPECTATE_INTENTS: ReadonlySet<IntentType> = new Set<IntentType>([
 export const REROUTE_PAN_MS = 900;
 /** After the landing the view glides from the screen's centre to the HUD's focus (D-CLIENT-34) over this long. */
 export const FOCUS_GLIDE_MS = 400;
+/** A pixel zoom left sooner than this was only a step on the way out, even by pinches one after the other (D-CLIENT-46). */
+export const ZOOM_STAY_MS = 2500;
 
 export class GameController {
   private readonly unsub: () => void;
@@ -82,9 +85,14 @@ export class GameController {
   private watched = -1;
   /** When the HUD came in after the landing (ms): the view glides to its focus from there. */
   private glideT0 = -Infinity;
-  /** The focus of the layout in `focusOf` (recomputed when the screen, HUD scale or layout changes). */
-  private focusAt: { x: number; y: number } | null = null;
-  private focusOf = '';
+  /** What `places` gave for the layout in `placedFor`. */
+  private placed: { focus: { x: number; y: number }; map: MapView } | null = null;
+  private placedFor = '';
+  /** When the last zoom step was (ms). */
+  private zoomedAt = -Infinity;
+  /** How far the steps of this way out have moved the camera, round the fingers or the cursor (world px). */
+  private outX = 0;
+  private outY = 0;
   /** Scratch for checking a fire point (the shown preview stays untouched). */
   private readonly fireOut: AimPreview = emptyPreview();
 
@@ -352,6 +360,7 @@ export class GameController {
       this.client.notifyUi();
     }
     st.focus = null; // the HUD's panels are gone: the whole screen is the view
+    this.putMap(this.places(true).map);
     this.stepGlide(now);
     if (f.stage === 'cut' && now - f.t0 >= resultsAt(f)) this.showFinale('results');
     this.clampCamera();
@@ -368,15 +377,15 @@ export class GameController {
     st.menuOpen = false;
     st.overlays.scoreboard = false;
     st.banners.length = 0;
-    // The world point in the middle of the screen now (the HUD's focus was off-centre): the view moves from there.
+    // The world point in the middle of the screen now (the HUD's focus was off-centre): the view moves from there. Over
+    // the whole map it is the camera's own.
     const at = cameraAnchor(st);
-    const mid = screenCentre(st.screen);
+    const mid = mapStill(st) ? at : screenCentre(st.screen);
     const s = effectiveScale(cam.zoom, st.hudScale, cam.tacticalPx);
     const x0 = cam.x + (mid.x - at.x) / s;
     const y0 = cam.y + (mid.y - at.y) / s;
     const tactical = cam.zoom === ZOOM_TACTICAL;
     if (tactical) {
-      cam.tacticalPx = 0;
       cam.zoom = cam.lastZoom > 0 ? cam.lastZoom : ZOOM_MIN;
       st.overlays.tactical = false;
     }
@@ -438,18 +447,12 @@ export class GameController {
     const st = this.st;
     if (orbit) {
       st.focus = null;
+      st.camera.map = null;
       this.glideT0 = now;
       return;
     }
-    const { w, h, safe } = st.screen;
-    const leftHanded = st.settings.leftHanded;
-    const spectate = st.spectate !== null;
-    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded},${spectate}`;
-    if (!this.focusAt || key !== this.focusOf) {
-      this.focusAt = viewFocus({ screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe, spectate });
-      this.focusOf = key;
-    }
-    const to = this.focusAt;
+    const { focus: to, map } = this.places();
+    this.putMap(map);
     const left = 1 - Math.max(0, now - this.glideT0) / FOCUS_GLIDE_MS;
     if (left <= 0) {
       st.focus = to;
@@ -458,6 +461,27 @@ export class GameController {
     const from = screenCentre(st.screen);
     const e = 1 - left * left * left;
     st.focus = { x: Math.round(from.x + (to.x - from.x) * e), y: Math.round(from.y + (to.y - from.y) * e) };
+  }
+
+  /** The HUD's focus and where the Tactical View has the map: new when the screen, the HUD's scale, the layout or the map is. */
+  private places(finale = false): { focus: { x: number; y: number }; map: MapView } {
+    const st = this.st;
+    const { w, h, safe } = st.screen;
+    const { mapW, mapH } = this.client.info!;
+    const leftHanded = st.settings.leftHanded;
+    const spectate = st.spectate !== null;
+    const key = `${w},${h},${safe.l},${safe.t},${safe.r},${safe.b},${st.hudScale},${st.layout},${leftHanded},${spectate},${finale},${mapW},${mapH}`;
+    if (!this.placed || key !== this.placedFor) {
+      const o = { screenW: w, screenH: h, hudScale: st.hudScale, layout: st.layout, leftHanded, safe, spectate, finale };
+      this.placed = { focus: viewFocus(o), map: mapView(o, mapW, mapH) };
+      this.placedFor = key;
+    }
+    return this.placed;
+  }
+
+  private putMap(map: MapView): void {
+    this.st.camera.map = map;
+    this.st.camera.tacticalPx = map.k;
   }
 
   private setCamera(x: number, y: number): void {
@@ -496,18 +520,12 @@ export class GameController {
   }
 
   /** World-px rectangle of the map currently on screen (nothing under the sidebar, while there is one). */
-  visibleRect(): { x0: number; y0: number; x1: number; y1: number } {
+  visibleRect(): WorldRect {
     const st = this.st;
-    const right = lookOnly(st) ? st.screen.w : mapViewWidth(st.screen.w, st.hudScale, st.layout, st.screen.safe);
-    if (this.renderer) {
-      const a = this.renderer.screenToWorld(0, 0);
-      const b = this.renderer.screenToWorld(right, st.screen.h);
-      return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
-    }
-    const s = effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
-    const at = cameraAnchor(st);
-    const { x, y } = st.camera;
-    return { x0: x - at.x / s, y0: y - at.y / s, x1: x + (right - at.x) / s, y1: y + (st.screen.h - at.y) / s };
+    if (!this.renderer) return screenFrame(st);
+    const a = this.renderer.screenToWorld(0, 0);
+    const b = this.renderer.screenToWorld(viewRight(st), st.screen.h);
+    return { x0: a.x, y0: a.y, x1: b.x, y1: b.y };
   }
 
   private zoom(delta: number, ax?: number, ay?: number): void {
@@ -518,20 +536,45 @@ export class GameController {
     if (z < ZOOM_MIN) z = ZOOM_TACTICAL;
     if (z > ZOOM_MAX) z = ZOOM_MAX;
     if (z === before) return;
-    // Keep the world point under the anchor fixed (anchor in physical screen px).
-    if (ax !== undefined && ay !== undefined && z !== ZOOM_TACTICAL && before !== ZOOM_TACTICAL) {
-      const s0 = effectiveScale(before, st.hudScale);
-      const s1 = effectiveScale(z, st.hudScale);
-      const at = cameraAnchor(st);
-      const ox = ax - at.x;
-      const oy = ay - at.y;
-      const wx = cam.x + ox / s0;
-      const wy = cam.y + oy / s0;
-      if (!cam.follow) this.setCamera(wx - ox / s1, wy - oy / s1);
+    // The Tactical View goes back to the zoom and the place you played at, not to the last step on the way out to it.
+    const now = this.client.now();
+    const played = z > before || now - this.zoomedAt >= ZOOM_STAY_MS;
+    if (played) this.outX = this.outY = 0;
+    const { x, y } = cam;
+    if (z === ZOOM_TACTICAL) this.setCamera(x - this.outX, y - this.outY);
+    else if (ax !== undefined && ay !== undefined) this.aimZoom(z, ax, ay);
+    this.clampCamera();
+    if (z < before) {
+      this.outX += cam.x - x;
+      this.outY += cam.y - y;
     }
-    if (z !== ZOOM_TACTICAL) cam.lastZoom = z;
+    if (played) cam.lastZoom = Math.max(z, before);
+    this.zoomedAt = now;
     cam.zoom = z;
     st.overlays.tactical = z === ZOOM_TACTICAL;
+  }
+
+  /**
+   * Before a change to pixel zoom `z` at a point (physical screen px): the place there stays under it. A camera that is
+   * tied to your ship stays with the ship instead: it follows it, or the ship flies to it (§17.3). Out of the Tactical
+   * View that holds for a place inside the frame; for one elsewhere it lets go, or takes the ship there.
+   */
+  private aimZoom(z: number, ax: number, ay: number): void {
+    const st = this.st;
+    const cam = st.camera;
+    const s = effectiveScale(cam.zoom, st.hudScale, cam.tacticalPx);
+    const at = cameraAnchor(st);
+    const wx = cam.x + (ax - at.x) / s;
+    const wy = cam.y + (ay - at.y) / s;
+    const flies = flightMode(st) === 'follow_camera';
+    if (flies ? !st.shipLocked : cam.follow) {
+      if (cam.zoom !== ZOOM_TACTICAL) return;
+      const f = pixelFrame(st);
+      if (wx >= f.x0 && wx <= f.x1 && wy >= f.y0 && wy <= f.y1) return;
+      if (!flies) cam.follow = false;
+    }
+    const to = st.focus ?? screenCentre(st.screen);
+    this.setCamera(wx - (ax - to.x) / z, wy - (ay - to.y) / z);
   }
 
   // ------------------------------------------------------------------------------------------ helpers

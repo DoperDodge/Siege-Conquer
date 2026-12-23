@@ -4,7 +4,8 @@
 //
 //   createHud(app, client): Hud — factory signature fixed by game/contracts.ts.
 //
-// Layouts (layout.ts, rebuilt only when the screen size, hudScale, layout kind or handedness changes):
+// Layouts (layout.ts, rebuilt only when the screen size, hudScale, layout kind or handedness changes, or a phone opens
+// the whole map):
 //   desktop / tablet → right sidebar (sidebar.ts) · top bar + clock controls (topbar.ts) · kill feed,
 //     banners, alerts (feed.ts) · selection panel + command card, control groups, commander Q/E and
 //     relic slots (selection.ts);
@@ -24,7 +25,7 @@ import { Container, type Application } from 'pixi.js';
 import type { GameClient } from '../game/client';
 import type { Hud } from '../game/contracts';
 import { orbitPhase } from '../game/drop';
-import type { Insets } from '../game/layout';
+import { ZOOM_TACTICAL, type Insets } from '../game/layout';
 import type { Layout } from '../game/settings';
 import { AimBar, PlayerPicker } from './aim';
 import { HudCtx } from './context';
@@ -112,8 +113,9 @@ export class HudImpl implements Hud {
   private kLayout: Layout | '' = '';
   private kLeft = false;
   private kPhase: HudPhase = 'match';
+  private kMap = false;
   /** Height of the status strip the feeds are laid out for. */
-  private load: FeedLoad = { strip: 0, alerts: 0, feed: 0 };
+  private load: FeedLoad = { strip: 0, alerts: 0, feed: 0, card: 0 };
   /** Time of the current frame: the pointer router stamps gestures with it (one clock for everything). */
   private lastNow = performance.now();
 
@@ -159,6 +161,12 @@ export class HudImpl implements Hud {
     return state.finale ? 'finale' : orbitPhase(view) ? 'orbit' : state.spectate ? 'spectate' : 'match';
   }
 
+  /** The whole map takes a phone's screen: its HUD makes room (D-CLIENT-46). */
+  private overMap(): boolean {
+    const { layout, camera } = this.client.state;
+    return layout === 'phone' && camera.zoom === ZOOM_TACTICAL && this.phase() === 'match';
+  }
+
   private layoutChanged(): boolean {
     const st = this.client.state;
     return (
@@ -168,7 +176,8 @@ export class HudImpl implements Hud {
       st.hudScale !== this.kScale ||
       st.layout !== this.kLayout ||
       st.settings.leftHanded !== this.kLeft ||
-      this.phase() !== this.kPhase
+      this.phase() !== this.kPhase ||
+      this.overMap() !== this.kMap
     );
   }
 
@@ -182,10 +191,11 @@ export class HudImpl implements Hud {
     this.kLayout = st.layout;
     this.kLeft = st.settings.leftHanded;
     const phase = (this.kPhase = this.phase());
+    const map = (this.kMap = this.overMap());
     // The drop phase and the landing replace the whole HUD (§4.1, §4.4), and so do spectating (§13.10) and the end (§3.3).
     const whole = phase === 'match' ? null : hudCanvas(st.screen.w, st.screen.h, st.hudScale, st.screen.safe);
     const l: AnyLayout = !whole
-      ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded, safe: st.screen.safe })
+      ? computeLayout({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded, safe: st.screen.safe, map })
       : phase === 'orbit'
         ? orbitLayout(whole, st.layout !== 'desktop')
         : phase === 'spectate'
@@ -204,7 +214,6 @@ export class HudImpl implements Hud {
     else this.layoutDesktop(l);
     const c = this.common!;
     const playing = l.kind === 'orbit' || l.kind === 'finale' ? null : l;
-    c.status.layout(playing && playing.status);
     c.arrow.layout(playing && playing.clearArea);
     this.layoutFeeds();
     c.banner.layout(l.banner, playing && playing.clearArea);
@@ -216,11 +225,15 @@ export class HudImpl implements Hud {
     this.pointer?.refreshHover();
   }
 
-  /** The alerts, chat and kill feed: they make room for the status strip and for each other (D-CLIENT-33). */
+  /**
+   * The status strip, the alerts, chat and kill feed: they make room for each other (D-CLIENT-33), and for a structure's
+   * card at the top of the whole map (D-CLIENT-46).
+   */
   private layoutFeeds(): void {
     const l = this.layout!;
     const c = this.common!;
-    const a = l.kind === 'orbit' || l.kind === 'finale' ? l : feedAnchors(l, this.load);
+    const a = l.kind === 'orbit' || l.kind === 'finale' ? { ...l, status: null } : feedAnchors(l, this.load);
+    c.status.layout(a.status);
     c.feed.layout(a.feed);
     c.chat.layout(a.chat);
     c.alerts.layout(a.alerts);
@@ -333,8 +346,9 @@ export class HudImpl implements Hud {
     const load = this.load;
     const alerts = c.alerts.count(now);
     const feed = c.feed.count(now);
-    if (c.status.height !== load.strip || alerts !== load.alerts || feed !== load.feed) {
-      this.load = { strip: c.status.height, alerts, feed };
+    const card = this.phone?.cardReach ?? 0;
+    if (c.status.height !== load.strip || alerts !== load.alerts || feed !== load.feed || card !== load.card) {
+      this.load = { strip: c.status.height, alerts, feed, card };
       this.layoutFeeds();
     }
     // The post-match screen covers the view: no lines shining through its backdrop. Nor around a phone's list of players.

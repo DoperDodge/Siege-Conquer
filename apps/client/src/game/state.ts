@@ -6,12 +6,13 @@
 // pixel scale 1..6, or 0 = Tactical View (§18.1, §18.6). Screen sizes are physical pixels.
 
 import type { SidebarTab } from '@fallpoint/shared';
-import type { PlanSpec } from '@fallpoint/shared';
+import { PX_PER_TILE, type PlanSpec } from '@fallpoint/shared';
 import type { MedalId } from '@fallpoint/shared/data/medals';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
+import type { MapView } from '../hud/layout';
 import type { AimState } from './aim';
 import type { FinaleState } from './finale';
-import type { Insets } from './layout';
+import { ZOOM_TACTICAL, type Insets } from './layout';
 import type { ControlPreset, Layout, Settings } from './settings';
 
 /**
@@ -26,12 +27,14 @@ export interface Camera {
   y: number;
   /** 1..6 = integer pixel scale; 0 = Tactical View. */
   zoom: number;
-  /** Last pixel zoom before Tactical View (M toggles back to it). */
+  /** The pixel zoom to go back to from the Tactical View: the one you played at (GameController.zoom). */
   lastZoom: number;
   /** Camera follows the commander (desktop/tablet F; phone: the commander follows the camera instead). */
   follow: boolean;
-  /** Tactical View tile size in screen px; 0 = from the HUD scale (§18.6). The Orbital View fits the whole map (§4.1). */
+  /** Tile size in the Tactical View and the Orbital View (whole screen px; 0 = from the HUD scale). */
   tacticalPx: number;
+  /** Where the Tactical View has the map (§18.6, D-CLIENT-46), known at every zoom; null in the drop and the landing. */
+  map: MapView | null;
 }
 
 export interface Screen {
@@ -221,7 +224,7 @@ export const BANNER_MS = 3500;
 
 export function createClientState(settings: Settings, layout: Layout, screen: Screen, hudScale: number, zoom: number): ClientState {
   return {
-    camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault, tacticalPx: 0 },
+    camera: { x: 0, y: 0, zoom, lastZoom: zoom, follow: settings.cameraFollowDefault, tacticalPx: 0, map: null },
     screen,
     focus: null,
     layout,
@@ -299,9 +302,17 @@ export function screenCentre(s: Pick<Screen, 'w' | 'h'>): { x: number; y: number
   return { x: Math.floor(Math.max(1, Math.floor(s.w)) / 2), y: Math.floor(Math.max(1, Math.floor(s.h)) / 2) };
 }
 
+/** The whole map stands still on screen (the Tactical View of one that fits): the camera's point moves over it. */
+export function mapStill(st: Pick<ClientState, 'camera'>): boolean {
+  return st.camera.zoom === ZOOM_TACTICAL && st.camera.map !== null && st.camera.map.still;
+}
+
 /** The whole physical px the camera's point shows at. */
-export function cameraAnchor(st: Pick<ClientState, 'focus' | 'screen'>): { x: number; y: number } {
-  return st.focus ?? screenCentre(st.screen);
+export function cameraAnchor(st: Pick<ClientState, 'camera' | 'focus' | 'screen'>): { x: number; y: number } {
+  const { x, y, zoom, map } = st.camera;
+  if (zoom !== ZOOM_TACTICAL || !map) return st.focus ?? screenCentre(st.screen);
+  if (!map.still) return { x: map.x, y: map.y };
+  return { x: map.x + Math.round((x * map.k) / PX_PER_TILE), y: map.y + Math.round((y * map.k) / PX_PER_TILE) };
 }
 
 /**

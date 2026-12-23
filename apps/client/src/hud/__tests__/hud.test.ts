@@ -282,6 +282,204 @@ describe('HUD interactions → intents', () => {
   });
 });
 
+describe('phone: the whole map on screen (§18.6, D-CLIENT-46)', () => {
+  const TOUCH = { pointerType: 'touch' };
+  const GONE = ['build-panel', ...TABS.map((t) => `cat-${t}`), 'phone-cameos', 'scroll-up', 'scroll-down', 'minimap', 'category-tabs'];
+  /** An iPhone 13 mini in Safari. */
+  const SHAPES: [string, number, number][] = [
+    ['lying down', 2250, 987],
+    ['upright', 1125, 1887],
+  ];
+
+  function open(w: number, h: number) {
+    const f = setup('phone', w, h, 3, hudScaleFor('phone', w, h, 3));
+    /** The parts that take a touch now. */
+    const shown = () => f.hud.regions['list'].filter((r) => r.active).map((r) => r.name).sort();
+    const drawn = () => {
+      const p = f.hud.phone!;
+      return [p['minimap'].view, p['panel'].view, p['tabsBg'].view, p['tabsJoin'], p.grid.view, p['infoBg'], p['info']].map((v) => v.visible);
+    };
+    const map = (on: boolean) => {
+      f.client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on });
+      f.ctl.update(f.now(), 16); // where the map is on screen
+      f.frame();
+      return f.hud.layout as PhoneLayout;
+    };
+    return { ...f, shown, drawn, map };
+  }
+
+  for (const [name, w, h] of SHAPES) {
+    it(`${name}: the build panel and the minimap make way for it, and a button leads back`, () => {
+      const f = open(w, h);
+      const usual = f.shown();
+      const seen = f.drawn();
+      // (Upright the tabs go on above the panel and have a panel of their own there.)
+      expect(GONE.filter((n) => !usual.includes(n))).toEqual(name === 'upright' ? [] : ['category-tabs']);
+      const l = f.map(true);
+      expect(l.map).toBe(true);
+      expect(f.shown()).toEqual([...usual.filter((n) => !GONE.includes(n)), 'map-close'].sort());
+      expect(f.drawn()).toEqual(seen.map(() => false));
+      // Nothing takes a touch on the map.
+      const a = l.clearArea;
+      for (let y = a.y; y < a.y + a.h; y += 5) for (let x = a.x; x < a.x + a.w; x += 5) expect(f.hud.regions.any(x, y), `${x},${y}`).toBe(false);
+      f.click(l.close!, TOUCH);
+      expect(f.history).toContainEqual({ t: 'ToggleOverlay', overlay: 'tactical', on: false });
+      expect(f.state.camera.zoom).toBeGreaterThan(0);
+      expect((f.hud.layout as PhoneLayout).map).toBe(false);
+      expect([f.shown(), f.drawn()]).toEqual([usual, seen]);
+    });
+
+    it(`${name}: the count of the units you command leaves the map free, and is over their card in the match`, () => {
+      const f = open(w, h);
+      const count = () => {
+        const t = f.hud.phone!['cardCount'];
+        return { text: t.text.replace('\n', ' '), x: t['align'] === 'right' ? t.x - t.textW : t.x, y: t.y, w: t.textW, h: t.textH };
+      };
+      for (const leftHanded of [false, true]) {
+        f.state.settings = { ...f.state.settings, leftHanded };
+        for (const [id, says] of [[2, '1 UNIT'], [null, 'COMMAND MODE']] as const) {
+          f.client.intents.emit({ t: 'Select', id });
+          if (!id) f.client.intents.emit({ t: 'SetMode', mode: 'command' });
+          const l = f.map(true);
+          const c = count();
+          expect(c.text).toBe(says);
+          expect([overlaps(c, l.clearArea), overlaps(c, l.command)], `${leftHanded} ${says}`).toEqual([false, false]);
+          const m = f.map(false);
+          const o = count();
+          expect([o.text, o.h, o.y + o.h <= m.command.y, o.x >= m.command.x, o.x + o.w <= m.command.x + m.command.w]).toEqual([says, 7, true, true, true]);
+          f.client.intents.emit({ t: 'SetMode', mode: 'normal' });
+        }
+      }
+    });
+
+    it(`${name}: the buttons and cards work from their places beside it`, () => {
+      const f = open(w, h);
+      const l = f.map(true);
+      f.click(l.clusters.units, TOUCH);
+      expect(f.state.mode).toBe('command');
+      const card = f.hud.phone!['cardRect']!;
+      expect([card.x, card.y]).toEqual([l.command.x, l.command.y]);
+      f.click(l.clusters.units, TOUCH);
+      f.client.intents.emit({ t: 'Select', id: 50 });
+      f.frame();
+      const s = f.hud.phone!.card!;
+      const c = l.cardArea;
+      expect([s.x >= c.x, s.y >= c.y, s.x + s.w <= c.x + c.w, s.y + s.h]).toEqual([true, true, true, l.cardAnchor.y + l.cardAnchor.h]);
+      f.client.intents.emit({ t: 'Select', id: null });
+      // Aiming: the card, and no tabs before, while or after.
+      f.client.view!.you.relics = ['orbital_strike'];
+      f.client.intents.emit({ t: 'Relic', slot: 0 });
+      f.frame();
+      expect(f.state.mode).toBe('aim');
+      expect(f.shown().filter((n) => GONE.includes(n))).toEqual([]);
+      f.client.intents.emit({ t: 'Cancel' });
+      f.frame();
+      expect(f.shown().filter((n) => GONE.includes(n))).toEqual([]);
+    });
+  }
+
+  let tick = 2;
+  /** Your Core at `core` and Barracks at the other places: the selected Core's card, and the ids of the buildings it hides. */
+  function baseCard(f: ReturnType<typeof open>, core: [number, number], ...others: [number, number][]) {
+    const v = view(++tick);
+    v.structures = [struct(50, 0, 'core', ...core, 4, 4), ...others.map(([x, y], i) => struct(60 + i, 0, 'barracks', x, y, 2, 3))];
+    f.t.views.emit(v);
+    if (!f.state.selection.size) f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    const card = f.hud.phone!.card!;
+    const { ox, oy, scale } = f.hud.layout!.canvas;
+    const { x, y, k } = f.state.camera.map!;
+    const seen = (s: StructureView): Rect => ({ x: (x + s.tx * k - ox) / scale, y: (y + s.ty * k - oy) / scale, w: (s.w * k) / scale, h: (s.h * k) / scale });
+    return { card, hides: v.structures.filter((s) => overlaps(card, seen(s))).map((s) => s.id) };
+  }
+  const deselect = (f: ReturnType<typeof open>) => f.client.intents.emit({ t: 'Select', id: null });
+
+  for (const [name, w, h] of SHAPES) {
+    it(`${name}: a building’s card leaves the building in sight, then as many of your others as it can`, () => {
+      const f = open(w, h);
+      const { cardArea: a } = f.map(true);
+      const base: [number, number][] = [[20, 61], [24, 61], [40, 61]];
+      // At the bottom, like everywhere, while it hides nothing there.
+      const usual = baseCard(f, [30, 30]);
+      expect([usual.card.y + usual.card.h, usual.hides]).toEqual([a.y + a.h, []]);
+      deselect(f);
+      const low = baseCard(f, [30, 60]);
+      expect([low.card.y, low.hides]).toEqual([a.y, []]);
+      deselect(f);
+      const beside = baseCard(f, [30, 30], ...base);
+      expect([beside.card.y, beside.hides]).toEqual([a.y, []]);
+      deselect(f);
+      const far = baseCard(f, [30, 1], ...base);
+      expect([far.card.y + far.card.h, far.hides]).toEqual([a.y + a.h, [60, 61, 62]]);
+    });
+
+    it(`${name}: it stays where it opened while the building is selected; at the usual zoom it is always at the bottom`, () => {
+      const f = open(w, h);
+      const usual = f.hud.layout as PhoneLayout;
+      const { cardArea: a } = f.map(true);
+      expect(baseCard(f, [30, 30]).card.y).toBeGreaterThan(a.y);
+      expect(baseCard(f, [30, 30], [20, 61]).card.y).toBeGreaterThan(a.y);
+      deselect(f);
+      expect(baseCard(f, [30, 30], [20, 61]).card.y).toBe(a.y);
+      expect(baseCard(f, [30, 30]).card.y).toBe(a.y);
+      f.map(false);
+      expect(f.hud.phone!.card!.y + f.hud.phone!.card!.h).toBe(usual.command.y + usual.command.h);
+    });
+
+    it(`${name}: with it at the top, the strip, the alerts and the lines start under it`, () => {
+      const f = open(w, h);
+      const l = f.map(true);
+      const { card } = baseCard(f, [30, 60]);
+      const at = () => ['alerts', 'chat', 'feed', 'status'].map((k) => (f.hud['common'] as unknown as Record<string, { anchor: { y: number } }>)[k].anchor.y);
+      f.frame();
+      expect(Math.min(...at())).toBeGreaterThan(card.y + card.h);
+      deselect(f);
+      f.frame();
+      f.frame();
+      expect(at()).toEqual([l.alerts.y, l.chat.y, l.feed.y, l.status.y]);
+    });
+
+    it(`${name}: the full map has a button that opens it`, () => {
+      const f = open(w, h);
+      const l = f.hud.layout as PhoneLayout;
+      expect(f.shown()).not.toContain('full-map-open');
+      f.click(l.minimap, TOUCH);
+      expect(f.shown()).toContain('full-map-open');
+      expect(f.hud.ctx.buttons.find((b) => b.region.name === 'full-map-open')!['label']!.text).toBe('TACTICAL');
+      f.click(l.fullOpen, TOUCH);
+      expect(f.state.camera.zoom).toBe(0);
+      expect((f.hud.layout as PhoneLayout).map).toBe(true);
+      expect(f.shown().filter((n) => /scrim|full-map/.test(n))).toEqual([]);
+    });
+  }
+
+  it('closes the full map, which it is now; the relic menu stays open', () => {
+    const f = open(2250, 987);
+    const l = f.hud.layout as PhoneLayout;
+    f.click(l.minimap, TOUCH);
+    expect(f.shown()).toEqual(expect.arrayContaining(['scrim', 'full-map', 'full-map-close']));
+    f.map(true);
+    expect(f.shown().filter((n) => /scrim|full-map/.test(n))).toEqual([]);
+    f.map(false);
+    expect(f.shown().filter((n) => /scrim|full-map/.test(n))).toEqual([]);
+    f.click(l.relic, TOUCH);
+    const m = f.map(true);
+    expect(f.shown()).toContain('relic-menu');
+    expect(f.hud.phone!['relicBg'].region).toMatchObject(m.relicMenu);
+  });
+
+  it('a PC and an iPad keep their HUD as it is', () => {
+    for (const [layout, w, h] of [['desktop', 1920, 1080], ['tablet', 2360, 1640]] as const) {
+      const f = setup(layout, w, h, layout === 'tablet' ? 2 : 1);
+      const l = f.hud.layout;
+      f.client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: true });
+      f.frame();
+      expect(f.state.camera.zoom).toBe(0);
+      expect(f.hud.layout).toBe(l);
+    }
+  });
+});
+
 describe('Orbital View HUD (§4.1, §4.4)', () => {
   function dropView(tick: number, phase: 'drop' | 'landing', drop: Record<string, unknown>): ViewSnapshot {
     const v = view(tick);

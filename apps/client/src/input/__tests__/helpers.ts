@@ -165,7 +165,7 @@ export function setup(o: FixtureOptions = {}): Fixture {
   st.camera.y = 12 * 16;
   st.camera.follow = false;
 
-  const scale = () => effectiveScale(st.camera.zoom, st.hudScale);
+  const scale = () => effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
   const renderer: Renderer = {
     update() {},
     resize() {},
@@ -210,6 +210,16 @@ export function fallen(f: Pick<Fixture, 'client' | 'transport'>, pid: number, o:
   };
   edit(v);
   f.transport.views.emit(v);
+}
+
+/** The Tactical View one frame in, as a match shows it (needs `controller: true`); `size` = the map's in tiles. */
+export function openMap(f: Fixture, size = MAP): void {
+  f.client.info!.mapW = f.client.info!.mapH = size;
+  f.client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: true });
+  f.clock.t += 16;
+  f.client.beginFrame(f.clock.t);
+  f.ctl!.update(f.clock.t, 16);
+  f.take();
 }
 
 /** A pointer sample (the adapters copy what they need, so a fresh object per call is fine in tests). */

@@ -2,6 +2,7 @@
 // run by the real controller on synthetic snapshots.
 import { UF, type MatchInfo, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
+import { mapView } from '../../hud/layout';
 import { CORE, ENEMY, RIFLE_A, setup, types } from '../../input/__tests__/helpers';
 import { FINALE, FINALE_GLIDE_PX, FINALE_LOWER, finaleShot, finaleTitle, finaleWinner, resultsAt, slowRate } from '../finale';
 import { ZOOM_TACTICAL } from '../layout';
@@ -169,6 +170,32 @@ describe('the stages (controller)', () => {
     t.end(1, [fx('core_explosion', 100, 100, 0), out(0)]);
     expect(t.st.camera.zoom).toBe(3);
     expect(t.st.finale).toMatchObject({ won: false, winner: 1 });
+  });
+
+  it('with nothing to show, it goes from the Tactical View to where the camera was', () => {
+    const t = over();
+    t.client.intents.emit({ t: 'PanTo', x: 700, y: 300 });
+    t.client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: true });
+    t.frame();
+    expect(t.st.camera.map!.still).toBe(true);
+    t.end(-1);
+    expect([t.st.camera.x, t.st.camera.y]).toEqual([700, 300]);
+    expect(t.st.camera.zoom).toBeGreaterThan(0);
+  });
+
+  it('looking around, the whole map has the whole screen', () => {
+    const t = over();
+    const { st, client } = t;
+    const { mapW, mapH } = client.info!;
+    t.end(1, [fx('core_explosion', 500, 500, 0), out(0)]);
+    client.intents.emit({ t: 'PostMatch', show: 'look' });
+    client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: true });
+    t.frame();
+    const o = { screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: false };
+    const map = mapView({ ...o, finale: true }, mapW, mapH);
+    expect([map.still, st.camera.tacticalPx, st.camera.map]).toEqual([true, map.k, map]);
+    // In the middle, now that the sidebar is gone.
+    expect(Math.abs(map.x + (map.k * mapW) / 2 - st.screen.w / 2)).toBeLessThanOrEqual(1);
   });
 
   it('a rejoin after the end goes straight to the results', () => {

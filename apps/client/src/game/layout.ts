@@ -98,15 +98,20 @@ export function menuScale(cssW: number, cssH: number): number {
   return Math.max(2, Math.floor(Math.min(cssW / 480, cssH / 300)));
 }
 
-/**
- * Tactical View scale (§18.6: 1 tile = 2–4 screen px): physical px per world px when camera.zoom = 0.
- * Renderer and controller must agree on this.
- */
-export function tacticalScale(hudScale: number): number {
-  return Math.min(4, Math.max(2, hudScale)) / 16;
+/** Screen px per tile (§18.6: 2–4) in the Tactical View of a map that is too big to show whole (hud/layout.ts mapView). */
+export function tacticalTilePx(hudScale: number): number {
+  return Math.min(4, Math.max(2, Math.round(hudScale)));
 }
 
-/** Physical px per world px for a camera zoom (integer 1..6, or Tactical View; `tacticalPx` > 0 overrides its tile size). */
+/**
+ * Screen px per px of a Tactical View blip (render/tactical.ts BLIP_ART) at `k` screen px per tile: as many as the device
+ * has per CSS px (1..3), and more where a map that fits the screen is drawn bigger (D-CLIENT-46).
+ */
+export function blipScale(dpr: number, k: number): number {
+  return Math.max(1, Math.min(3, Math.round(dpr || 1)), Math.round(k / 3));
+}
+
+/** Physical px per world px for a camera zoom (integer 1..6, or Tactical View; `tacticalPx` > 0 = its tile size). */
 export function effectiveScale(zoom: number, hudScale: number, tacticalPx = 0): number {
-  return zoom > 0 ? zoom : tacticalPx > 0 ? tacticalPx / 16 : tacticalScale(hudScale);
+  return zoom > 0 ? zoom : (tacticalPx > 0 ? tacticalPx : tacticalTilePx(hudScale)) / 16;
 }

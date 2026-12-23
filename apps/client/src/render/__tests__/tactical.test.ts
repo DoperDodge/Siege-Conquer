@@ -1,10 +1,16 @@
-// Tactical View terrain baking and blips (§18.6, §12.1).
+// Tactical View terrain baking and blips (§18.6, §12.1), and a whole map on screen (D-CLIENT-46).
 import '@fallpoint/shared';
 import { ORE_COLOR, T, TERRAIN } from '@fallpoint/shared';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
-import { BLIP_ART, bakeTacticalTerrain, tacticalTexelIndex, tacticalTileColor } from '../tactical';
+import { pixelFrame } from '../../game/camera';
+import { blipScale } from '../../game/layout';
+import { cameraAnchor } from '../../game/state';
+import { BARRACKS, CORE, ENEMY, ENEMY_BARRACKS, PLAN, openMap } from '../../input/__tests__/helpers';
+import { BLIP_ART, TacticalView, bakeTacticalTerrain, tacticalTexelIndex, tacticalTileColor } from '../tactical';
+import { computeView } from '../view';
+import { artFor, paint, renderSetup } from './helpers';
 
 const rgbOf = (u: number) => ((u & 255) << 16) | (u & 0xff00) | ((u >>> 16) & 255);
 
@@ -44,5 +50,152 @@ describe('blips', () => {
     const shapes = new Set(Object.values(BLIP_ART).map((r) => r.join('|')));
     expect(shapes.size).toBe(Object.keys(BLIP_ART).length);
     expect(P.ink).toBe(0);
+  });
+
+  it('have at least the device’s pixels, and grow with a map drawn bigger', () => {
+    expect([1, 1.5, 2, 3, 4].map((dpr) => blipScale(dpr, 2))).toEqual([1, 2, 2, 3, 3]);
+    expect([2, 4, 5, 8, 10, 13, 16].map((k) => blipScale(1, k))).toEqual([1, 1, 2, 3, 3, 4, 5]);
+    expect(blipScale(3, 6)).toBe(3);
+  });
+});
+
+describe('a map that fits the screen (D-CLIENT-46)', () => {
+  const lib = artFor(['core', 'barracks', 'copper_wall', 'rifleman', 'harvester', 'commander_t1']);
+
+  /** One frame of the match with the whole map open: what is marked on it, and the frame and border over it. */
+  function open(o: { at?: [number, number]; size?: number } = {}) {
+    const f = renderSetup(lib, { controller: true, zoom: 4 });
+    const [x, y] = o.at ?? [500, 400];
+    f.client.intents.emit({ t: 'PanTo', x, y });
+    openMap(f, o.size);
+    f.push();
+    const { st } = f;
+    const t = new TacticalView();
+    const look = () => {
+      const { camera, screen, hudScale } = st;
+      const g = computeView(f.rc.geom, screen.w, screen.h, camera.x, camera.y, camera.zoom, hudScale, camera.tacticalPx, cameraAnchor(st));
+      t.draw(f.rc);
+      const [, marks, frame] = t.root.children.map((c, i) => (i ? paint(c as Parameters<typeof paint>[0]) : null!));
+      return { g, k: g.scale, marks, frame, px: (tx: number) => g.originX + tx * g.scale, py: (ty: number) => g.originY + ty * g.scale };
+    };
+    return { ...f, look };
+  }
+
+  it('is drawn where the layout puts it', () => {
+    const f = open();
+    const { g, k } = f.look();
+    const map = f.st.camera.map!;
+    expect([map.still, k, g.originX, g.originY]).toEqual([true, map.k, map.x, map.y]);
+  });
+
+  it('buildings are outlines as thick as the tiles are big, with a darker fill; plans have none', () => {
+    const f = open();
+    const { k, marks, px, py } = f.look();
+    const t = Math.round(k / 4);
+    expect(t).toBeGreaterThan(1);
+    for (const [id, owner] of [[BARRACKS, 0], [ENEMY_BARRACKS, 1]]) {
+      const s = f.client.structures.get(id)!;
+      const [x, y, w, h] = [px(s.tx), py(s.ty), s.w * k, s.h * k];
+      const { indices } = f.rc.ramp(owner);
+      expect(marks.within(x, y, x + w - 1, y + h - 1, [indices[3]]), `${id}`).toBe(w * h - (w - 2 * t) * (h - 2 * t));
+      expect(marks.within(x + t, y + t, x + w - 1 - t, y + h - 1 - t, [indices[1]]), `${id}`).toBe((w - 2 * t) * (h - 2 * t));
+      expect(marks.within(x - 1, y - 1, x + w, y + h), `${id}`).toBe(w * h);
+    }
+    const p = f.client.structures.get(PLAN)!;
+    expect(marks.within(px(p.tx), py(p.ty), px(p.tx) + k - 1, py(p.ty) + k - 1, [f.rc.ramp(0).indices[1]])).toBe(k * k - (k - 2 * t) ** 2);
+  });
+
+  it('buildings you only remember are empty outlines, a shade darker than those in sight', () => {
+    const f = open();
+    f.push((v) => (v.ghosts = [{ id: 77, def: 'barracks', owner: 1, tx: 50, ty: 20, w: 3, h: 3, hp: 1, maxHp: 1, state: 'active', seenTick: v.tick, stale: false }] as unknown as typeof v.ghosts));
+    const { k, marks, px, py } = f.look();
+    const [x, y, size] = [px(50), py(20), 3 * k];
+    const outline = size * size - (size - 2 * Math.round(k / 4)) ** 2;
+    const [, , darker, inSight] = f.rc.ramp(1).indices;
+    expect(marks.within(x, y, x + size - 1, y + size - 1, [darker])).toBe(outline);
+    expect(marks.within(x, y, x + size - 1, y + size - 1)).toBe(outline);
+    expect(darker).not.toBe(inSight);
+  });
+
+  it('a Core stands out by its bright heart', () => {
+    const f = open();
+    const { k, marks, px, py } = f.look();
+    const s = f.client.structures.get(CORE)!;
+    const mid = [px(s.tx) + 2 * k, py(s.ty) + 2 * k];
+    expect(marks.at(mid[0], mid[1])).toBe(f.rc.ramp(0).indices[3]);
+    // Between the heart and the outline: the fill.
+    expect(marks.at(px(s.tx) + Math.round(k / 4) + 1, mid[1])).toBe(f.rc.ramp(0).indices[1]);
+  });
+
+  it('units are blips of whole blocks, bigger than before', () => {
+    const f = open();
+    const { k, marks, px, py } = f.look();
+    const b = blipScale(f.st.screen.dpr, k);
+    const u = f.client.units.get(ENEMY)!; // a rifleman in the open
+    const x = px(u.x / 4096) - 2 * b;
+    const y = py(u.y / 4096) - 2 * b;
+    expect(b).toBeGreaterThan(1);
+    const { indices } = f.rc.ramp(1);
+    expect(marks.within(x - 2 * b, y - 2 * b, x + 6 * b, y + 6 * b)).toBe(16 * b * b);
+    expect(marks.within(x + b, y + b, x + 3 * b - 1, y + 3 * b - 1, [indices[2]])).toBe(4 * b * b);
+  });
+
+  it('corner brackets show what you see when you go back in, cut off at the map’s edge', () => {
+    for (const at of [[500, 400], [40, 1000]] as [number, number][]) {
+      const f = open({ at });
+      const { g, k, frame } = f.look();
+      const w = pixelFrame(f.st);
+      const sx = (x: number) => g.originX + Math.round((Math.min(1024, Math.max(0, x)) * k) / 16);
+      const sy = (y: number) => g.originY + Math.round((Math.min(1024, Math.max(0, y)) * k) / 16);
+      const box = { x0: sx(w.x0), y0: sy(w.y0), x1: sx(w.x1) - 1, y1: sy(w.y1) - 1 };
+      expect(frame.box(P.white)).toEqual(box);
+      for (const x of [box.x0, box.x1]) for (const y of [box.y0, box.y1]) expect(frame.at(x, y)).toBe(P.white);
+      // Open in the middle of every side, and inside.
+      const [mx, my] = [Math.round((box.x0 + box.x1) / 2), Math.round((box.y0 + box.y1) / 2)];
+      for (const [x, y] of [[mx, box.y0], [mx, box.y1], [box.x0, my], [box.x1, my], [mx, my]]) expect(frame.at(x, y)).toBe(-1);
+      // Dark on both sides of the white, so that it shows on any ground.
+      expect(frame.count(P.ink)).toBeGreaterThan(0);
+    }
+  });
+
+  it('a border shows where the map ends: unknown ground is as black as what is beyond', () => {
+    const f = open();
+    const { g, k, frame } = f.look();
+    const [x0, y0, x1, y1] = [g.originX, g.originY, g.originX + 64 * k, g.originY + 64 * k];
+    for (const [x, y] of [[x0 - 1, y0 + 9], [x1, y0 + 9], [x0 + 9, y0 - 1], [x0 + 9, y1], [x0 - 1, y0 - 1], [x1, y1]]) expect(frame.at(x, y)).toBe(P.slate);
+    expect(frame.at(x0, y0)).toBe(-1);
+  });
+
+  it('rings are as thick as the outlines: a fresh Locator ping is solid, an old one dotted', () => {
+    const f = open();
+    const ping = (age: number) =>
+      f.push((v) => (v.you.pings = [{ id: 1, target: 1, x: 24 * 4096, y: 46 * 4096, r: 8 * 4096, tick: v.tick - age, untilTick: v.tick + 4000, kind: 'pulse' }] as unknown as typeof v.you.pings));
+    ping(0);
+    const { k, marks, px, py } = f.look();
+    const t = Math.round(k / 4);
+    const [cx, cy, r, c] = [px(24), py(46), 8 * k, f.rc.ramp(1).indices[3]];
+    // Its line from the outside in, on all four sides, at the distance it stands for.
+    for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const line: number[] = [];
+      for (let d = r - 2 * t; d <= r + 2 * t; d++) if (marks.at(cx + ux * d, cy + uy * d) === c) line.push(d);
+      expect(line.length, `${ux},${uy}`).toBe(t);
+      expect(line.every((d) => Math.abs(d - r) <= t), `${line} ${r}`).toBe(true);
+    }
+    ping(3000);
+    const old = f.look().marks.within(cx - r - 2 * t, cy - r - 2 * t, cx + r + 2 * t, cy + r + 2 * t, [f.rc.ramp(1).indices[1]]);
+    expect([old > 0, old % (t * t)]).toEqual([true, 0]);
+  });
+
+  it('nothing is marked outside it', () => {
+    const f = open();
+    f.push((v) => {
+      v.you.pings = [{ id: 1, target: 1, x: 2 * 4096, y: 3 * 4096, r: 20 * 4096, tick: v.tick, untilTick: v.tick + 400, kind: 'pulse' }] as unknown as typeof v.you.pings;
+      v.you.veils = [{ owner: 0, x: 6 * 4096, y: 6 * 4096 }] as unknown as typeof v.you.veils;
+      v.graceEndTick = v.tick + 4000;
+    });
+    const { g, k, marks } = f.look();
+    const b = marks.box()!;
+    expect(marks.count(f.rc.ramp(0).indices[3])).toBeGreaterThan(100);
+    expect([b.x0 >= g.originX, b.y0 >= g.originY, b.x1 < g.originX + 64 * k, b.y1 < g.originY + 64 * k]).toEqual([true, true, true, true]);
   });
 });

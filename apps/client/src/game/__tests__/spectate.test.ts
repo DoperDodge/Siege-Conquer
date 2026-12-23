@@ -3,6 +3,7 @@
 import type { SpectateView, ViewEvent, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { COMMANDER, CORE, ENEMY, ENEMY_BARRACKS, PLAN, RIFLE_A, fallen, setup, types, type FixtureOptions } from '../../input/__tests__/helpers';
+import { mapView } from '../../hud/layout';
 import { GameClient } from '../client';
 import { FINALE, FINALE_GLIDE_PX } from '../finale';
 import { ZOOM_TACTICAL } from '../layout';
@@ -271,6 +272,17 @@ describe('the camera', () => {
     expect(t.cam()).toEqual(at);
     t.see(1);
     expect(t.st.camera.zoom).toBe(ZOOM_TACTICAL);
+  });
+
+  it('the whole map stands in the room your own HUD leaves it', () => {
+    const t = match();
+    const { screen, hudScale, layout } = t.st;
+    const o = { screenW: screen.w, screenH: screen.h, hudScale, layout, leftHanded: false };
+    const { mapW, mapH } = t.client.info!;
+    t.see(1);
+    const map = mapView({ ...o, spectate: true }, mapW, mapH);
+    expect([t.st.camera.tacticalPx, t.st.camera.map]).toEqual([map.k, map]);
+    expect(map.still && map.k > mapView(o, mapW, mapH).k).toBe(true); // no sidebar any more
   });
 });
 

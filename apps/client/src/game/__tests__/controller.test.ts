@@ -5,13 +5,14 @@ import { FOG_VISIBLE, SF, UF, buildMatchInfo, type DropView, type MatchInfo, typ
 import { describe, expect, it } from 'vitest';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { GameClient } from '../client';
-import { viewFocus } from '../../hud/layout';
-import { FOCUS_GLIDE_MS, GameController, REROUTE_PAN_MS } from '../controller';
+import { mapView, viewFocus, type LayoutOptions } from '../../hud/layout';
+import { pixelFrame } from '../camera';
+import { FOCUS_GLIDE_MS, GameController, REROUTE_PAN_MS, ZOOM_STAY_MS } from '../controller';
 import { pickValid } from '../drop';
-import { NO_INSETS, ZOOM_TACTICAL } from '../layout';
+import { NO_INSETS, ZOOM_TACTICAL, effectiveScale } from '../layout';
 import { entitiesInRect, pickEntityAt } from '../hittest';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
-import { cameraAnchor, createClientState } from '../state';
+import { cameraAnchor, createClientState, flightMode, mapStill, type ClientState } from '../state';
 
 const W = 64;
 const H = 64;
@@ -94,7 +95,7 @@ function setup() {
   now += 50;
   t.views.emit(view(2));
   now += 200;
-  return { t, client, ctl, state };
+  return { t, client, ctl, state, wait: (ms: number) => (now += ms) };
 }
 
 describe('view focus (D-CLIENT-34)', () => {
@@ -149,6 +150,190 @@ describe('view focus (D-CLIENT-34)', () => {
     // The camera's point is in its middle.
     expect((r.x0 + r.x1) / 2).toBeCloseTo(state.camera.x, 6);
     expect((r.y0 + r.y1) / 2).toBeCloseTo(state.camera.y, 6);
+  });
+});
+
+describe('the Tactical View (§18.6, D-CLIENT-46)', () => {
+  const optionsOf = (st: ClientState): LayoutOptions => ({ screenW: st.screen.w, screenH: st.screen.h, hudScale: st.hudScale, layout: st.layout, leftHanded: st.settings.leftHanded, safe: st.screen.safe });
+  const scaleOf = (st: ClientState) => effectiveScale(st.camera.zoom, st.hudScale, st.camera.tacticalPx);
+  const toScreen = (st: ClientState, wx: number, wy: number) => ({ x: cameraAnchor(st).x + (wx - st.camera.x) * scaleOf(st), y: cameraAnchor(st).y + (wy - st.camera.y) * scaleOf(st) });
+  const toWorld = (st: ClientState, p: { x: number; y: number }) => ({ x: st.camera.x + (p.x - cameraAnchor(st).x) / scaleOf(st), y: st.camera.y + (p.y - cameraAnchor(st).y) / scaleOf(st) });
+  const LYING = { w: 2250, h: 1026, cssW: 750, cssH: 342, dpr: 3, safe: NO_INSETS };
+
+  /** The whole map on screen, one frame in; the camera's point where it was asked for, or on the ship at (168, 168). */
+  function open(o: { phone?: boolean; at?: [number, number]; size?: number } = {}) {
+    const f = setup();
+    const { client, ctl, state } = f;
+    if (o.size) client.info!.mapW = client.info!.mapH = o.size;
+    if (o.phone) {
+      state.layout = 'phone';
+      state.screen = LYING;
+      state.hudScale = 5;
+    }
+    state.camera.follow = !o.at;
+    [state.camera.x, state.camera.y] = o.at ?? [168, 168];
+    const frame = () => ctl.update((f.wait(16), client.now()), 16);
+    frame();
+    f.wait(ZOOM_STAY_MS);
+    client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical' });
+    frame();
+    const zoomAt = (delta: number, wx: number, wy: number) => {
+      const p = toScreen(state, wx, wy);
+      client.intents.emit({ t: 'Zoom', delta, anchorX: p.x, anchorY: p.y });
+      return p;
+    };
+    return { ...f, frame, zoomAt };
+  }
+
+  it('knows at every zoom where the map would stand, and follows the screen, the HUD scale and the hand', () => {
+    const { client, ctl, state } = setup();
+    for (const change of [
+      () => {},
+      () => (state.hudScale = 2),
+      () => ((state.layout = 'phone'), (state.screen = LYING), (state.hudScale = 5)),
+      () => (state.settings = { ...state.settings, leftHanded: true }),
+      () => (client.info!.mapW = client.info!.mapH = 96),
+      () => (state.camera.zoom = ZOOM_TACTICAL),
+    ]) {
+      change();
+      ctl.update(2000, 16);
+      const map = mapView(optionsOf(state), client.info!.mapW, client.info!.mapH);
+      expect([state.camera.tacticalPx, state.camera.map]).toEqual([map.k, map]);
+    }
+  });
+
+  it('a map that fits stands still: the camera’s point moves over it', () => {
+    const { client, ctl, state, frame } = open({ at: [300, 200] });
+    const { x, y, still } = state.camera.map!;
+    expect([still, mapStill(state)]).toEqual([true, true]);
+    for (const [cx, cy] of [[300, 200], [0, 0], [1024, 1024], [701, 333]]) {
+      client.intents.emit({ t: 'PanTo', x: cx, y: cy });
+      frame();
+      const corner = toScreen(state, 0, 0);
+      expect([Math.abs(corner.x - x) <= 1, Math.abs(corner.y - y) <= 1]).toEqual([true, true]);
+      const at = cameraAnchor(state);
+      expect([Number.isInteger(at.x), Number.isInteger(at.y)]).toEqual([true, true]);
+      const r = ctl.visibleRect();
+      expect(r.x0 <= 0 && r.y0 <= 0 && r.x1 >= 1024 && r.y1 >= 1024).toBe(true);
+    }
+  });
+
+  it('a map too big for the screen scrolls under the camera’s point', () => {
+    const { client, state, frame } = open({ phone: true, size: 320, at: [300, 200] });
+    const { x, y, still } = state.camera.map!;
+    expect([still, mapStill(state)]).toEqual([false, false]);
+    client.intents.emit({ t: 'PanTo', x: 2000, y: 1500 });
+    frame();
+    expect(cameraAnchor(state)).toEqual({ x, y });
+  });
+
+  it('the frame on it is what the pixel zoom will show', () => {
+    for (const phone of [false, true]) {
+      const { client, ctl, state, frame } = open({ phone, at: [400, 500] });
+      const f = pixelFrame(state);
+      client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: false });
+      frame();
+      expect(mapStill(state)).toBe(false);
+      const r = ctl.visibleRect();
+      for (const k of ['x0', 'y0', 'x1', 'y1'] as const) expect(f[k]).toBeCloseTo(r[k], 6);
+    }
+  });
+
+  it('zooming in goes where you point, with the place under the cursor', () => {
+    for (const [wx, wy] of [[800, 700], [420, 420]]) {
+      const { state, zoomAt } = open({ at: [400, 400] });
+      const p = zoomAt(1, wx, wy);
+      expect(state.camera.zoom).toBe(1);
+      const w = toWorld(state, p);
+      expect(Math.abs(w.x - wx)).toBeLessThanOrEqual(1);
+      expect(Math.abs(w.y - wy)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('following your ship, it stays with it if you point inside its frame; elsewhere it lets go', () => {
+    const inside = open();
+    inside.zoomAt(1, 200, 180);
+    inside.frame();
+    expect([inside.state.camera.x, inside.state.camera.y, inside.state.camera.follow]).toEqual([168, 168, true]);
+    const away = open();
+    const p = away.zoomAt(1, 800, 700);
+    away.frame();
+    expect(away.state.camera.follow).toBe(false);
+    expect(Math.abs(toWorld(away.state, p).x - 800)).toBeLessThanOrEqual(1);
+  });
+
+  it('on touch the ship flies to the camera’s point: only pointing outside the frame moves it', () => {
+    const inside = open({ phone: true });
+    expect(flightMode(inside.state)).toBe('follow_camera');
+    inside.zoomAt(3, 180, 200);
+    expect([inside.state.camera.x, inside.state.camera.y, inside.state.camera.zoom]).toEqual([168, 168, 3]);
+    const away = open({ phone: true });
+    const p = away.zoomAt(3, 800, 700);
+    expect(Math.abs(toWorld(away.state, p).x - 800)).toBeLessThanOrEqual(1);
+    expect(away.state.camera.follow).toBe(true); // means nothing here, and is kept
+    // Between pixel zooms the pinch never sends the ship away, whatever was tapped before; a locked ship stays anyway.
+    away.client.intents.emit({ t: 'PanTo', x: 500, y: 500 });
+    away.client.intents.emit({ t: 'Zoom', delta: 1, anchorX: 200, anchorY: 100 });
+    expect([away.state.camera.x, away.state.camera.y]).toEqual([500, 500]);
+    away.state.shipLocked = true;
+    away.client.intents.emit({ t: 'Zoom', delta: 1, anchorX: 200, anchorY: 100 });
+    expect([away.state.camera.x, away.state.camera.y]).not.toEqual([500, 500]);
+  });
+
+  it('the keys and the button go back to where you were', () => {
+    for (const phone of [false, true]) {
+      const { client, state } = open({ phone, at: [400, 500] });
+      client.intents.emit({ t: 'Zoom', delta: 1 });
+      expect([state.camera.x, state.camera.y, state.camera.zoom]).toEqual([400, 500, 1]);
+    }
+  });
+
+  it('comes back to the place you played at: the steps out round the cursor don’t shift it', () => {
+    // The camera's place, how far you move on between the steps, and where that takes you back to.
+    for (const [x, pan, back] of [[400, 0, 400], [10, 0, 10], [400, 30, 430]]) {
+      const { client, ctl, state, wait } = setup();
+      const frame = () => ctl.update((wait(16), client.now()), 16);
+      client.intents.emit({ t: 'PanTo', x: x!, y: 500 });
+      frame();
+      wait(ZOOM_STAY_MS);
+      for (let i = 0; i < 3; i++) {
+        client.intents.emit({ t: 'Zoom', delta: -1, anchorX: 1500, anchorY: 900 });
+        if (i === 1 && pan) client.intents.emit({ t: 'Pan', dx: pan, dy: 0 });
+        frame();
+      }
+      expect([state.camera.zoom, state.camera.x, state.camera.y], `${x} ${pan}`).toEqual([ZOOM_TACTICAL, back, 500]);
+      client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: false });
+      expect([state.camera.zoom, state.camera.x, state.camera.y]).toEqual([3, back, 500]);
+    }
+  });
+
+  it('comes back at the zoom you played at, not at the last step on the way out', () => {
+    const { client, state, wait } = setup();
+    const zoom = (delta: number) => client.intents.emit({ t: 'Zoom', delta });
+    const back = () => {
+      client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical', on: false });
+      return state.camera.zoom;
+    };
+    wait(ZOOM_STAY_MS); // at 3, the zoom of the start
+    for (let i = 0; i < 3; i++) zoom(-1);
+    expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
+    expect(back()).toBe(3);
+    // Pinches take their time: a second or two between them is no stay.
+    wait(ZOOM_STAY_MS);
+    for (let i = 0; i < 3; i++, wait(1800)) zoom(-1);
+    expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
+    expect(back()).toBe(3);
+    // Stayed a while on the way: that is the one.
+    zoom(-1);
+    wait(ZOOM_STAY_MS);
+    zoom(-1);
+    zoom(-1);
+    expect(back()).toBe(2);
+    // Zoomed in on purpose: there, however short.
+    zoom(3);
+    for (let i = 0; i < 5; i++) zoom(-1);
+    expect(state.camera.zoom).toBe(ZOOM_TACTICAL);
+    expect(back()).toBe(5);
   });
 });
 
@@ -279,7 +464,7 @@ describe('GameController', () => {
     expect(state.camera.zoom).toBe(0);
     expect(state.overlays.tactical).toBe(true);
     client.intents.emit({ t: 'ToggleOverlay', overlay: 'tactical' });
-    expect(state.camera.zoom).toBe(1);
+    expect(state.camera.zoom).toBe(2); // where the steps out began
     client.intents.emit({ t: 'Zoom', delta: 10 });
     expect(state.camera.zoom).toBe(6);
     client.intents.emit({ t: 'Cancel' });
@@ -410,9 +595,10 @@ describe('drop phase and landing', () => {
     const pin = { x: (t.sent.at(-1) as { x: number }).x, y: (t.sent.at(-1) as { y: number }).y };
     // Rerouted: the camera starts on the pin and eases to the Core's real centre.
     const land = { tx: 60, ty: 30, rerouted: true, startTick: 600, impactTick: 650 };
+    expect(state.camera.map).toBeNull(); // the Orbital View places the map its own way
     emit('landing', base({ pick: pin, land }));
     expect(state.camera.zoom).toBe(3);
-    expect(state.camera.tacticalPx).toBe(0);
+    expect([state.camera.tacticalPx, state.camera.map]).toEqual([0, null]);
     expect(Math.abs(state.camera.x - pin.x * 16)).toBeLessThanOrEqual(8 * 16 * 0.2 + 16);
     step(REROUTE_PAN_MS / 2);
     const mid = state.camera.x;
@@ -425,6 +611,7 @@ describe('drop phase and landing', () => {
     emit('grace', null);
     expect(state.drop).toBeNull();
     expect(state.camera.zoom).toBe(3);
+    expect(state.camera.map).toMatchObject({ still: true });
   });
 
   it('uses the whole screen in orbit and for the landing, then glides the view to the HUD’s focus (D-CLIENT-34)', () => {

@@ -8,9 +8,10 @@
 //    1–9 above it, commander Q/E and relic slots beside it (§17.3). Tablet = same with bigger targets.
 //  - Phone (§18.4, §17.4): top bar with MENU / clock / RELIC, minimap top-right, build panel
 //    bottom-right (category column on the far right, 4×3 item grid, info row), button clusters
-//    bottom-left, cash + compact power bar under them. Settings.leftHanded mirrors all of it.
+//    bottom-left, cash + compact power bar under them. Settings.leftHanded mirrors all of it. In the
+//    Tactical View the build panel and the minimap make room for the whole map (D-CLIENT-46).
 
-import { NO_INSETS, type Insets } from '../game/layout';
+import { NO_INSETS, tacticalTilePx, type Insets } from '../game/layout';
 import type { Layout } from '../game/settings';
 
 export interface Rect {
@@ -404,6 +405,10 @@ export interface PhoneLayout {
   kind: 'phone';
   canvas: HudCanvas;
   mirrored: boolean;
+  /** Over the whole map (the Tactical View, D-CLIENT-46): no build panel, no minimap. Their rects stay the match's. */
+  map: boolean;
+  /** From there back to the match. */
+  close: Rect | null;
   view: Rect;
   menu: Rect;
   /** Clock / alive / phase text origin. */
@@ -421,6 +426,8 @@ export interface PhoneLayout {
   fullMap: Rect;
   /** Its close button, beside it (lying down) or on top of it. */
   fullClose: Rect;
+  /** Next to that: from there to the Tactical View, the map you can command on (D-CLIENT-46). */
+  fullOpen: Rect;
   buildPanel: Rect;
   /** Upright with one column of category tabs, that column goes on above the panel: this part of it (else null). */
   tabsTop: Rect | null;
@@ -440,7 +447,9 @@ export interface PhoneLayout {
    * (right edge mirrored), never over the MENU / clock / controls, the minimap or the build panel.
    */
   cardArea: Rect;
-  /** Aim card (D-CLIENT-29): covers the build panel while a power is being aimed. */
+  /** Its bottom edge, its side and its least width: the command card's, or over a corner of the whole map. */
+  cardAnchor: Rect;
+  /** Aim card (D-CLIENT-29): covers the build panel (over the whole map: the clusters) while a power is being aimed. */
   aim: Rect;
   feed: FeedAnchor;
   chat: FeedAnchor;
@@ -478,13 +487,17 @@ export interface LayoutOptions {
   leftHanded: boolean;
   /** Screen.safe. */
   safe?: Insets;
-  /** You are out and watch the match (viewFocus: the spectator's HUD). */
+  /** The Tactical View is open: a phone makes room for it. */
+  map?: boolean;
+  /** You are out and watch the match (viewFocus, mapView: the spectator's HUD). */
   spectate?: boolean;
+  /** The match is over (mapView: nothing but the letterbox bars). */
+  finale?: boolean;
 }
 
 export function computeLayout(o: LayoutOptions): HudLayout {
   const canvas = hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe);
-  return o.layout === 'phone' ? phoneLayout(canvas, o.leftHanded) : desktopLayout(canvas, o.layout === 'tablet' ? 'tablet' : 'desktop');
+  return o.layout === 'phone' ? phoneLayout(canvas, o.leftHanded, o.map) : desktopLayout(canvas, o.layout === 'tablet' ? 'tablet' : 'desktop');
 }
 
 /** Right-aligned control strip ending at x = right: [pause][1×][2×][4×]  [MENU]. */
@@ -552,45 +565,55 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
 /** Status strip width (D-CLIENT-33): its longest line, "REACH A DERELICT CORE: 142 TILES", with the panel's padding. */
 export const STATUS_W = 200;
 
-/** What is on screen where the alerts, chat and kill feed go: the status strip's height (HUD px), alerts, feed lines. */
+/**
+ * What is on screen where the alerts, chat and kill feed go: the status strip's height (HUD px), alerts, feed lines, and
+ * how far down a structure's card at the top of the whole map reaches (0: none there; StructCard).
+ */
 export interface FeedLoad {
   strip: number;
   alerts: number;
   feed: number;
+  card: number;
 }
 
 /**
- * Where the alerts, chat and kill feed go right now (D-CLIENT-33, D-CLIENT-34). The alerts start under the status strip.
+ * Where the status strip, the alerts, chat and kill feed go right now (D-CLIENT-33, D-CLIENT-34), all of them under a
+ * structure's card at the top (D-CLIENT-46). The alerts start under the strip.
  * Phones keep their column's bottom: the alerts give up slots (landscape keeps one, portrait two), then the chat under
  * them gives up its oldest lines, then it moves down. The kill feed is beside the strip and the alerts, as wide as they
- * leave it; in portrait it needs the whole width, so it goes under those on screen. A spectator's chat stays put: it is
- * over the bar at the bottom.
+ * leave it; in portrait (and over the whole map) it needs all the width, so it goes under those on screen. A spectator's
+ * chat stays put: it is over the bar at the bottom.
  */
-export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, load: FeedLoad): { alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
-  const { status: s, alerts: a, canvas } = l;
+export function feedAnchors(l: DesktopLayout | PhoneLayout | SpectateLayout, load: FeedLoad): { status: StatusAnchor; alerts: AlertAnchor; chat: FeedAnchor; feed: FeedAnchor } {
+  const { alerts: a, canvas } = l;
   const phone = l.kind === 'phone' || (l.kind === 'spectate' && l.phone);
   const mirrored = (l.kind === 'phone' || l.kind === 'spectate') && l.mirrored;
   const portrait = phone && canvas.H > canvas.W;
   const under = (over: number) => (l.kind === 'phone' ? chatUnder(l.chat, over) : l.chat);
   const pitch = a.itemH + 1;
   const end = a.y + a.maxItems * pitch;
-  const top = load.strip > 0 ? Math.max(a.y, s.y + load.strip + 3) : a.y;
+  const from = load.card > 0 ? load.card + 3 : 0;
+  const s = { ...l.status, y: Math.max(l.status.y, from) };
+  const top = Math.max(a.y, from, load.strip > 0 ? s.y + load.strip + 3 : 0);
   const n = phone ? Math.max(portrait ? 2 : 1, Math.min(a.maxItems, Math.floor((end - top) / pitch))) : a.maxItems;
   const alerts = { ...a, y: top, maxItems: n };
   const shown = Math.min(load.alerts, n);
-  if (portrait) {
-    const feed = { ...l.feed, y: Math.max(l.feed.y, load.strip > 0 || shown > 0 ? top + shown * pitch : 0), w: canvas.W - 6 };
-    const bottom = Math.max(top + n * pitch, load.feed > 0 ? feed.y + load.feed * FEED_LINE_H + 2 : 0);
-    return { alerts, chat: under(bottom - end), feed };
+  // The strip and the alerts share their left (or mirrored: right) edge; the feed's lines come from the other side.
+  const room = mirrored ? a.x + a.w + 2 - l.feed.x : l.feed.x - (a.x - 2);
+  if (portrait || (l.kind === 'phone' && l.map)) {
+    const y = Math.max(l.feed.y, load.strip > 0 || shown > 0 || from > 0 ? top + shown * pitch : 0);
+    // With all of that above it the feed is short, for a line of chat under it.
+    const lines = Math.max(1, Math.min(l.feed.maxLines, Math.floor((canvas.H - y - 2) / FEED_LINE_H) - 1));
+    const feed = { ...l.feed, y, w: room - 3, maxLines: lines };
+    const bottom = Math.max(top + n * pitch, load.feed > 0 ? y + Math.min(load.feed, lines) * FEED_LINE_H + 2 : 0);
+    return { status: s, alerts, chat: under(bottom - end), feed };
   }
-  // The strip and the alerts share the left (or mirrored: right) edge; keep 4 px off whichever shows. A small phone has
-  // no room for a line beside the strip: the feed goes under it.
-  const room = mirrored ? canvas.W - l.feed.x : l.feed.x;
+  // Keep 4 px off whichever shows. A small phone has no room for a line beside the strip: the feed goes under it.
   const strip = load.strip > 0 ? s.w : 0;
   const beside = room - strip - 6 >= FEED_MIN_W;
   const taken = Math.max(beside ? strip : 0, shown > 0 ? a.w : 0) + 6;
   const feed = { ...l.feed, y: beside ? l.feed.y : Math.max(l.feed.y, top), w: room - taken };
-  return { alerts, chat: under(top + n * pitch - end), feed };
+  return { status: s, alerts, chat: under(top + n * pitch - end), feed };
 }
 
 /** The chat once what is above it runs `over` px past its usual end: fewer lines first, then lower. */
@@ -615,6 +638,8 @@ const PHONE_INFO_H = 14;
 const PHONE_CARD_H = 30;
 /** The top row: MENU, the clock's panel (two lines of text), RELIC and the clock controls. */
 const PHONE_TOP_H = 22;
+/** The full map's button to the Tactical View: the width of its label. */
+const FULL_OPEN_W = 60;
 /** The command card's width with six full-size buttons, a transport's (see phoneCommandRect). */
 const PHONE_CARD_FULL_W = 6 * (PHONE_BTN - 4) + 5 * 2 + 6;
 /** Widest the phone structure card may get (HUD px): about 48 characters beside its buttons, or two columns. */
@@ -722,10 +747,91 @@ function phoneClusters(bottom: number, twoRows = false): PhoneClusters {
  * minimap), button clusters bottom-left with cash + power under them, the 4×3 build panel bottom-right. Portrait
  * (D-CLIENT-25) stacks the same pieces for a narrow canvas: MENU + RELIC, the clock text on three lines and the minimap
  * at the top; the build panel spans the bottom (3 columns), with the cash line and the clusters above it, and the
- * command card above the clusters.
+ * command card above the clusters. `map`: the Tactical View is open.
  */
-export function phoneLayout(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
-  return canvas.H > canvas.W ? phonePortrait(canvas, mirrored) : phoneLandscape(canvas, mirrored);
+export function phoneLayout(canvas: HudCanvas, mirrored: boolean, map = false): PhoneLayout {
+  const l = canvas.H > canvas.W ? phonePortrait(canvas, mirrored) : phoneLandscape(canvas, mirrored);
+  return map ? phoneMap(l) : l;
+}
+
+/** Beside the whole map lying down: a column that holds the clusters, or better the cash and the power side by side. */
+const MAP_COL_MIN = 2 + 4 * PHONE_PITCH;
+const MAP_COL_MAX = 162;
+
+/**
+ * The phone's HUD over the whole map (the Tactical View, D-CLIENT-46): the build panel and the minimap go, and a button in
+ * the corner leads back. Upright the clock controls move up into the top row, the clock under it gets the whole width, and
+ * the map has the room from there down to the buttons. Lying down the buttons stand in a column on the left, the clock
+ * controls under the way back, and the map has the whole height between them.
+ */
+function phoneMap(l: PhoneLayout): PhoneLayout {
+  const { canvas, mirrored } = l;
+  const { W, H } = canvas;
+  const m = (r: Rect) => (mirrored ? mirrorRect(r, W) : r);
+  const upright = H > W;
+  const b = PHONE_TOP_H;
+  const menu = rect(2, 2, 34, b);
+  const relic = rect(menu.x + menu.w + 3, 2, 44, b);
+  const close = rect(W - 2 - b, 2, b, b);
+  const textY = 2 + b + 2 + 3;
+  // The width of the part on the left: a square map comes first, then the numbers side by side.
+  const colW = upright ? W - 2 : Math.max(MAP_COL_MIN, Math.min(MAP_COL_MAX, close.x - 2 - H - 8));
+  const cash = rect(2, H - 2 - 11, 96, 11);
+  const beside = Math.min(62, colW - (cash.x + cash.w + 2));
+  const stacked = beside < 48;
+  const power = stacked ? rect(cash.x, cash.y - 10, cash.w, 11) : rect(cash.x + cash.w + 2, cash.y, beside, 11);
+  const clustersEnd = power.y - (stacked ? 1 : 3);
+  const c = phoneClusters(clustersEnd, upright);
+  const command = upright
+    ? rect(2, c.q.y - 3 - PHONE_CARD_H, Math.min(W - 4, 160), PHONE_CARD_H)
+    : rect(2, c.q.y - 2 - PHONE_CARD_H, Math.max(4 * PHONE_PITCH - 3, colW - 4), PHONE_CARD_H);
+  // The clock's panel: 3 px round its lines (phoneClockRect).
+  const clockEnd = (lines: number) => textY + (lines - 1) * 9 + 7 + 3;
+  const topLines = upright || clockEnd(3) + 2 > command.y ? 2 : 3;
+  const stack = (i: number) => rect(close.x, close.y + b + 5 + i * (b + 1), b, b);
+  const controls = upright ? controlStrip(close.x, 2, b, 18, 20, 0) : { pause: stack(0), speeds: [stack(1), stack(2), stack(3)], menu };
+  const top = clockEnd(topLines) + 2;
+  const area = upright ? rect(0, top, W, command.y - 1 - top) : rect(colW + 2, 0, close.x - 2 - colW - 2, H);
+  // A structure's card: up from the command card, or lying down over the map's lower corner.
+  const cardAnchor = upright ? command : rect(area.x + 2, H - 2 - PHONE_CARD_H, 4 * PHONE_PITCH - 3, PHONE_CARD_H);
+  const cardTop = area.y + (upright ? 0 : 2);
+  const cardArea = rect(cardAnchor.x, cardTop, Math.min(PHONE_STRUCT_CARD_MAX_W, area.w - 4), cardAnchor.y + cardAnchor.h - cardTop);
+  // What comes and goes lies over the map: the strip and the alerts from its left, the kill feed from its right.
+  const x0 = area.x + 2;
+  const listY = area.y + 2;
+  const alertsW = Math.min(132, area.w - 8);
+  const statusW = Math.min(upright ? W : STATUS_W, area.w - 4);
+  const side = (x: number, align: 'left' | 'right') => (mirrored ? { x: W - x, align: align === 'left' ? ('right' as const) : ('left' as const) } : { x, align });
+  const focus = { x: area.x + Math.floor(area.w / 2), y: area.y + Math.floor(area.h / 2) };
+  if (mirrored) focus.x = W - focus.x;
+  const clusters = {} as PhoneClusters;
+  for (const k of Object.keys(c) as (keyof PhoneClusters)[]) clusters[k] = m(c[k]);
+  return {
+    ...l,
+    map: true,
+    close: m(close),
+    menu: m(menu),
+    topText: { ...side(5, 'left'), y: textY },
+    topW: colW - 8,
+    topLines,
+    relic: m(relic),
+    relicMenu: m(rect(2, relic.y + relic.h + 2, 104, 2 * 20 + 6)),
+    controls: { pause: m(controls.pause), speeds: controls.speeds.map(m), menu: m(menu) },
+    clusters,
+    cash: m(cash),
+    power: m(power),
+    command: m(command),
+    cardArea: m(cardArea),
+    cardAnchor: m(cardAnchor),
+    aim: m(rect(2, command.y, upright ? W - 4 : command.w, clustersEnd - command.y)),
+    feed: { ...side(area.x + area.w - 3, 'right'), y: listY, maxLines: l.feed.maxLines },
+    chat: { ...side(x0 + 1, 'left'), y: listY + 3 * 16 + 4 + 3 * 9, maxLines: 4, w: Math.min(220, Math.max(120, Math.floor(area.w / 2))) },
+    alerts: { x: mirrored ? W - x0 - alertsW : x0, y: listY, w: alertsW, itemH: 16, maxItems: 3, align: mirrored ? 'right' : 'left' },
+    banner: { cx: focus.x, y: focus.y + 10 },
+    status: { x: mirrored ? W - x0 - statusW : x0, y: listY, w: statusW },
+    clearArea: m(area),
+    focus,
+  };
 }
 
 function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
@@ -749,6 +855,7 @@ function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
   const fs = Math.max(64, Math.min(H, W - 2 * (PHONE_TOP_H + 4)));
   const fullMap = rect(Math.floor((W - fs) / 2), Math.floor((H - fs) / 2), fs, fs);
   const fullClose = rect(fullMap.x + fs + 2, fullMap.y + 2, PHONE_TOP_H, PHONE_TOP_H);
+  const fullOpen = rect(fullClose.x, fullClose.y + PHONE_TOP_H + 4, FULL_OPEN_W, PHONE_TOP_H);
   // ---- button clusters (bottom-left), cash + power under them, the compact command card between those and the build
   // panel, else above the clusters. The power goes beside the cash; or on top of it, sharing its border, where the panel
   // leaves it under 48 px there or the card needs the place ----
@@ -775,6 +882,7 @@ function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     controls,
     fullMap,
     fullClose,
+    fullOpen,
     bp,
     clusters,
     cash,
@@ -810,6 +918,7 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
   const fs = Math.max(64, Math.min(W, H - 2 * (PHONE_TOP_H + 4)));
   const fullMap = rect(Math.floor((W - fs) / 2), Math.floor((H - fs) / 2), fs, fs);
   const fullClose = rect(fullMap.x + fs - 2 - PHONE_TOP_H, fullMap.y - 2 - PHONE_TOP_H, PHONE_TOP_H, PHONE_TOP_H);
+  const fullOpen = rect(fullClose.x - 4 - FULL_OPEN_W, fullClose.y, FULL_OPEN_W, PHONE_TOP_H);
   // ---- bottom: build panel across the width (as many cameo columns as fit, 2..4; two rows on short screens) ----
   const bp = phonePanel(W, H, W - 4, H >= 470 ? PHONE_ROWS : 2, true);
   // ---- cash + power line above the panel, the clusters above it, the command card above the clusters ----
@@ -828,6 +937,7 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
     controls,
     fullMap,
     fullClose,
+    fullOpen,
     bp,
     clusters,
     cash,
@@ -843,6 +953,7 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
 }
 
 interface PhoneParts {
+  fullOpen: Rect;
   minimap: Rect;
   menu: Rect;
   relic: Rect;
@@ -873,6 +984,20 @@ export function phoneCommandRect(l: PhoneLayout, slots: number): Rect {
   const bw = Math.min(PHONE_BTN - 4, Math.floor((c.w - 6 - 4 * 2) / 5));
   const w = Math.min(l.cardArea.w, Math.max(c.w, slots * bw + (slots - 1) * 2 + 6));
   return { x: l.mirrored ? c.x + c.w - w : c.x, y: c.y, w, h: c.h };
+}
+
+/**
+ * Where the command card (at `card`) says how many units you command: over its outer corner. Upright the whole map ends
+ * right above the card (D-CLIENT-46), so there the count goes beside it, in two lines, if there is room for "COMMAND".
+ */
+export function phoneCountAt(l: PhoneLayout, card: Rect): { x: number; y: number; align: 'left' | 'right'; lines: 1 | 2 } {
+  const { W, H } = l.canvas;
+  if (l.map && H > W && W - card.w >= 2 + 4 + 41 + 2) {
+    const y = card.y + Math.floor((card.h - 16) / 2);
+    return l.mirrored ? { x: card.x - 4, y, align: 'right', lines: 2 } : { x: card.x + card.w + 4, y, align: 'left', lines: 2 };
+  }
+  const y = card.y - 9;
+  return l.mirrored ? { x: card.x + card.w - 2, y, align: 'right', lines: 1 } : { x: card.x + 2, y, align: 'left', lines: 1 };
 }
 
 /** The panel behind the phone's clock text when that is `w`×`h` px big: 3 px round it. */
@@ -923,6 +1048,8 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     kind: 'phone',
     canvas,
     mirrored,
+    map: false,
+    close: null,
     view: rect(0, 0, W, H),
     menu: m(p.menu),
     topText: p.topText,
@@ -934,6 +1061,7 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     minimap: m(p.minimap),
     fullMap: p.fullMap,
     fullClose: m(p.fullClose),
+    fullOpen: m(p.fullOpen),
     buildPanel: m(bp.panel),
     tabsTop: bp.tabsTop && m(bp.tabsTop),
     cats: bp.cats.map(m),
@@ -946,6 +1074,7 @@ function phoneResult(canvas: HudCanvas, mirrored: boolean, m: (r: Rect) => Rect,
     power: m(p.power),
     command: m(p.command),
     cardArea: m(cardArea),
+    cardAnchor: m(p.command),
     aim: m(bp.panel),
     feed: p.feed,
     chat: mirrored ? { x: W - 3, y: chatY, align: 'right', maxLines: 4, w: chatW } : { x: 3, y: chatY, align: 'left', maxLines: 4, w: chatW },
@@ -1361,12 +1490,53 @@ export function viewFocus(o: LayoutOptions): { x: number; y: number } {
   return { x: Math.floor(canvas.ox + focus.x * canvas.scale), y: Math.floor(canvas.oy + focus.y * canvas.scale) };
 }
 
+/** Where the Tactical View shows the map, in whole screen px (mapView). */
+export interface MapView {
+  /** Tile size. */
+  k: number;
+  /** The whole map fits and stands still with its corner at (x, y). Else it scrolls, with the camera's point there. */
+  still: boolean;
+  x: number;
+  y: number;
+}
+
+/** No bigger than the first pixel zoom, which shows the same tiles in full detail (screen px per tile). */
+const MAP_TILE_MAX = 16;
+
+/**
+ * The Tactical View of a map (§18.6, D-CLIENT-46). One that fits the part of the screen the HUD leaves clear stands still in
+ * the middle of it, as big as whole px per tile allow; a bigger one scrolls under the camera at 2..4 px per tile.
+ */
+export function mapView(o: LayoutOptions, mapW: number, mapH: number): MapView {
+  const canvas = hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe);
+  const { area, focus } = mapPlace(o, canvas);
+  const { ox, oy, scale } = canvas;
+  const w = area.w * scale;
+  const h = area.h * scale;
+  const k = Math.min(MAP_TILE_MAX, Math.floor(Math.min(w / Math.max(1, mapW), h / Math.max(1, mapH))));
+  const least = tacticalTilePx(o.hudScale);
+  if (k < least) return { k: least, still: false, x: Math.floor(ox + focus.x * scale), y: Math.floor(oy + focus.y * scale) };
+  return { k, still: true, x: Math.round(ox + area.x * scale + (w - mapW * k) / 2), y: Math.round(oy + area.y * scale + (h - mapH * k) / 2) };
+}
+
+/** The clear part of the canvas, and where the camera's point shows in it. */
+function mapPlace(o: LayoutOptions, canvas: HudCanvas): { area: Rect; focus: { x: number; y: number } } {
+  const { W, H } = canvas;
+  if (o.finale) {
+    const { barH } = finaleLayout(canvas, o.layout !== 'desktop');
+    return { area: rect(0, barH, W, H - 2 * barH), focus: { x: Math.floor(W / 2), y: Math.floor(H / 2) } };
+  }
+  const l = o.spectate ? spectateLayout(canvas, o.layout, o.leftHanded) : computeLayout({ ...o, map: true });
+  return { area: l.clearArea, focus: l.focus };
+}
+
 /** Every opaque panel / button rect of a layout that is always present (static hit areas; not the spectator's). */
 export function staticRects(l: HudLayout): Rect[] {
   if (l.kind === 'phone') {
     // The ship-lock button only shows in follow-camera flight, so it isn't a static rect.
     const c = l.clusters;
-    return [l.buildPanel, ...(l.tabsTop ? [l.tabsTop] : []), l.minimap, l.menu, l.relic, c.q, c.e, c.brk, c.rot, c.diag, c.x, c.pause, c.units, c.ok, l.cash, l.power];
+    const own = l.map ? [l.close!] : [l.buildPanel, ...(l.tabsTop ? [l.tabsTop] : []), l.minimap];
+    return [...own, l.menu, l.relic, c.q, c.e, c.brk, c.rot, c.diag, c.x, c.pause, c.units, c.ok, l.cash, l.power];
   }
   return [l.sidebar.rect, ...l.groups, ...l.cmdr, ...l.relics];
 }

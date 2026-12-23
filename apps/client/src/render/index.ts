@@ -26,6 +26,7 @@ import { Container, RenderTexture, Sprite, type Application } from 'pixi.js';
 import { getArt } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { Renderer } from '../game/contracts';
+import { cameraAnchor } from '../game/state';
 import { BenchScene } from './bench';
 import { AimLayer } from './aim';
 import { BrMarks } from './brmarks';
@@ -165,7 +166,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const shake = { x: 0, y: 0 };
   /** Geometry of the current camera / screen (shared by the frame and the coordinate API). */
   const currentGeom = (out: ViewGeom): ViewGeom =>
-    computeView(out, screenW, screenH, st.camera.x + (st.camera.zoom > 0 ? shake.x : 0), st.camera.y + (st.camera.zoom > 0 ? shake.y : 0), st.camera.zoom, st.hudScale, st.camera.tacticalPx, st.focus);
+    computeView(out, screenW, screenH, st.camera.x + (st.camera.zoom > 0 ? shake.x : 0), st.camera.y + (st.camera.zoom > 0 ? shake.y : 0), st.camera.zoom, st.hudScale, st.camera.tacticalPx, cameraAnchor(st));
 
   // The landing's fog (landing.ts): its own versions, never a GameClient fog version (≥ 0) or the benchmark's.
   let landFog: Uint8Array | null = null;

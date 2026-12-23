@@ -141,7 +141,7 @@ export function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hu
   const state = createClientState(DEFAULT_SETTINGS, layout, { w, h, cssW: w / dpr, cssH: h / dpr, dpr, safe: NO_INSETS }, scale, scale);
   let now = 1000;
   const client = new GameClient({ transport: t, state, now: () => now });
-  new GameController(client);
+  const ctl = new GameController(client);
   t.inits.emit(info());
   t.views.emit(view(1));
   now += 50;
@@ -174,5 +174,5 @@ export function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hu
     canvas.fire('pointerup', p.x, p.y, o);
     frame();
   };
-  return { t, client, state, hud, canvas, app, history, frame, at, phys, click, advance: (ms: number) => (now += ms), now: () => now };
+  return { t, client, ctl, state, hud, canvas, app, history, frame, at, phys, click, advance: (ms: number) => (now += ms), now: () => now };
 }

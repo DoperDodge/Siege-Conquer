@@ -11,8 +11,8 @@ import type { GameClient, Relation } from '../game/client';
 import type { Hud, Renderer } from '../game/contracts';
 import { pickEntityAt } from '../game/hittest';
 import type { Intent } from '../game/intents';
-import { effectiveScale } from '../game/layout';
-import type { ClientState, InputMode } from '../game/state';
+import { blipScale, effectiveScale } from '../game/layout';
+import { mapStill, type ClientState, type InputMode } from '../game/state';
 
 export type PointerKind = 'mouse' | 'touch' | 'pen';
 
@@ -85,12 +85,13 @@ export function createContext(client: GameClient, renderer: Pick<Renderer, 'scre
 /** Pick slop per pointer kind in CSS px (screen distance, converted to world px at the current zoom). */
 export const PICK_SLOP_CSS: Readonly<Record<PointerKind | 'hover', number>> = { mouse: 3, pen: 4, touch: 10, hover: 2 };
 /**
- * Tactical View (§18.6) draws units as blips of 4–7 px × round(dpr) centred on the unit
- * (render/tactical.ts), far larger than a footprint at k / 16 screen px per world px. Every pick there
- * reaches at least this many CSS px from a unit's centre, which covers each blip pixel (worst case: an
- * aircraft blip's corner at dpr 1.5, about 5.7 CSS px), so hover, click and tap all find the unit.
+ * Tactical View (§18.6) draws units as blips of 4–7 px × blipScale centred on the unit (render/tactical.ts), far larger
+ * than a footprint at k / 16 screen px per world px. Every pick there reaches at least this many CSS px from a unit's
+ * centre, and across its whole blip, so hover, click and tap all find the unit.
  */
 export const TACTICAL_PICK_MIN_CSS = 6;
+/** From a blip's centre to its farthest pixel, in blip px (an aircraft's corner). */
+const BLIP_REACH = 4.5;
 
 /** Physical px for a length given in CSS px. */
 export function cssPx(ctx: InputContext, css: number): number {
@@ -101,9 +102,21 @@ const pickOpts = { slop: 0 };
 
 /** Entity under a world point (0 = none) with a slop of `slopCss` CSS px. Allocation-free (hover runs it every frame). */
 export function pickAt(ctx: InputContext, wx: number, wy: number, slopCss: number): number {
-  const css = ctx.st.camera.zoom <= 0 ? Math.max(slopCss, TACTICAL_PICK_MIN_CSS) : slopCss;
-  pickOpts.slop = cssPx(ctx, css) / ctx.scale();
+  const s = ctx.scale();
+  let px = cssPx(ctx, slopCss);
+  if (ctx.st.camera.zoom <= 0) px = Math.max(px, cssPx(ctx, TACTICAL_PICK_MIN_CSS), BLIP_REACH * blipScale(ctx.st.screen.dpr, s * PX_PER_TILE));
+  pickOpts.slop = px / s;
   return pickEntityAt(ctx.client, wx, wy, pickOpts);
+}
+
+/**
+ * A drag went (dx, dy) screen px on: the map stays under the finger or the cursor. A whole map that stands still
+ * (D-CLIENT-46) can't be moved; there the camera's frame goes along instead.
+ */
+export function dragPan(ctx: InputContext, dx: number, dy: number): void {
+  if (!dx && !dy) return;
+  const s = mapStill(ctx.st) ? ctx.scale() : -ctx.scale();
+  ctx.emit({ t: 'Pan', dx: dx / s, dy: dy / s });
 }
 
 /** Owner relation of a unit/structure id (null = unknown id). */

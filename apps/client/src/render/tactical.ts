@@ -1,12 +1,14 @@
 // Tactical View (§18.6, camera.zoom 0): a clean strategic map drawn straight at screen resolution.
 //
-//  - Terrain as flat palette colors (TERRAIN[t].color, ore tiles in their ore color), 1 tile = k screen px with
-//    k = 2..4 (layout.tacticalScale): one texel per tile in a map-sized texture, shown at the integer scale k and
-//    an integer screen origin, so every tile is an exact k×k block. Fog is baked into the texels (§12.1): shroud =
-//    palette index 0, explored-but-not-visible = FOG_LUT, and NIGHT_LUT on visible tiles at night (§12.7).
+//  - Terrain as flat palette colors (TERRAIN[t].color, ore tiles in their ore color), 1 tile = k whole screen px: up to
+//    16 on a map that fits the screen, which then stands still (D-CLIENT-46), else 2..4. One texel per tile in a
+//    map-sized texture, shown at the integer scale k and an integer screen origin, so every tile is an exact k×k block.
+//    Fog is baked into the texels (§12.1): shroud = palette index 0, explored-but-not-visible = FOG_LUT, and NIGHT_LUT
+//    on visible tiles at night (§12.7). A border shows where the map ends.
+//  - The camera's frame: white corner brackets round what the pixel zoom shows when you go back to it.
 //  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
-//    with an ink outline (white when selected); structures as 1-px team-colored outlines (plans and ghosts in the
-//    darker ramp shade); cache / vault beacons as gold diamonds.
+//    with an ink outline (white when selected); structures as team-colored outlines with a darker fill, a Core with a
+//    bright heart (plans and ghosts: only an outline, in a darker shade); cache / vault beacons as gold diamonds.
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
@@ -15,8 +17,8 @@
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
 //    placing) the Build Area edge.
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
-// and commands keep working (§18.6 "fully playable"). Blip pixels are scaled by the device pixel ratio (1..3)
-// so they keep the same CSS size on phones.
+// and commands keep working (§18.6 "fully playable"). Blips and lines grow with the tiles; blips are never smaller than
+// the device pixel ratio makes them, so they keep their CSS size on phones (layout.blipScale).
 import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
 import { bundleCargo } from '@fallpoint/shared/art/index';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
@@ -26,7 +28,9 @@ import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
+import { pixelFrame } from '../game/camera';
 import { isDriverDef, shownDriverLines } from '../game/drivers';
+import { blipScale } from '../game/layout';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
@@ -85,6 +89,11 @@ export class TacticalView {
   readonly root = new Container();
   private readonly terrain = new Sprite();
   private readonly layer = new SpriteLayer();
+  /** The camera's frame and the map's border, over the marks. */
+  private readonly frame = new SpriteLayer();
+  /** Line thickness this frame (screen px), and the part of the screen the map covers (x1 / y1 exclusive). */
+  private line = 1;
+  private area = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private tex: Texture | null = null;
   private data: Uint32Array | null = null;
   private texW = 0;
@@ -101,13 +110,13 @@ export class TacticalView {
   private readonly sites: ExileSite[] = [];
 
   constructor() {
-    this.root.addChild(this.terrain, this.layer.container);
+    this.root.addChild(this.terrain, this.layer.container, this.frame.container);
     this.root.visible = false;
   }
 
   /** Sprites drawn this frame (stats). */
   get count(): number {
-    return this.root.visible ? this.layer.count + 1 : 0;
+    return this.root.visible ? this.layer.count + this.frame.count + 1 : 0;
   }
 
   /** New map: force a re-bake. */
@@ -129,22 +138,27 @@ export class TacticalView {
     return b;
   }
 
-  private rect(x: number, y: number, w: number, h: number, color: number): void {
+  private rect(x: number, y: number, w: number, h: number, color: number, layer = this.layer): void {
     if (w <= 0 || h <= 0) return;
-    this.layer.tex(this.ctx!.swatch.get(color), x, y, w, h);
+    layer.tex(this.ctx!.swatch.get(color), x, y, w, h);
   }
 
-  private outline(x: number, y: number, w: number, h: number, color: number): void {
-    this.rect(x, y, w, 1, color);
-    if (h > 1) this.rect(x, y + h - 1, w, 1, color);
-    this.rect(x, y + 1, 1, h - 2, color);
-    if (w > 1) this.rect(x + w - 1, y + 1, 1, h - 2, color);
+  private outline(x: number, y: number, w: number, h: number, color: number, layer = this.layer): void {
+    const t = Math.min(this.line, Math.ceil(Math.min(w, h) / 2));
+    this.rect(x, y, w, t, color, layer);
+    this.rect(x, y + h - t, w, t, color, layer);
+    this.rect(x, y + t, t, h - 2 * t, color, layer);
+    this.rect(x + w - t, y + t, t, h - 2 * t, color, layer);
   }
 
-  /** Ring in screen px. */
+  /** The inside of an outline. */
+  private fill(x: number, y: number, w: number, h: number, color: number, inset = this.line): void {
+    this.rect(x + inset, y + inset, w - 2 * inset, h - 2 * inset, color);
+  }
+
+  /** Ring in screen px as thick as the outlines, as far as the map goes. */
   private ring(sx: number, sy: number, r: number, color: number, dotted: boolean): void {
-    const g = this.ctx!.geom;
-    drawRing(this.ctx!, this.layer, sx, sy, Math.max(1, r), color, dotted, { x0: 0, y0: 0, x1: g.screenW, y1: g.screenH });
+    drawRing(this.ctx!, this.layer, sx, sy, Math.max(1, r), color, dotted, this.area, true, this.line);
   }
 
   private updateTerrain(ctx: RenderCtx): void {
@@ -177,9 +191,11 @@ export class TacticalView {
     const { client, st, geom: g, now } = ctx;
     const layer = this.layer;
     layer.begin();
+    this.frame.begin();
     if (!client.info || !client.view) {
       this.terrain.visible = false;
       layer.end();
+      this.frame.end();
       return;
     }
     this.updateTerrain(ctx);
@@ -192,7 +208,9 @@ export class TacticalView {
     const H = g.screenH;
     const ox = g.originX;
     const oy = g.originY;
-    const bu = Math.max(1, Math.min(3, Math.round(st.screen.dpr || 1)));
+    const bu = blipScale(st.screen.dpr, k);
+    const line = (this.line = Math.max(1, Math.round(k / 4)));
+    const area = (this.area = { x0: Math.max(0, ox), y0: Math.max(0, oy), x1: Math.min(W, ox + client.info.mapW * k), y1: Math.min(H, oy + client.info.mapH * k) });
     const view = client.view;
     const sel = st.selection;
     const blink = (Math.floor(now / 300) & 1) === 0;
@@ -208,15 +226,15 @@ export class TacticalView {
         const vertical = e[i + 3] === 1;
         const at = vertical ? e[i] : e[i + 1];
         const tb = Math.round(at / PX_PER_TILE);
-        const inner = at % PX_PER_TILE === PX_PER_TILE - 1 ? -1 : 0;
+        const inner = at % PX_PER_TILE === PX_PER_TILE - 1 ? -line : 0;
         const from = Math.round(((vertical ? e[i + 1] : e[i]) / PX_PER_TILE) * k);
         const len = Math.round((e[i + 2] / PX_PER_TILE) * k);
-        if (vertical) this.rect(ox + tb * k + inner, oy + from, 1, len, P.white);
-        else this.rect(ox + from, oy + tb * k + inner, len, 1, P.white);
+        if (vertical) this.rect(ox + tb * k + inner, oy + from, line, len, P.white);
+        else this.rect(ox + from, oy + tb * k + inner, len, line, P.white);
       }
     }
 
-    // Structures, then ghosts, as outlines.
+    // Structures as filled outlines, then ghosts as empty ones.
     for (const s of view.structures) {
       if (s.state === 'packed') continue; // off the ground: a Core in flight
       const x = ox + s.tx * k;
@@ -228,8 +246,11 @@ export class TacticalView {
       const hot = blink && (s.flags & SF.THRUSTERS) !== 0;
       const c = hot ? P.orange : sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
       this.outline(x, y, w, h, c);
-      if ((s.flags & SF.SEVERED) !== 0 && st.overlays.grid) this.rect(x + 1, y + 1, Math.max(1, w - 2), Math.max(1, h - 2), P.brightRed);
-      if (s.def !== 'core' || !blink) continue;
+      const severed = (s.flags & SF.SEVERED) !== 0 && st.overlays.grid;
+      if (severed || s.state !== 'plan') this.fill(x, y, w, h, severed ? P.brightRed : ramp.indices[1]);
+      if (s.def !== 'core') continue;
+      if (s.state !== 'plan') this.fill(x, y, w, h, c, Math.round(1.25 * k));
+      if (!blink) continue;
       // Revealed Cores (§13.1 Exposure, §13.6 Most Wanted): a blinking frame 2 px out.
       const why = coreReveal(view, s.owner, client.relation(s.owner) === 'enemy');
       if (why) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, why === 'wanted' ? P.yellow : P.brightRed);
@@ -239,7 +260,7 @@ export class TacticalView {
       const x = ox + gh.tx * k;
       const y = oy + gh.ty * k;
       if (x + gh.w * k < 0 || y + gh.h * k < 0 || x > W || y > H) continue;
-      this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[1]);
+      this.outline(x, y, gh.w * k, gh.h * k, ctx.ramp(gh.owner).indices[2]);
       if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
     }
 
@@ -293,7 +314,7 @@ export class TacticalView {
       veilRing(Math.round((client.info.coreRadius * k) / bu), g.owner, view.graceEndTick - view.tick, now, st.settings.reduceFlashing, ctx.ramp(g.owner), (dx, dy, c) => {
         const x = cx + dx * bu;
         const y = cy + dy * bu;
-        if (x > -bu && y > -bu && x < W && y < H) this.rect(x, y, bu, bu, c);
+        if (x >= area.x0 && y >= area.y0 && x + bu <= area.x1 && y + bu <= area.y1) this.rect(x, y, bu, bu, c);
       });
     }
 
@@ -395,6 +416,31 @@ export class TacticalView {
       if (x1 > x0 && y1 > y0) this.outline(x0, y0, x1 - x0 + 1, y1 - y0 + 1, P.white);
     }
     layer.end();
+    this.drawFrame(ox, oy, client.info.mapW * k, client.info.mapH * k, ppw);
+    this.frame.end();
+  }
+
+  /** The border of the map (`w` × `h` px at (ox, oy)), and the camera's frame: brackets, white between two dark lines. */
+  private drawFrame(ox: number, oy: number, w: number, h: number, ppw: number): void {
+    const t = this.line;
+    this.outline(ox - t, oy - t, w + 2 * t, h + 2 * t, P.slate, this.frame);
+    const f = pixelFrame(this.ctx!.st);
+    const x0 = ox + Math.max(0, Math.round(f.x0 * ppw));
+    const y0 = oy + Math.max(0, Math.round(f.y0 * ppw));
+    const x1 = ox + Math.min(w, Math.round(f.x1 * ppw));
+    const y1 = oy + Math.min(h, Math.round(f.y1 * ppw));
+    const arm = Math.max(3 * t, Math.round(Math.min(x1 - x0, y1 - y0) / 6));
+    for (const [out, color] of [[1, P.ink], [0, P.white]]) {
+      for (const [x, y, dx, dy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) {
+        // From the corner along both sides; `out` px wider all round.
+        const long = arm + 2 * out;
+        const thick = t + 2 * out;
+        const cx = x - dx * out;
+        const cy = y - dy * out;
+        this.rect(dx > 0 ? cx : cx - long, dy > 0 ? cy : cy - thick, long, thick, color, this.frame);
+        this.rect(dx > 0 ? cx : cx - thick, dy > 0 ? cy : cy - long, thick, long, color, this.frame);
+      }
+    }
   }
 
   /** A place to reach, of yours in aqua: a box with a blinking frame 2 px out. */
@@ -423,6 +469,7 @@ export class TacticalView {
 
   destroy(): void {
     this.layer.destroy();
+    this.frame.destroy();
     this.root.destroy({ children: true });
     this.tex?.destroy(true);
     this.tex = null;

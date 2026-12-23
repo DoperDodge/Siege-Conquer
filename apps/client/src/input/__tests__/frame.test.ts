@@ -1,12 +1,13 @@
 // Per-frame input (input.update(dt)): hover, flight (FlyVector / Boost), arrow and edge panning,
 // and the tablet cameo drag (§17.3) that drives the hover while a ghost is dragged onto the map.
 import { describe, expect, it } from 'vitest';
+import { blipScale } from '../../game/layout';
 import { CameoDrag } from '../cameoDrag';
 import { ContinuousOutput } from '../continuous';
 import { HoverTracker } from '../hover';
 import { Joystick } from '../joystick';
 import { KeyboardAdapter, type KeyIn } from '../keyboard';
-import { ENEMY, RIFLE_A, SCREEN_H, SCREEN_W, ptr, setup, types, type FixtureOptions } from './helpers';
+import { ENEMY, RIFLE_A, SCREEN_H, SCREEN_W, openMap, ptr, setup, types, type FixtureOptions } from './helpers';
 
 function frame(o: FixtureOptions = {}) {
   const f = setup(o);
@@ -54,6 +55,22 @@ describe('hover', () => {
       t.hover.write(t.ctx);
       expect(t.st.hover.entityId).toBe(0);
     }
+  });
+
+  it('a whole map has bigger blips (D-CLIENT-46): picks reach all of them too', () => {
+    const t = frame({ controller: true });
+    openMap(t);
+    const b = blipScale(1, t.st.camera.tacticalPx);
+    expect(b).toBeGreaterThan(1);
+    const e = t.tile(26, 20); // ENEMY
+    for (const [dx, dy] of [[3.4, 2.4], [-3.4, 2.4], [0, -3.4]]) {
+      t.hover.setPointer('mouse', e.x + dx * b, e.y + dy * b);
+      t.hover.write(t.ctx);
+      expect(t.st.hover.entityId).toBe(ENEMY);
+    }
+    t.hover.setPointer('mouse', e.x + 7 * b, e.y);
+    t.hover.write(t.ctx);
+    expect(t.st.hover.entityId).toBe(0);
   });
 });
 
@@ -131,6 +148,23 @@ describe('panning', () => {
     off.hover.setPointer('mouse', 0, 300);
     off.out.update(100, true);
     expect(off.take()).toEqual([]);
+  });
+
+  it('over the whole map (D-CLIENT-46) the edge has nothing to bring in; the arrows still move the frame', () => {
+    const t = frame({ controller: true });
+    openMap(t);
+    t.hover.setPointer('mouse', 1, 300);
+    t.out.update(100, true);
+    expect(t.take()).toEqual([]);
+    t.key('ArrowRight', true);
+    t.out.update(100, true);
+    expect(t.take()).toEqual([{ t: 'Pan', dx: 72 / (t.st.camera.tacticalPx / 16), dy: 0 }]);
+    // One that scrolls has.
+    const big = frame({ controller: true });
+    openMap(big, 500);
+    big.hover.setPointer('mouse', 1, 300);
+    big.out.update(100, true);
+    expect(types(big.take())).toEqual(['Pan']);
   });
 });
 

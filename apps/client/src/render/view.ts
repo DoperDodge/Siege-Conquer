@@ -5,15 +5,16 @@
 // (offX, offY) (integers, −s < off ≤ 0). The camera is rounded to whole native pixels, so every native pixel is an
 // exact s×s block of physical pixels and the block grid never moves by a fraction.
 //
-// Tactical View (zoom 0): 1 tile = k screen px (k = 2..4, layout.tacticalScale); drawn straight at screen
-// resolution with the camera rounded to whole screen px, so every tile is an exact k×k block.
+// Tactical View (zoom 0): 1 tile = k whole screen px (up to 16 where the whole map fits, hud/layout.ts mapView; else
+// 2..4, layout.tacticalTilePx); drawn straight at screen resolution with the camera rounded to whole screen px, so every
+// tile is an exact k×k block.
 //
 // The camera's point lands on the screen's centre unless the caller names another whole screen px (the HUD's focus:
 // the middle of the map no panel covers, D-CLIENT-34).
 //
 // screenToWorld / worldToScreen are exact inverses of what is drawn: world px wx lands on screen px
 // originX + wx × scale, where originX is an integer and scale = s (pixel zoom) or k / 16 (Tactical View).
-import { tacticalScale } from '../game/layout';
+import { tacticalTilePx } from '../game/layout';
 
 /** World px per tile (§19.1 rule 1). */
 export const TILE_PX = 16;
@@ -21,7 +22,7 @@ export const TILE_PX = 16;
 export interface ViewGeom {
   /** True in Tactical View (zoom 0). */
   tactical: boolean;
-  /** Pixel zoom: physical px per native px (1..6). Tactical: screen px per tile (2..4). Always an integer. */
+  /** Pixel zoom: physical px per native px (1..6). Tactical: screen px per tile. Always an integer. */
   scale: number;
   /** Physical screen px per world px (= scale, or scale / 16 in Tactical View); the contract's nativeSize().scale. */
   pxPerWorld: number;
@@ -45,11 +46,6 @@ export function createViewGeom(): ViewGeom {
   return { tactical: false, scale: 1, pxPerWorld: 1, screenW: 1, screenH: 1, originX: 0, originY: 0, viewX: 0, viewY: 0, rtW: 3, rtH: 3, offX: 0, offY: 0 };
 }
 
-/** Screen px per tile in Tactical View for a HUD scale (2..4, an integer; matches layout.tacticalScale). */
-export function tacticalTilePx(hudScale: number): number {
-  return Math.round(tacticalScale(hudScale) * TILE_PX);
-}
-
 /** Native target size for a screen and pixel zoom: ceil(screen / s) + 2 (one spare texel on each side). */
 export function targetSize(screenW: number, screenH: number, s: number): { w: number; h: number } {
   return { w: Math.ceil(screenW / s) + 2, h: Math.ceil(screenH / s) + 2 };
@@ -57,8 +53,8 @@ export function targetSize(screenW: number, screenH: number, s: number): { w: nu
 
 /**
  * Fill `g` for a screen size (physical px), camera (world px) and zoom (1..6, 0 = Tactical View). `tacticalPx` > 0
- * sets the Tactical View tile size instead of the HUD scale (the Orbital View's fit-to-screen, §4.1). `at` = the whole
- * screen px the camera's point shows at (null: the screen's centre).
+ * sets the Tactical View's tile size instead of the HUD scale (a map that fits the screen, the Orbital View). `at` = the
+ * whole screen px the camera's point shows at (null: the screen's centre).
  */
 export function computeView(g: ViewGeom, screenW: number, screenH: number, camX: number, camY: number, zoom: number, hudScale: number, tacticalPx = 0, at: { x: number; y: number } | null = null): ViewGeom {
   const W = Math.max(1, Math.floor(screenW));

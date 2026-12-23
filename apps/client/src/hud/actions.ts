@@ -6,9 +6,10 @@ import { Container } from 'pixi.js';
 import { P } from '@fallpoint/shared/data/palette';
 import { UF } from '@fallpoint/shared/net/index';
 import { selectionActions, type SelAction } from '../game/actions';
+import { mapStill } from '../game/state';
 import { costText } from './cameos';
 import { defName, type HudCtx } from './context';
-import type { Rect } from './layout';
+import { overlaps, type Rect } from './layout';
 import { INK, STYLE, Solid } from './panel';
 import type { TooltipSpec } from './regions';
 import { PixelText, fitWidth, textWidth, wrapWidth } from './text';
@@ -229,6 +230,10 @@ export class StructCard {
   private anchor: Rect | null = null;
   private area: Rect | null = null;
   private mirrored = false;
+  /** Over the whole map: the card may go to its top, chosen once per selection (D-CLIENT-46). */
+  private overMap = false;
+  private onTop = false;
+  private choseFor = -1;
   private builtFor: unknown = null;
   private builtVersion = -1;
   private key = '';
@@ -261,11 +266,16 @@ export class StructCard {
     }
   }
 
-  /** Bottom-anchored on the command card's spot (`anchor`), growing up and across within `area` (PhoneLayout.cardArea). */
-  layout(anchor: Rect, area: Rect, mirrored: boolean): void {
+  /**
+   * Bottom-anchored on the command card's spot (`anchor`), growing up and across within `area` (PhoneLayout.cardArea).
+   * `overMap`: that is over the whole map, where the camera can't show what the card hides.
+   */
+  layout(anchor: Rect, area: Rect, mirrored: boolean, overMap = false): void {
     this.anchor = anchor;
     this.area = area;
     this.mirrored = mirrored;
+    this.overMap = overMap;
+    this.choseFor = -1;
     this.key = '';
     this.builtFor = null;
   }
@@ -273,6 +283,11 @@ export class StructCard {
   /** The card's rect while it shows (tests), else null. */
   get rect(): Rect | null {
     return this.shownRect;
+  }
+
+  /** At the top of the whole map: how far down the card reaches, else 0. The lists that start there go under it. */
+  get reach(): number {
+    return this.shownRect && this.onTop ? this.shownRect.y + this.shownRect.h : 0;
   }
 
   /** The actions on show (tests). */
@@ -307,8 +322,8 @@ export class StructCard {
       if (n === 1) title = defName(s.def).toUpperCase() + (s.id === v.you.coreId ? ` T${v.you.coreTier}` : '');
     }
     if (n > 1) title = `${n} STRUCTURES`;
-    // Rebuild the text and buttons only when something shown changed.
-    let key = `${title}|${n}`;
+    // Rebuild the text and buttons only when something shown changed, or the card may have to move.
+    let key = `${title}|${n}|${this.overMap ? st.selectionVersion : ''}`;
     for (const a of acts) key += `|${a.key}:${a.label}:${a.on ? 1 : 0}:${a.reason}:${a.note}:${a.brief}:${a.value}:${a.count}:${Math.floor(a.progress * 100)}`;
     if (key === this.key) return;
     this.key = key;
@@ -330,6 +345,11 @@ export class StructCard {
     const p = pickPlan(texts, need, area, rows, textWidth(title));
     const w = Math.min(area.w, Math.max(Math.min(an.w, area.w), p.w));
     const r = { x: this.mirrored ? area.x + area.w - w : area.x, y: an.y + an.h - p.h, w, h: p.h };
+    if (this.choseFor !== st.selectionVersion) {
+      this.choseFor = st.selectionVersion;
+      this.onTop = this.overMap && mapStill(st) && this.hides({ ...r, y: area.y }) < this.hides(r);
+    }
+    if (this.onTop) r.y = area.y;
     this.shownRect = r;
     this.view.visible = true;
     this.bg.set(r);
@@ -374,6 +394,19 @@ export class StructCard {
         this.bar[i].visible = a.progress > 0;
       }
     }
+  }
+
+  /** How much of your base a card at `r` hides on the whole map: one for each building, far more for the selected ones. */
+  private hides(r: Rect): number {
+    const { client, geom, st } = this.ctx;
+    const { x, y, k } = st.camera.map!;
+    let n = 0;
+    for (const s of client.view!.structures) {
+      if (s.owner !== client.me || s.state === 'packed') continue;
+      const on: Rect = { x: (x + s.tx * k - geom.ox) / geom.scale, y: (y + s.ty * k - geom.oy) / geom.scale, w: (s.w * k) / geom.scale, h: (s.h * k) / geom.scale };
+      if (overlaps(on, r)) n += st.selection.has(s.id) ? 1000 : 1;
+    }
+    return n;
   }
 
   private hide(): void {

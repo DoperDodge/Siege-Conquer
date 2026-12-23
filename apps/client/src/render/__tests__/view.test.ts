@@ -1,7 +1,8 @@
 // View geometry (§19.1 rule 3, §21.7 step 8, §18.6): the coordinate API must match what is drawn exactly.
 import '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { computeView, createViewGeom, nativeSizeOf, screenToWorld, tacticalTilePx, targetSize, visibleWorldRect, worldToScreen } from '../view';
+import { tacticalTilePx } from '../../game/layout';
+import { computeView, createViewGeom, nativeSizeOf, screenToWorld, targetSize, visibleWorldRect, worldToScreen } from '../view';
 
 const screens: [number, number][] = [
   [1280, 720],

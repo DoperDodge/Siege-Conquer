@@ -20,6 +20,7 @@ import {
   gridRect,
   gridRows,
   hudCanvas,
+  mapView,
   mapViewWidth,
   maxScroll,
   mirrorRect,
@@ -29,10 +30,12 @@ import {
   overlaps,
   phoneClockRect,
   phoneCommandRect,
+  phoneCountAt,
   phoneLayout,
   rowRects,
   selectionLayout,
   selectionPanelSize,
+  spectateLayout,
   staticRects,
   toEdge,
   toHud,
@@ -40,6 +43,7 @@ import {
   type DesktopLayout,
   type GridSpec,
   type HudLayout,
+  type LayoutOptions,
   type PhoneLayout,
   type Rect,
 } from '../layout';
@@ -179,7 +183,7 @@ describe('phone layout', () => {
         expect(l.kind).toBe('phone');
         expect(l.mirrored).toBe(lh);
         const C = canvasRect(l);
-        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, l.fullOpen, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
         for (const r of all) expect(inside(C, r)).toBe(true);
         expectInteger(all);
         expectNoOverlaps(staticRects(l), `phone ${name}`);
@@ -258,8 +262,8 @@ const PHONES: Phone[] = [
 /** Panels and buttons that are always there. Stacked, the power shares its lower border with the cash. */
 const apart = (l: PhoneLayout): Rect[] => staticRects(l).map((r) => (r === l.power && r.x === l.cash.x ? { ...r, h: r.h - 1 } : r));
 
-const phoneAt = (w: number, h: number, dpr: number, safe: Insets, leftHanded = false): PhoneLayout =>
-  computeLayout({ screenW: w, screenH: h, hudScale: screenHudScale('phone', { w, h, dpr, safe }), layout: 'phone', leftHanded, safe }) as PhoneLayout;
+const phoneAt = (w: number, h: number, dpr: number, safe: Insets, leftHanded = false, map = false): PhoneLayout =>
+  computeLayout({ screenW: w, screenH: h, hudScale: screenHudScale('phone', { w, h, dpr, safe }), layout: 'phone', leftHanded, safe, map }) as PhoneLayout;
 
 describe('phone HUD scale (D-CLIENT-25)', () => {
   it('is about 1.7 CSS px per HUD px, keeping the short side >= PHONE_MIN_SHORT HUD px', () => {
@@ -303,7 +307,7 @@ describe('phone layout at real phone sizes', () => {
         const l = phoneAt(w, h, dpr, safe, lh);
         const hudScale = l.canvas.scale;
         const C = canvasRect(l);
-        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
+        const all = [...staticRects(l), l.clusters.lock, l.command, l.relicMenu, l.fullMap, l.fullClose, l.fullOpen, ...l.cats, gridRect(l.grid), l.info, l.scrollUp, l.scrollDown, l.controls.pause, ...l.controls.speeds];
         for (const r of all) expect(inside(C, r)).toBe(true);
         expectInteger(all);
         expectNoOverlaps([...apart(l), l.clusters.lock], `phone ${name}`);
@@ -357,24 +361,39 @@ describe('phone layout at real phone sizes', () => {
   }
 });
 
+/**
+ * The most a structure card has to say, each with its state and what a press does: a turret's two settings, and a
+ * crafter's two when both are selected.
+ */
+const SETTINGS = [
+  { line: 'COOLANT OFF', short: 'OFF', brief: 'WATER: FIRES 30% FASTER' },
+  { line: 'TARGET: MIXED', short: 'MIXED', brief: 'NEXT: AIR FIRST' },
+  { line: 'SHUT DOWN', short: 'OFF', brief: 'STARTS AGAIN' },
+  { line: 'PRIORITY: NORMAL', short: 'NORMAL', brief: 'NEXT: HIGH' },
+];
+/** Are the first `n` settings all on the card, each with its state uncut? */
+const cardShows = (n: number, area: Rect): boolean => {
+  const rows = SETTINGS.slice(0, n);
+  const need = Math.max(...rows.flatMap((t) => [textWidth(t.line), textWidth(t.brief)]));
+  const card = pickPlan(rows, need, area, n, textWidth('4 STRUCTURES'));
+  return card.h <= area.h && card.shown === n && card.cells.every((c, i) => c.lines[0] === rows[i].line || c.lines[0] === rows[i].short);
+};
+/** The narrowest of a card's `n` buttons. */
+const narrowest = (r: Rect, n: number) => Math.min(...rowRects(r.x + 3, r.y + 3, r.w - 6, r.h - 6, n, 2).map((b) => b.w));
+
+/** Every canvas a phone can have. They are 16:9 or longer; lying down, a browser's bars only make that flatter. */
+const sweepPhones = (upright: boolean, rules: (W: number, H: number) => string[]): string[] => {
+  const bad: string[] = [];
+  const [w0, w1] = upright ? [PHONE_MIN_SHORT, 275] : [362, 640];
+  for (let W = w0; W <= w1; W++) {
+    // Upright, a browser takes up to a sixth of the height: an iPhone SE has 250x368 left.
+    const [h0, h1] = upright ? [Math.max(320, W * 1.45), 580] : [PHONE_MIN_SHORT, Math.min(290, (W * 9) / 16)];
+    for (let H = Math.ceil(h0); H <= h1; H += 2) for (const r of rules(W, H)) bad.push(`${W}x${H}: ${r}`);
+  }
+  return bad;
+};
+
 describe('phone layout on every canvas a phone can have', () => {
-  /**
-   * The most a structure card has to say, each with its state and what a press does: a turret's two settings, and a
-   * crafter's two when both are selected.
-   */
-  const SETTINGS = [
-    { line: 'COOLANT OFF', short: 'OFF', brief: 'WATER: FIRES 30% FASTER' },
-    { line: 'TARGET: MIXED', short: 'MIXED', brief: 'NEXT: AIR FIRST' },
-    { line: 'SHUT DOWN', short: 'OFF', brief: 'STARTS AGAIN' },
-    { line: 'PRIORITY: NORMAL', short: 'NORMAL', brief: 'NEXT: HIGH' },
-  ];
-  /** Are the first `n` settings all on the card, each with its state uncut? */
-  const cardShows = (n: number, area: Rect): boolean => {
-    const rows = SETTINGS.slice(0, n);
-    const need = Math.max(...rows.flatMap((t) => [textWidth(t.line), textWidth(t.brief)]));
-    const card = pickPlan(rows, need, area, n, textWidth('4 STRUCTURES'));
-    return card.h <= area.h && card.shown === n && card.cells.every((c, i) => c.lines[0] === rows[i].line || c.lines[0] === rows[i].short);
-  };
   const rules = (W: number, H: number): string[] => {
     const l = phoneLayout(hudCanvas(W, H, 1), false);
     const C: Rect = { x: 0, y: 0, w: W, h: H };
@@ -383,7 +402,7 @@ describe('phone layout on every canvas a phone can have', () => {
     const hits = (r: Rect, rs: Rect[]) => rs.some((o) => overlaps(r, o));
     const bad: string[] = [];
     const rule = (ok: boolean, name: string) => ok || bad.push(name);
-    rule([...fixed, l.command, l.cardArea, l.clearArea, l.relicMenu, l.fullMap, l.fullClose, strip(2)].every((r) => inside(C, r)), 'inside');
+    rule([...fixed, l.command, l.cardArea, l.clearArea, l.relicMenu, l.fullMap, l.fullClose, l.fullOpen, strip(2)].every((r) => inside(C, r)), 'inside');
     rule(!fixed.some((r, i) => hits(r, fixed.slice(i + 1))), 'apart');
     rule(!hits(l.command, [l.buildPanel, l.minimap, ...Object.values(l.clusters)]), 'command card');
     rule(!hits(l.cardArea, [l.menu, l.relic, l.minimap, l.buildPanel, l.controls.pause, ...l.controls.speeds]), 'structure card');
@@ -393,28 +412,175 @@ describe('phone layout on every canvas a phone can have', () => {
     rule(inside(C, clock) && !hits(clock, [...fixed, l.controls.pause, ...l.controls.speeds, l.cardArea, l.clearArea, strip(2)]), 'clock');
     rule(!overlaps(strip(1), l.command), 'one status row and the command card');
     rule(!hits(l.clearArea, fixed) && Math.min(l.clearArea.w, l.clearArea.h) >= 48, 'clear area');
-    const widest = (r: Rect, n: number) => Math.min(...rowRects(r.x + 3, r.y + 3, r.w - 6, r.h - 6, n, 2).map((b) => b.w));
-    rule(widest(phoneCommandRect(l, 6), 6) >= Math.min(widest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
+    rule(narrowest(phoneCommandRect(l, 6), 6) >= Math.min(narrowest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
     // Upright in a browser, a 16:9 phone with a very dense screen (205x320) has room for three of the four.
     rule(cardShows(H > W && W < 224 && H < 367 ? 2 : 4, l.cardArea), 'structure settings');
     // The smallest maps are 96 tiles: 2 px each on the full map.
     rule(radarGeom(96, 96, l.fullMap.w - 4, l.fullMap.h - 4).m === 2 && !overlaps(l.fullMap, l.fullClose), 'full map');
+    // From there on to the Tactical View (D-CLIENT-46).
+    rule(!hits(l.fullOpen, [l.fullMap, l.fullClose]) && l.fullOpen.h >= l.fullClose.h && l.fullOpen.w >= textWidth('TACTICAL') + 6, 'the way to the Tactical View');
     rule(l.cats.every((r) => r.h >= 16 && !hits(r, [l.command, l.cardArea, l.cash, l.power, ...Object.values(l.clusters)])), 'category tabs');
     return bad;
   };
-  const sweep = (w0: number, w1: number, heights: (W: number) => [number, number]): string[] => {
+  it('lying down', () => expect(sweepPhones(false, rules)).toEqual([]));
+  it('upright', () => expect(sweepPhones(true, rules)).toEqual([]));
+});
+
+describe('phone layout over the whole map: the Tactical View (D-CLIENT-46)', () => {
+  /** What stays on screen: the clock at its widest with every line in use, and every button and panel but the build panel. */
+  const parts = (l: PhoneLayout): Rect[] => [
+    ...apart(l),
+    l.clusters.lock,
+    l.command,
+    l.controls.pause,
+    ...l.controls.speeds,
+    phoneClockRect(l, l.topW, (l.topLines - 1) * 9 + 7),
+  ];
+  const rulesOf = (l: PhoneLayout): string[] => {
+    const { W, H } = l.canvas;
+    const C = canvasRect(l);
+    const upright = H > W;
+    const all = parts(l);
+    const map = l.clearArea;
+    const hits = (r: Rect, rs: Rect[]) => rs.some((o) => overlaps(r, o));
     const bad: string[] = [];
-    for (let W = w0; W <= w1; W++) {
-      const [h0, h1] = heights(W);
-      for (let H = Math.ceil(h0); H <= h1; H += 2) for (const r of rules(W, H)) bad.push(`${W}x${H}: ${r}`);
+    const rule = (ok: boolean, name: string) => ok || bad.push(name);
+    rule([...all, map, l.cardArea, l.aim, l.relicMenu].every((r) => inside(C, r) && [r.x, r.y, r.w, r.h].every(Number.isInteger)), 'inside');
+    rule(!all.some((r, i) => hits(r, all.slice(i + 1))), 'apart');
+    rule(!hits(map, all), 'nothing over the map');
+    // Lying down the map has the whole height; upright the buttons need some of it.
+    rule(Math.min(map.w, map.h) >= (upright ? 0.7 : 1) * Math.min(W, H), 'a big map');
+    const close = l.close!;
+    rule(Math.min(close.w, close.h) >= 22 && close.y <= 2 && (l.mirrored ? close.x <= 2 : close.x + close.w >= W - 2), 'the way back, in the corner');
+    rule([l.controls.pause, ...l.controls.speeds, l.menu, l.relic].every((r) => Math.min(r.w, r.h) >= 18), 'button sizes');
+    // A structure's card goes over the map, not over the buttons; all its settings fit.
+    rule(!hits(l.cardArea, [l.menu, l.relic, close, l.controls.pause, ...l.controls.speeds, l.cash, l.power, ...Object.values(l.clusters)]), 'structure card');
+    rule(inside(l.cardArea, l.cardAnchor) && l.cardAnchor.y + l.cardAnchor.h === l.cardArea.y + l.cardArea.h && cardShows(4, l.cardArea), 'structure settings');
+    // An aimed power's card covers the buttons it has no use for; money, MENU and the way back stay.
+    rule(!hits(l.aim, [map, l.cash, l.power, l.menu, l.relic, close]) && l.aim.w >= 121 && l.aim.h >= 90, 'aim card');
+    const six = phoneCommandRect(l, 6);
+    rule(inside(C, six) && narrowest(six, 6) >= Math.min(narrowest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
+    // How many units the card commands: beside it where there is room, so that the map's lowest rows stay free.
+    for (const card of [l.command, six]) {
+      const at = phoneCountAt(l, card);
+      const w = textWidth(at.lines === 2 ? 'COMMAND' : 'COMMAND MODE');
+      const count: Rect = { x: at.align === 'right' ? at.x - w : at.x, y: at.y, w, h: at.lines * 9 - 2 };
+      rule(inside(C, count) && !hits(count, [card, ...Object.values(l.clusters), l.cash, l.power]), 'unit count');
+      rule(!overlaps(count, map) || (upright && W - card.w < 2 + 4 + textWidth('COMMAND') + 2), 'unit count and the map');
     }
     return bad;
   };
 
-  // Phones are 16:9 or longer. Lying down, a browser's bars only make that flatter.
-  it('lying down', () => expect(sweep(362, 640, (W) => [PHONE_MIN_SHORT, Math.min(290, (W * 9) / 16)])).toEqual([]));
-  // Upright they take up to a sixth of the height: an iPhone SE has 250x368 left.
-  it('upright', () => expect(sweep(PHONE_MIN_SHORT, 275, (W) => [Math.max(320, W * 1.45), 580])).toEqual([]));
+  for (const [name, w, h, dpr, safe] of PHONES) {
+    for (const lh of [false, true]) it(`${name}${lh ? ' left-handed' : ''}`, () => expect(rulesOf(phoneAt(w, h, dpr, safe, lh, true))).toEqual([]));
+  }
+  it('lying down on every canvas', () => expect(sweepPhones(false, (W, H) => rulesOf(phoneLayout(hudCanvas(W, H, 1), false, true)))).toEqual([]));
+  it('upright on every canvas', () => expect(sweepPhones(true, (W, H) => rulesOf(phoneLayout(hudCanvas(W, H, 1), false, true)))).toEqual([]));
+
+  it('left-handed, everything is on the other side', () => {
+    for (const [name, w, h, dpr, safe] of PHONES) {
+      const a = phoneAt(w, h, dpr, safe, false, true);
+      const b = phoneAt(w, h, dpr, safe, true, true);
+      const W = a.canvas.W;
+      expect(parts(b), name).toEqual(parts(a).map((r) => mirrorRect(r, W)));
+      for (const k of ['clearArea', 'cardArea', 'cardAnchor', 'aim', 'relicMenu'] as const) expect(b[k], `${name} ${k}`).toEqual(mirrorRect(a[k], W));
+    }
+  });
+
+  it('is for phones, and only there: the match keeps its layout', () => {
+    const l = phoneAt(1170, 1992, 3, NO_INSETS);
+    expect([l.map, l.close]).toEqual([false, null]);
+    expect(l.cardAnchor).toEqual(l.command);
+    for (const layout of ['desktop', 'tablet'] as const) {
+      const o: LayoutOptions = { screenW: 1920, screenH: 1080, hudScale: 3, layout, leftHanded: false };
+      expect(computeLayout({ ...o, map: true })).toEqual(computeLayout(o));
+    }
+  });
+});
+
+describe('where the Tactical View shows a map (§18.6, D-CLIENT-46)', () => {
+  type Device = [name: string, layout: Layout, w: number, h: number, dpr: number, safe: Insets, k: number];
+  /** Tile size of the smallest maps (96×96), in screen px; it was 2 to 4. */
+  const DEVICES: Device[] = [
+    ['PC 1280x720', 'desktop', 1280, 720, 1, NO_INSETS, 5],
+    ['PC 1366x768', 'desktop', 1366, 768, 1, NO_INSETS, 5],
+    ['PC 1440x900', 'desktop', 1440, 900, 1, NO_INSETS, 7],
+    ['PC 1920x1080', 'desktop', 1920, 1080, 1, NO_INSETS, 8],
+    ['PC 2560x1440', 'desktop', 2560, 1440, 1, NO_INSETS, 10],
+    ['PC 3840x2160', 'desktop', 3840, 2160, 2, NO_INSETS, 16],
+    ['iPad lying down', 'tablet', 2360, 1640, 2, NO_INSETS, 13],
+    ['iPad upright', 'tablet', 1640, 2360, 2, NO_INSETS, 14],
+    ['iPhone 13 upright', 'phone', 1170, 1992, 3, NO_INSETS, 12],
+    ['iPhone 13 lying down', 'phone', 2532, 1026, 3, strips(3, 47, 0, 47, 13), 10],
+    ['iPhone SE upright', 'phone', 750, 1104, 2, NO_INSETS, 6],
+    ['iPhone SE lying down', 'phone', 1334, 660, 2, NO_INSETS, 6],
+    ['Pixel 7 upright', 'phone', 1082, 2202, 2.625, NO_INSETS, 11],
+  ];
+  const options = ([, layout, w, h, dpr, safe]: Device, o: Partial<LayoutOptions> = {}): LayoutOptions => ({
+    screenW: w,
+    screenH: h,
+    hudScale: screenHudScale(layout, { w, h, dpr, safe }),
+    layout,
+    leftHanded: false,
+    safe,
+    ...o,
+  });
+  /** The part of the canvas the map has, in screen px. */
+  const onScreen = (l: { canvas: DesktopLayout['canvas'] }, r: Rect): Rect => {
+    const { ox, oy, scale } = l.canvas;
+    return { x: ox + r.x * scale, y: oy + r.y * scale, w: r.w * scale, h: r.h * scale };
+  };
+  /** Whole, in the middle of `area`, and one more px per tile wouldn't fit (or would beat zoom 1). */
+  const expectWhole = (v: ReturnType<typeof mapView>, area: Rect, n: number, name: string) => {
+    const size = v.k * n;
+    expect([v.still, Number.isInteger(v.k), Number.isInteger(v.x), Number.isInteger(v.y)], name).toEqual([true, true, true, true]);
+    expect(inside(area, { x: v.x, y: v.y, w: size, h: size }), name).toBe(true);
+    expect(Math.abs(v.x - area.x - (area.x + area.w - v.x - size)), name).toBeLessThanOrEqual(1);
+    expect(Math.abs(v.y - area.y - (area.y + area.h - v.y - size)), name).toBeLessThanOrEqual(1);
+    expect(v.k === 16 || (v.k + 1) * n > Math.min(area.w, area.h), name).toBe(true);
+  };
+
+  for (const d of DEVICES) {
+    it(`${d[0]}: a small map is whole, still and as big as the HUD leaves room for`, () => {
+      const o = options(d);
+      const l = computeLayout({ ...o, map: true }) as DesktopLayout | PhoneLayout;
+      const v = mapView(o, 96, 96);
+      expectWhole(v, onScreen(l, l.clearArea), 96, d[0]);
+      expect(v.k).toBe(d[6]);
+    });
+  }
+
+  it('keeps to the spectator’s HUD, and between the letterbox bars after the end', () => {
+    for (const d of DEVICES) {
+      const o = options(d);
+      const s = spectateLayout(hudCanvas(o.screenW, o.screenH, o.hudScale, o.safe), o.layout, false);
+      expectWhole(mapView({ ...o, spectate: true }, 96, 96), onScreen(s, s.clearArea), 96, `${d[0]}, watching`);
+      const { W, H } = s.canvas;
+      const bar = Math.max(14, Math.round(H / 9));
+      expectWhole(mapView({ ...o, finale: true }, 96, 96), onScreen(s, { x: 0, y: bar, w: W, h: H - 2 * bar }), 96, `${d[0]}, the end`);
+    }
+  });
+
+  it('is never bigger than the first pixel zoom, whose tiles are 16 px', () => {
+    const v = mapView(options(DEVICES[5]), 40, 60);
+    expect([v.k, v.still]).toEqual([16, true]);
+  });
+
+  it('scrolls a map that is too big for its 2 to 4 px per tile, round the middle of the part you can see', () => {
+    const lying = DEVICES[9];
+    const l = phoneAt(lying[2], lying[3], lying[4], lying[5], false, true);
+    const a = onScreen(l, l.clearArea);
+    const v = mapView(options(lying), 256, 256);
+    expect([v.k, v.still]).toEqual([4, false]);
+    expect(Math.abs(v.x - (a.x + a.w / 2))).toBeLessThanOrEqual(l.canvas.scale);
+    expect(Math.abs(v.y - (a.y + a.h / 2))).toBeLessThanOrEqual(l.canvas.scale);
+    // On a PC that is where the camera's point shows at every zoom.
+    const pc = options(DEVICES[3]);
+    expect(mapView(pc, 512, 512)).toEqual({ k: 3, still: false, ...viewFocus(pc) });
+    expect(mapView({ ...pc, spectate: true }, 512, 512)).toEqual({ k: 3, still: false, ...viewFocus({ ...pc, spectate: true }) });
+    // One that fits at that size stands still, like a small one.
+    expect(mapView(options(DEVICES[0]), 256, 256)).toMatchObject({ k: 2, still: true });
+  });
 });
 
 /** Every in-match layout: desktop and tablet on every size, every phone in both hands. */
@@ -459,7 +625,10 @@ describe('view focus (D-CLIENT-34)', () => {
 });
 
 describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
-  for (const [name, make] of ALL) {
+  const MAPS = PHONES.flatMap(([name, w, h, dpr, safe]) =>
+    [false, true].map((lh): [string, () => PhoneLayout] => [`${name}${lh ? ' left-handed' : ''}, whole map`, () => phoneAt(w, h, dpr, safe, lh, true)]),
+  );
+  for (const [name, make] of [...ALL, ...MAPS]) {
     it(`${name}: a strip of one or two rows covers nothing, and the arrow has room`, () => {
       const l = make();
       const C = canvasRect(l);
@@ -481,42 +650,49 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
       const C = canvasRect(l);
       const phone = l.kind === 'phone';
       const portrait = phone && l.canvas.H > l.canvas.W;
+      // Upright and over the whole map the feed has no room beside an alert: everything stands in one column.
+      const column = portrait || (phone && l.map);
       const pitch = l.alerts.itemH + 1;
       // Nothing on screen: the layout's own places.
-      const idle = feedAnchors(l, { strip: 0, alerts: 0, feed: 0 });
-      expect([idle.alerts, idle.chat]).toEqual([l.alerts, l.chat]);
+      const idle = feedAnchors(l, { strip: 0, alerts: 0, feed: 0, card: 0 });
+      expect([idle.status, idle.alerts, idle.chat]).toEqual([l.status, l.alerts, l.chat]);
       expect([idle.feed.x, idle.feed.y]).toEqual([l.feed.x, l.feed.y]);
-      for (const rows of [0, 1, 2]) {
-        for (const alerts of [0, 1, 3]) {
-          for (const feed of [0, 1, l.feed.maxLines]) {
-            const strip = statusHeight(rows);
-            const p = feedAnchors(l, { strip, alerts, feed });
-            const at = `${rows} rows, ${alerts} alerts, ${feed} feed lines`;
-            const shown = Math.min(alerts, p.alerts.maxItems);
-            const boxes: Rect[] = [];
-            if (rows) boxes.push({ x: l.status.x, y: l.status.y, w: l.status.w, h: strip });
-            if (shown) boxes.push({ x: p.alerts.x, y: p.alerts.y, w: p.alerts.w, h: shown * pitch - 1 });
-            if (feed) boxes.push({ x: p.feed.align === 'right' ? p.feed.x - p.feed.w! : p.feed.x, y: p.feed.y, w: p.feed.w!, h: feed * FEED_LINE_H - 2 });
-            for (let a = 0; a < boxes.length; a++) {
-              expect(inside(C, boxes[a]), at).toBe(true);
-              for (let b = a + 1; b < boxes.length; b++) expect(overlaps(boxes[a], boxes[b]), at).toBe(false);
-              // Upright, the speed buttons hang below the minimap: the messages start under them (D-CLIENT-38).
-              if (phone) for (const r of [l.controls.pause, ...l.controls.speeds]) expect(overlaps(boxes[a], r), at).toBe(false);
-            }
-            expect(p.feed.w!, at).toBeGreaterThanOrEqual(FEED_MIN_W);
-            expect(p.alerts.maxItems, at).toBeGreaterThanOrEqual(portrait ? 2 : 1);
-            // The chat's lines (oldest on top) stay under all of them on phones, and don't move while they fit.
-            if (phone) {
-              const top = p.chat.y - (p.chat.maxLines - 1) * FEED_LINE_H;
-              const above = portrait ? boxes : boxes.slice(0, (rows ? 1 : 0) + (shown ? 1 : 0));
-              for (const b of above) expect(top, at).toBeGreaterThanOrEqual(b.y + b.h);
-              expect(p.chat.maxLines, at).toBeGreaterThanOrEqual(1);
-              if (!rows && !(portrait && feed)) expect(p.chat, at).toEqual(l.chat);
-            } else {
-              expect(p.chat, at).toEqual(l.chat);
-              expect(p.alerts.maxItems, at).toBe(l.alerts.maxItems);
-              expect(p.feed.y, at).toBe(l.feed.y);
-            }
+      const loads = [0, 1, 2].flatMap((rows) => [0, 1, 3].flatMap((alerts) => [0, 1, l.feed.maxLines].map((feed) => ({ rows, alerts, feed }))));
+      // Over the whole map a structure's card can be at the top (D-CLIENT-46): one or two rows, or four.
+      for (const card of phone && l.map ? [0, 46, 74, 124] : [0]) {
+        for (const { rows, alerts, feed } of loads) {
+          if (card > 100 && rows) continue; // no room left for all of that
+          const strip = statusHeight(rows);
+          const p = feedAnchors(l, { strip, alerts, feed, card: card && l.clearArea.y + 2 + card });
+          const at = `${rows} rows, ${alerts} alerts, ${feed} feed lines${card ? `, a card of ${card} px` : ''}`;
+          const shown = Math.min(alerts, p.alerts.maxItems);
+          const boxes: Rect[] = [];
+          if (rows) boxes.push({ x: p.status.x, y: p.status.y, w: p.status.w, h: strip });
+          if (shown) boxes.push({ x: p.alerts.x, y: p.alerts.y, w: p.alerts.w, h: shown * pitch - 1 });
+          if (feed) boxes.push({ x: p.feed.align === 'right' ? p.feed.x - p.feed.w! : p.feed.x, y: p.feed.y, w: p.feed.w!, h: Math.min(feed, p.feed.maxLines) * FEED_LINE_H - 2 });
+          expect(p.feed.maxLines, at).toBe(card > 46 && rows > 1 ? Math.max(2, Math.min(p.feed.maxLines, l.feed.maxLines)) : l.feed.maxLines);
+          for (let a = 0; a < boxes.length; a++) {
+            expect(inside(C, boxes[a]), at).toBe(true);
+            for (let b = a + 1; b < boxes.length; b++) expect(overlaps(boxes[a], boxes[b]), at).toBe(false);
+            // Upright, the speed buttons hang below the minimap: the messages start under them (D-CLIENT-38).
+            if (phone) for (const r of [l.controls.pause, ...l.controls.speeds]) expect(overlaps(boxes[a], r), at).toBe(false);
+          }
+          for (const b of card ? boxes : []) expect(b.y, at).toBeGreaterThan(l.clearArea.y + 2 + card);
+          expect(p.feed.w!, at).toBeGreaterThanOrEqual(FEED_MIN_W);
+          expect(p.alerts.maxItems, at).toBeGreaterThanOrEqual(portrait ? 2 : 1);
+          // The chat's lines (oldest on top) stay under all of them on phones, and don't move while they fit.
+          if (phone) {
+            const top = p.chat.y - (p.chat.maxLines - 1) * FEED_LINE_H;
+            const above = column ? boxes : boxes.slice(0, (rows ? 1 : 0) + (shown ? 1 : 0));
+            for (const b of above) expect(top, at).toBeGreaterThanOrEqual(b.y + b.h);
+            expect(p.chat.maxLines, at).toBeGreaterThanOrEqual(1);
+            if (!rows && !card && !(column && feed)) expect(p.chat, at).toEqual(l.chat);
+            if (card) expect(top, at).toBeGreaterThan(l.clearArea.y + 2 + card);
+            expect(p.chat.y + 7, at).toBeLessThanOrEqual(C.h);
+          } else {
+            expect(p.chat, at).toEqual(l.chat);
+            expect(p.alerts.maxItems, at).toBe(l.alerts.maxItems);
+            expect(p.feed.y, at).toBe(l.feed.y);
           }
         }
       }
@@ -526,7 +702,7 @@ describe('status strip and Exile arrow anchors (D-CLIENT-33)', () => {
   it('on phones portrait keeps two alerts under one or two rows, landscape one', () => {
     for (const [name, w, h, dpr, safe] of PHONES) {
       const l = phoneAt(w, h, dpr, safe);
-      const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0 });
+      const at = (n: number) => feedAnchors(l, { strip: statusHeight(n), alerts: 0, feed: 0, card: 0 });
       expect([1, 2].map((n) => at(n).alerts.maxItems), name).toEqual(h > w ? [2, 2] : [1, 1]);
       // With one row the newest chat line still ends above the command card.
       if (h > w) expect(at(1).chat.y + 7, name).toBeLessThanOrEqual(l.command.y);

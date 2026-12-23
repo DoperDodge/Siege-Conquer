@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { placementOrigin } from '../../game/placement';
 import { MouseAdapter } from '../mouse';
-import { BARRACKS, CORE, RIFLE_A, SCREEN_W, setup, types, type FixtureOptions } from './helpers';
+import { BARRACKS, CORE, RIFLE_A, SCREEN_W, openMap, setup, types, type FixtureOptions } from './helpers';
 import type { PointerIn } from '../context';
 
 const BIT = [1, 4, 2];
@@ -174,6 +174,16 @@ describe('MMB and wheel', () => {
     t.m.move(t.ev(320, 310, -1, 4));
     t.m.up(t.ev(320, 310, 1, 0));
     expect(t.take()).toEqual([{ t: 'Pan', dx: -10, dy: -5 }]);
+  });
+
+  it('over the whole map (D-CLIENT-46) a middle drag takes the frame along', () => {
+    const t = mouse({ controller: true });
+    openMap(t);
+    const s = t.st.camera.tacticalPx / 16;
+    t.m.down(t.ev(300, 300, 1, 4));
+    t.m.move(t.ev(320, 310, -1, 4));
+    t.m.up(t.ev(320, 310, 1, 0));
+    expect(t.take()).toEqual([{ t: 'Pan', dx: 20 / s, dy: 10 / s }]);
   });
 
   it('wheel zooms by integer steps anchored at the cursor; over the sidebar it scrolls the cameo grid by rows', () => {

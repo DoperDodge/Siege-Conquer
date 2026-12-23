@@ -15,7 +15,7 @@
 import { DEFAULT_SETTINGS } from '../game/settings';
 import { lookOnly } from '../game/state';
 import { BoxDrag, LineDrag } from './drags';
-import { PICK_SLOP_CSS, goThere, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
+import { PICK_SLOP_CSS, dragPan, goThere, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
 import { TapCounter, WheelAccumulator, exceeds, gestureConfig, wheelPixels } from './gestures';
 
 type PressKind = 'select' | 'place' | 'aim' | 'command' | 'pan' | 'none';
@@ -79,13 +79,7 @@ export class MouseAdapter implements PointerAdapter {
     const dy = p.y - this.ly;
     this.lx = p.x;
     this.ly = p.y;
-    if (this.kind === 'pan') {
-      if (dx || dy) {
-        const s = this.ctx.scale();
-        this.ctx.emit({ t: 'Pan', dx: -dx / s, dy: -dy / s });
-      }
-      return;
-    }
+    if (this.kind === 'pan') return dragPan(this.ctx, dx, dy);
     if (!this.dragging) {
       if (!exceeds(p.x - this.x0, p.y - this.y0, this.cfg.dragPx)) return;
       this.dragging = true;

@@ -6,7 +6,7 @@
 //    at the same screen speed at every zoom level. Out of the match (§13.10) or after the end (§3.3) there
 //    is no ship to fly, so the flight keys pan too, twice as fast with Boost.
 import { finaleCovers } from '../game/finale';
-import { lookOnly } from '../game/state';
+import { lookOnly, mapStill } from '../game/state';
 import { cssPx, type InputContext } from './context';
 import type { HoverTracker } from './hover';
 import type { Joystick } from './joystick';
@@ -90,7 +90,8 @@ export class ContinuousOutput {
       py = Math.sign(py + f.y);
       if (f.boost) fast = 2;
     }
-    if (st.settings.edgePanSpeed > 0 && focused && this.hover.mouseInside) {
+    // With the whole map on screen there is nothing beyond the edge (D-CLIENT-46).
+    if (st.settings.edgePanSpeed > 0 && focused && this.hover.mouseInside && !mapStill(st)) {
       const e = cssPx(this.ctx, EDGE_PAN_CSS);
       const { w, h } = st.screen;
       if (this.hover.px < e) px = -1;
