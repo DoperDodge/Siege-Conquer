@@ -222,6 +222,12 @@ export class Gateway {
     }
   }
 
+  /** A control message about its match for a connection. */
+  sendMessage(conn: number, msg: ServerMsg): void {
+    const c = this.conns.get(conn);
+    if (c) this.send(c, msg);
+  }
+
   /** The host takes a connection out of its match (seat moved, match over, match moved). */
   dropConn(conn: number, code: number, reason: string, matchId: string): void {
     const c = this.conns.get(conn);
@@ -388,6 +394,8 @@ export class Gateway {
       }
       case 'REJOIN':
         return this.rejoin(c, m);
+      case 'LOADED':
+        return this.d.host.loaded(c.id);
       case 'HANDOFF_CREATE':
         return this.handoffCreate(c);
       case 'HANDOFF_CLAIM':

@@ -6,7 +6,7 @@ import '@fallpoint/shared';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ViewSnapshot } from '@fallpoint/shared/net/view';
 import { OnlineService } from '../online';
-import { RemoteTransport } from '../remoteTransport';
+import { RemoteTransport, STALL_MS } from '../remoteTransport';
 import { loadStoredMatch, type StorageLike } from '../session';
 import type { TransportStatus } from '../transport';
 
@@ -136,8 +136,8 @@ async function until(what: string, cond: () => boolean, ms = 8000): Promise<void
   }
 }
 
-/** Ann hosts, Bo joins by code, a bot fills slot 2, both ready: the match starts; both transports in sync. */
-async function startMatch(ann: OnlineService, bo: OnlineService): Promise<{ matchId: string; a: Watch; b: Watch }> {
+/** Ann hosts, Bo joins by code, a bot fills slot 2, both ready: MATCH_START; both transports in sync, still at tick 0. */
+async function seatBoth(ann: OnlineService, bo: OnlineService): Promise<{ matchId: string; a: Watch; b: Watch }> {
   ann.connect();
   bo.connect();
   await until('both online', () => ann.connected && bo.connected);
@@ -158,9 +158,42 @@ async function startMatch(ann: OnlineService, bo: OnlineService): Promise<{ matc
   return { matchId, a, b };
 }
 
+/** The same with both screens built: the match runs. */
+async function startMatch(ann: OnlineService, bo: OnlineService): Promise<{ matchId: string; a: Watch; b: Watch }> {
+  const m = await seatBoth(ann, bo);
+  ann.loaded();
+  bo.loaded();
+  await until('the clock runs', () => m.a.view!.tick > 0 && m.b.view!.tick > 0);
+  return m;
+}
+
 const stick = (fx: number) => ({ t: 'cmdr' as const, fx, fy: 0, boost: false });
 
 describe('online client', () => {
+  it('holds the start until every screen is built, and says so again after a cut (LOADING, §3)', async () => {
+    const one = await gameServer('S1', await memoryStore());
+    const ra = await relay(one.port);
+    const rb = await relay(one.port);
+    const ann = player('Ann', ra);
+    const bo = player('Bo', rb);
+    const { a, b } = await seatBoth(ann, bo);
+    await until('both are told', () => ann.state.loading?.join() === '0,1' && bo.state.loading?.join() === '0,1');
+    ann.loaded();
+    await until('Ann is in', () => ann.state.loading?.join() === '1' && bo.state.loading?.join() === '1');
+    // No match frames while the clock waits: that's no unstable link.
+    await new Promise((r) => setTimeout(r, STALL_MS + 400));
+    expect(a.status?.net).toMatchObject({ link: 'online', stalled: false, syncing: false });
+    expect([a.view!.tick, b.view!.tick]).toEqual([0, 0]);
+
+    // Bo's screen is built while his network is down: the server hears of it once he is back.
+    rb.cut();
+    await until('Bo reconnecting', () => bo.state.link === 'reconnecting');
+    bo.loaded();
+    rb.restore();
+    await until('the clock runs', () => a.view!.tick > 0 && b.view!.tick > 0);
+    expect([ann.state.loading, bo.state.loading]).toEqual([null, null]);
+  });
+
   it('plays a lobby into a match, survives a network cut and a reload, and hands a seat over', async () => {
     const store = await memoryStore();
     const one = await gameServer('S1', store);

@@ -1,6 +1,7 @@
 // Skirmish setup (§14 lobby settings → offline match vs AI, §18.8 "Skirmish") and the URL test hooks
 // (?skirmish=1&map=sandbox&bots=1&seed=123, ?bench=1000).
 import { FACTION_IDS, allMapDefs, defaultSettings, mapDef, type FactionId, type MatchInit, type PlayerInit, type StartingResources } from '@fallpoint/shared';
+import { randomFaction } from '@fallpoint/shared/data/lobby';
 import type { LocalMatchConfig } from '../net/protocol';
 import type { KeyValueStore } from './settings';
 
@@ -85,8 +86,13 @@ export function skirmishToConfig(setup: SkirmishSetup, seed: number): LocalMatch
   }
   const md = mapDef(mapId);
   const bots = Math.max(1, Math.min(setup.bots, maxBotsFor(mapId)));
-  const pick = (): FactionId => FACTION_IDS[Math.floor(rnd() * FACTION_IDS.length)] as FactionId;
-  const players: PlayerInit[] = [{ id: 0, name: setup.playerName || 'Commander', faction: setup.faction === 'random' ? pick() : setup.faction, team: 0, color: 0 }];
+  const taken = new Set<FactionId>();
+  const pick = (f: FactionId | 'random' = 'random'): FactionId => {
+    const p = f === 'random' ? randomFaction(taken, rnd) : f;
+    taken.add(p);
+    return p;
+  };
+  const players: PlayerInit[] = [{ id: 0, name: setup.playerName || 'Commander', faction: pick(setup.faction), team: 0, color: 0 }];
   for (let i = 1; i <= bots; i++) {
     players.push({ id: i, name: `${BOT_NAMES[(i - 1 + Math.floor(rnd() * BOT_NAMES.length)) % BOT_NAMES.length]} (AI)`, faction: pick(), team: i, color: i, isBot: true, botLevel: setup.botLevel });
   }

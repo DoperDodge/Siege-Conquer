@@ -1,5 +1,6 @@
 // In-match screen: hosts the Pixi canvas (game/match.ts) and the DOM overlays that sit outside the
 // pixel HUD: loading, Esc menu (resume · settings · speed · surrender · quit), chat entry, post-match.
+// The clock of a match starts once its first frame is drawn, online once everybody's is (LOADING, §3).
 // Online matches (§22.4) add: the "Reconnecting..." overlay, an unstable-link note, "Continue on another
 // device" (handoff code + QR), Leave match (the base keeps running on Autopilot), and the notices for a seat
 // that moved to another device or a match that ended while away.
@@ -18,6 +19,7 @@ import { RemoteTransport } from '../net/remoteTransport';
 import type { MatchTransport, NetStatus } from '../net/transport';
 import { EndScreens } from './EndScreens';
 import { PostMatch, type ResultAction } from './PostMatch';
+import { LoadingScreen } from './LoadingScreen';
 import { handoffLink } from './lobbyText';
 import { OutdatedPanel, useTicker } from './onlineWidgets';
 import { Button, C, Panel, PixelText } from './pixel';
@@ -48,7 +50,7 @@ export interface MatchScreenProps {
 
 function createTransport(source: MatchSource): MatchTransport {
   if (source.kind === 'remote') return new RemoteTransport(source.svc, { matchId: source.matchId });
-  return createLocalTransport({ ...source.config, speed: source.speed ?? 1 }, { forceMainThread: source.noWorker });
+  return createLocalTransport({ ...source.config, speed: source.speed ?? 1, startPaused: true }, { forceMainThread: source.noWorker });
 }
 
 export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRematch, onSetup }: MatchScreenProps) {
@@ -59,6 +61,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
   const [showHandoff, setShowHandoff] = useState(false);
   const [confirmSurrender, setConfirmSurrender] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
+  const [drawn, setDrawn] = useState(false);
   const remote = source.kind === 'remote' ? source : null;
 
   // ---- create transport + client + canvas (once per match) ----
@@ -74,7 +77,13 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
     clientRef.current = client;
     (window as unknown as { __fallpoint?: unknown }).__fallpoint = client; // debugging / e2e hooks
     const offUi = client.onUi(rerender);
-    mountMatch(host, client)
+    const onDrawn = () => {
+      if (cancelled) return;
+      setDrawn(true);
+      if (source.kind === 'remote') source.svc.loaded();
+      else if (!state.menuOpen) transport.setPaused(false);
+    };
+    mountMatch(host, client, onDrawn)
       .then((h) => {
         if (cancelled) h.destroy();
         else {
@@ -160,11 +169,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
   return (
     <div className="fp-match">
       <div ref={hostRef} className="fp-canvas-host" />
-      {!client?.ready && !error && !blocked && (
-        <div className="fp-overlay fp-center fp-passive">
-          <PixelText text={remote ? 'Joining the match...' : 'Deploying...'} font="header" color={C.accent} />
-        </div>
-      )}
+      {!error && !blocked && <LoadingScreen info={client?.info ?? null} svc={remote?.svc ?? null} drawn={drawn} />}
       {error && (
         <div className="fp-overlay fp-center">
           <Panel className="fp-menu">

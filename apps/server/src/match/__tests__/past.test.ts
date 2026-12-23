@@ -54,7 +54,7 @@ class Match {
   private readonly minds = new Map<number, Bot>();
 
   constructor(b: MatchBoot, readonly persist = true) {
-    this.runner.handle({ t: 'boot', boot: b, opts: { snapshotIntervalMs: 15_000, logFlushMs: 250, statsIntervalMs: 60_000, persist } });
+    this.runner.handle({ t: 'boot', boot: b, opts: { snapshotIntervalMs: 15_000, logFlushMs: 250, statsIntervalMs: 60_000, loadingMaxMs: 0, persist } });
   }
 
   get core(): MatchCore {
@@ -265,6 +265,6 @@ describe('matches without delayed spectators', () => {
     await m.run(320);
     await new Promise((r) => setTimeout(r, 50));
     expect(m.past['keys'].map((k) => k.tick)).toEqual([0, 300]);
-    expect(m.posted.map((p) => p.t)).toEqual(['ready']);
+    expect(m.posted.map((p) => p.t)).toEqual(['ready', 'loading']);
   });
 });

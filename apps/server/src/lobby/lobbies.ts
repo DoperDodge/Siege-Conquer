@@ -5,6 +5,7 @@
 // Members are sessions; the gateway maps them to connections.
 import { FACTION_IDS, mapDef, type FactionId, type MatchInit, type PlayerInit } from '@fallpoint/shared';
 import { BOT_LEVELS, type BotLevel } from '@fallpoint/shared/data/ai';
+import { randomFaction } from '@fallpoint/shared/data/lobby';
 import { NET } from '@fallpoint/shared/data/net';
 import { QUICK_MODES, type ErrorCode, type HostAction, type LobbyChatLine, type LobbyFaction, type LobbyRow, type LobbySlot, type LobbyState, type QuickMode, type ServerMsg } from '@fallpoint/shared/net/protocol';
 import { cleanChat } from '@fallpoint/shared/net/sanitize';
@@ -836,8 +837,8 @@ function pushRow(rows: LobbyRow[], r: LobbyRec): void {
 }
 
 /**
- * The match a lobby starts (§14): fill bots, resolve Random map and factions (unique when asked), teams
- * numbered 0.. in slot order, players in slot order. Throws with a message for the lobby chat.
+ * The match a lobby starts (§14): fill bots, resolve Random map and factions, teams numbered 0.. in slot order,
+ * players in slot order. Throws with a message for the lobby chat.
  */
 export function buildMatch(r: LobbyRec, production: boolean, rnd: () => number = Math.random): Omit<StartRequest, 'lobby'> {
   const slots = r.slots.map((s) => ({ ...s }));
@@ -864,13 +865,10 @@ export function buildMatch(r: LobbyRec, production: boolean, rnd: () => number =
     const from = fit.length ? fit : maps;
     mapId = from[Math.floor(rnd() * from.length)].id;
   } else if (mapDef(mapId).players.max < n) throw new Error(`${mapDef(mapId).name} takes at most ${mapDef(mapId).players.max} players`);
-  // Factions: chosen ones first, then Random picks (distinct while possible when factions are unique).
+  // Factions: chosen ones first, then Random picks.
   const taken = new Set(seated.map((x) => x.s.faction).filter((f) => f !== 'random'));
   const factionOf = (f: LobbyFaction): FactionId => {
-    if (f !== 'random') return f;
-    let pool = FACTION_IDS.filter((id) => !r.settings.uniqueFactions || !taken.has(id));
-    if (!pool.length) pool = [...FACTION_IDS];
-    const pick = pool[Math.floor(rnd() * pool.length)] as FactionId;
+    const pick = f === 'random' ? randomFaction(taken, rnd) : f;
     taken.add(pick);
     return pick;
   };
@@ -885,7 +883,7 @@ export function buildMatch(r: LobbyRec, production: boolean, rnd: () => number =
     }
     return p;
   });
-  const settings: LobbySettings = { ...r.settings, mapId, maxPlayers: n, skipDrop: true };
+  const settings: LobbySettings = { ...r.settings, mapId, maxPlayers: n };
   delete settings.password;
   const init: MatchInit = { seed: newSeed(), mapId, settings, players };
   const humans = seated.flatMap(({ s }, pid) => (s.kind === 'human' && s.session ? [{ pid, session: s.session, name: s.name }] : []));

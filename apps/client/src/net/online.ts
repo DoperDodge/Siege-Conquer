@@ -69,6 +69,8 @@ export interface OnlineState {
   lobbies: LobbyRow[] | null;
   /** Our seat (the last MATCH_START), kept across reconnects; null when not in a match. */
   match: { matchId: string; playerId: number } | null;
+  /** LOADING (§3): the players whose screens the clock of our match still waits for. Null once it runs. */
+  loading: number[] | null;
   /** True while a REJOIN for `match` (or the stored seat) is in flight. */
   rejoining: boolean;
   /** MATCH_GONE for the match we were in or asked for. */
@@ -125,6 +127,8 @@ export class OnlineService {
   private want: StoredMatch | null = null;
   /** Our lobby started a match and MATCH_START hasn't arrived yet: a reconnect takes the offered seat at once. */
   private expectSeat = false;
+  /** The screen that shows our match is built. */
+  private built = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private probeTimer: ReturnType<typeof setInterval> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -157,6 +161,7 @@ export class OnlineService {
       lobbyLeft: null,
       lobbies: null,
       match: null,
+      loading: null,
       rejoining: false,
       gone: null,
       handoff: null,
@@ -489,11 +494,27 @@ export class OnlineService {
         saveStoredMatch(this.want, this.store);
         this.lastSave = now;
         this.rejoinAttempts = 0;
+        const same = this.st.match?.matchId === m.matchId;
         // A new stream starts: frames buffered for another match are useless.
-        if (this.st.match?.matchId !== m.matchId) this.frameBuf = [];
-        this.set({ match: { matchId: m.matchId, playerId: m.playerId }, rejoining: false, gone: null, rejoin: null, lobby: null, lobbyLeft: null, handoff: null });
+        if (!same) this.frameBuf = [];
+        this.built &&= same;
+        this.set({
+          match: { matchId: m.matchId, playerId: m.playerId },
+          loading: same ? this.st.loading : null,
+          rejoining: false,
+          gone: null,
+          rejoin: null,
+          lobby: null,
+          lobbyLeft: null,
+          handoff: null,
+        });
         break;
       }
+      case 'MATCH_LOADING':
+        if (this.st.match?.matchId !== m.matchId) break;
+        this.set({ loading: m.waiting.length ? m.waiting : null });
+        this.sayLoaded();
+        break;
       case 'HANDOFF_CODE':
         this.set({ handoff: { code: m.code, expiresAt: now + m.expiresInMs } });
         break;
@@ -559,6 +580,22 @@ export class OnlineService {
     this.rejoin({ matchId: r.matchId, playerId: r.playerId, token, serverUrl: this.url, savedAt: this.now() });
   }
 
+  /** The screen that shows our match is built (LOADING, §3): the server hears of it as long as it waits for us. */
+  loaded(): void {
+    this.built = true;
+    this.sayLoaded();
+  }
+
+  /** The clock of our match runs (its frames say so: a match restored in the middle of LOADING doesn't wait again). */
+  clockRuns(): void {
+    if (this.st.loading) this.set({ loading: null });
+  }
+
+  private sayLoaded(): void {
+    const { match, loading } = this.st;
+    if (this.built && match && loading?.includes(match.playerId)) this.send({ t: 'LOADED' });
+  }
+
   /** Ask the server for a fresh MATCH_INIT + FULL_SYNC of the seat we hold. */
   resync(): void {
     if (!this.want && this.st.match) {
@@ -590,8 +627,7 @@ export class OnlineService {
     this.want = null;
     const stored = loadStoredMatch(this.store);
     if (stored && (matchId === null || stored.matchId === matchId)) clearStoredMatch(this.store);
-    this.frameBuf = [];
-    this.set({ match: null, rejoining: false, gone: matchId ?? this.st.match?.matchId ?? 'unknown', rejoin: null, handoff: null });
+    this.noMatch({ gone: matchId ?? this.st.match?.matchId ?? 'unknown' });
   }
 
   /** Leave the running match (the base keeps going on Autopilot): the banner may still offer Rejoin. */
@@ -600,8 +636,7 @@ export class OnlineService {
     const stored = loadStoredMatch(this.store);
     if (stored) saveStoredMatch({ ...stored, left: true, savedAt: this.now() }, this.store);
     this.want = null;
-    this.frameBuf = [];
-    this.set({ match: null, rejoining: false, handoff: null, rejoin: null });
+    this.noMatch();
   }
 
   /** Forget a seat for good (match over, "Forget" on the banner). */
@@ -609,8 +644,13 @@ export class OnlineService {
     this.send({ t: 'LEAVE_MATCH' });
     clearStoredMatch(this.store);
     this.want = null;
+    this.noMatch({ gone: null });
+  }
+
+  private noMatch(patch: Partial<OnlineState> = {}): void {
     this.frameBuf = [];
-    this.set({ match: null, rejoining: false, gone: null, handoff: null, rejoin: null });
+    this.built = false;
+    this.set({ match: null, loading: null, rejoining: false, rejoin: null, handoff: null, ...patch });
   }
 
   /** Clear a MATCH_GONE notice once the UI has shown it. */

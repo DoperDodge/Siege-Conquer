@@ -1,4 +1,5 @@
-// MatchRunner: runs one MatchCore in real time (20 ticks/s) and handles its persistence cadence (§22.4):
+// MatchRunner: runs one MatchCore in real time (20 ticks/s), once its players have loaded (LOADING, §3), and handles its
+// persistence cadence (§22.4):
 // the command log is flushed every 250 ms and a snapshot is written at boot, then every 15 s. Both also feed the copy of
 // the match that delayed spectators watch (past.ts). It speaks a small message protocol (ToMatch / FromMatch) so the same
 // code runs inside a worker thread (worker.ts, production) or inline on the main thread (tests, tsx dev), see host.ts.
@@ -19,6 +20,8 @@ export type ToMatch =
   | { t: 'detach'; conn: number }
   | { t: 'cmds'; conn: number; seq: number; cmds: Command[]; count: number }
   | { t: 'weak'; conn: number; weak: boolean }
+  /** The connection's client has built its view of the match (LOADING). */
+  | { t: 'loaded'; conn: number }
   /** Pause, optionally write a final snapshot, then report 'stopped' (SIGTERM drain, shutdown). */
   | { t: 'stop'; save: boolean };
 
@@ -41,6 +44,8 @@ export interface MatchStats {
 export type FromMatch =
   | { t: 'ready'; tick: number; restored: boolean; humans: number[] }
   | { t: 'frame'; conn: number; bytes: Uint8Array }
+  /** LOADING: the players whose clients aren't ready yet. None: the clock starts. */
+  | { t: 'loading'; waiting: number[] }
   /** The seat can't be taken (its player abandoned the match). */
   | { t: 'refused'; conn: number; pid: number }
   /** A command log batch (v8-serialized LogBatch). */
@@ -56,6 +61,8 @@ export interface RunnerConfig {
   snapshotIntervalMs: number;
   logFlushMs: number;
   statsIntervalMs: number;
+  /** A new match waits this long for its players' clients to load. */
+  loadingMaxMs: number;
   /** Skip persistence entirely (no store, e.g. a dev server without Redis still keeps it in memory). */
   persist: boolean;
 }
@@ -64,6 +71,7 @@ export const DEFAULT_RUNNER_CONFIG: RunnerConfig = {
   snapshotIntervalMs: NET.matchSnapshotIntervalSec * 1000,
   logFlushMs: NET.commandLogFlushMs,
   statsIntervalMs: 10_000,
+  loadingMaxMs: NET.loadingMaxMs,
   persist: true,
 };
 
@@ -99,6 +107,8 @@ export class MatchRunner {
   private cfg: RunnerConfig = DEFAULT_RUNNER_CONFIG;
   private anchor = 0;
   private ticks = 0;
+  /** LOADING: who hasn't built their view yet, and how long the clock waits for them. Null once it runs. */
+  private loading: { missing: Set<number>; until: number } | null = null;
   private cancelWake: (() => void) | null = null;
   private stopped = false;
   private lastFlush = 0;
@@ -130,7 +140,9 @@ export class MatchRunner {
         case 'boot':
           return this.boot(msg.boot, msg.opts);
         case 'attach':
-          if (this.core && !this.core.attach(msg.conn, msg.pid)) this.out({ t: 'refused', conn: msg.conn, pid: msg.pid });
+          if (!this.core) return;
+          if (!this.core.attach(msg.conn, msg.pid)) this.out({ t: 'refused', conn: msg.conn, pid: msg.pid });
+          else if (this.loading) this.out({ t: 'loading', waiting: [...this.loading.missing] });
           return;
         case 'detach':
           this.core?.detach(msg.conn);
@@ -141,6 +153,8 @@ export class MatchRunner {
         case 'weak':
           this.core?.setWeak(msg.conn, msg.weak);
           return;
+        case 'loaded':
+          return this.loaded(msg.conn);
         case 'stop':
           void this.stop(msg.save);
           return;
@@ -167,9 +181,27 @@ export class MatchRunner {
     // Saved at once: a new match can then be restored from its first tick if this instance dies, and a
     // restored match never has to replay its log again.
     if (this.saves) void this.snapshot();
+    if (boot.kind === 'new') this.loading = { missing: new Set(this.core.humans), until: now + cfg.loadingMaxMs };
     this.anchor = now;
     this.ticks = 0;
     this.wake();
+  }
+
+  private loaded(conn: number): void {
+    const pid = this.core?.pidOf(conn) ?? null;
+    if (pid === null || !this.loading?.missing.delete(pid)) return;
+    // With the last one in, the clock says so itself at its next wake.
+    if (this.loading.missing.size) this.out({ t: 'loading', waiting: [...this.loading.missing] });
+  }
+
+  /** Is the clock still waiting for somebody? Starts it when it isn't. */
+  private waits(now: number): boolean {
+    if (!this.loading) return false;
+    if (this.loading.missing.size && now < this.loading.until) return true;
+    this.loading = null;
+    this.anchor = now;
+    this.out({ t: 'loading', waiting: [] });
+    return false;
   }
 
   /** Run `n` ticks now (tests); the real-time loop does the same per wake. */
@@ -275,6 +307,11 @@ export class MatchRunner {
     this.cancelWake = null;
     if (this.stopped || !this.core) return;
     const now = this.clock.now();
+    if (this.waits(now)) {
+      this.housekeeping();
+      this.cancelWake = this.clock.schedule(this.wake, TICK_MS);
+      return;
+    }
     let due = Math.floor((now - this.anchor) / TICK_MS) - this.ticks;
     if (due > MAX_CATCHUP) {
       this.anchor = now - (this.ticks + MAX_CATCHUP) * TICK_MS;

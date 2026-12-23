@@ -94,6 +94,8 @@ export const NET = {
    */
   pastCatchUpTicks: 4,
   pastKeepSec: 30,
+  /** LOADING (§3): a new match waits this long for the slowest player's client before its clock starts. */
+  loadingMaxMs: 15_000,
   /** Ended matches are kept in the store this long (results screen, late rejoins). */
   endedMatchTtlSec: 600,
   /** A seated human who hasn't connected this long after the match starts or is restored is marked offline. */

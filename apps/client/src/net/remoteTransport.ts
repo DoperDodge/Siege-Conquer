@@ -235,6 +235,7 @@ export class RemoteTransport implements MatchTransport {
           this.emitStatus();
         }
         this.tick = view.tick;
+        if (view.tick > 0) this.net.clockRuns();
         this.views.emit({ view, ack });
         if (fresh && this.lastStick) {
           this.stick = this.stick ? mergeStick(this.lastStick, this.stick) : { ...this.lastStick };
@@ -359,7 +360,8 @@ export class RemoteTransport implements MatchTransport {
       link: st.link,
       rtt: st.rtt,
       kBps: this.kBps,
-      stalled: st.link === 'online' && this.synced && now - this.lastFrameAt > STALL_MS,
+      // While the clock waits for somebody's screen (LOADING, §3) there are no frames to miss.
+      stalled: st.link === 'online' && this.synced && !st.loading && now - this.lastFrameAt > STALL_MS,
       syncing: st.rejoining || (st.link === 'online' && ours && !this.synced),
       moving: st.moving,
       attempts: st.attempts,

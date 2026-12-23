@@ -48,7 +48,8 @@ function sameScreen(a: Screen, b: Screen): boolean {
   return a.w === b.w && a.h === b.h && a.dpr === b.dpr && a.cssW === b.cssW && a.cssH === b.cssH && p.l === q.l && p.t === q.t && p.r === q.r && p.b === q.b;
 }
 
-export async function mountMatch(host: HTMLElement, client: GameClient): Promise<MatchHandle> {
+/** `onDrawn` is called once, after the first frame that shows the match. */
+export async function mountMatch(host: HTMLElement, client: GameClient, onDrawn?: () => void): Promise<MatchHandle> {
   TextureSource.defaultOptions.scaleMode = 'nearest';
   const st = client.state;
   const m = measure(host);
@@ -163,9 +164,11 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
   let fpsFrames = 0;
   let odd = false;
   let destroyed = false;
+  let drawn = false;
   const frame = (now: number) => {
     if (destroyed) return;
     raf = requestAnimationFrame(frame);
+    const shows = client.ready;
     // §21.7 battery saver: 30 fps by skipping every other display frame.
     odd = !odd;
     if (st.settings.batterySaver && odd) return;
@@ -184,6 +187,10 @@ export async function mountMatch(host: HTMLElement, client: GameClient): Promise
       }
     } catch (e) {
       console.error('[frame]', e);
+    }
+    if (shows && !drawn) {
+      drawn = true;
+      onDrawn?.();
     }
     st.perf.frameMs = performance.now() - t0;
     fpsAcc += dt;

@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { TICK_MS, type Command } from '@fallpoint/shared';
 import { Bot } from '@fallpoint/shared/ai/bot';
 import { attachBots } from '@fallpoint/shared/ai/runner';
-import { CLOSE, MSG } from '@fallpoint/shared/net/protocol';
+import { NET } from '@fallpoint/shared/data/net';
+import { CLOSE, MSG, type ServerMsg } from '@fallpoint/shared/net/protocol';
 import { SnapshotDecoder } from '@fallpoint/shared/net/snapshot';
 import { Sim } from '@fallpoint/shared/sim/sim';
 import { keys, MemoryStore } from '../../persist/store';
@@ -44,6 +45,7 @@ interface Client {
   deltas: number;
   lastTick: number;
   dropped: { code: number; reason: string } | null;
+  told: ServerMsg[];
 }
 
 /** Players and their connections across instances (conn ids are global, like a load balancer's). */
@@ -60,6 +62,7 @@ class World2 {
     deltas: 0,
     lastTick: -1,
     dropped: null,
+    told: [],
   }));
   private nextConn = 100;
   readonly entries: LogEntry[] = [];
@@ -89,7 +92,7 @@ class World2 {
       instanceId: name,
       mode: 'inline',
       maxMatches: 4,
-      runner: { snapshotIntervalMs: 10_000, logFlushMs: 250, statsIntervalMs: 5_000, persist: true, ...cfg },
+      runner: { snapshotIntervalMs: 10_000, logFlushMs: 250, statsIntervalMs: 5_000, loadingMaxMs: 0, persist: true, ...cfg },
       clock,
       now: () => this.hostNow,
       sendFrame: (conn, bytes) => {
@@ -105,6 +108,7 @@ class World2 {
         else c.deltas++;
         c.lastTick = view.tick;
       },
+      sendMessage: (conn, msg) => this.client(conn)?.told.push(msg),
       dropConn: (conn, code, reason) => {
         const c = this.client(conn);
         if (c) c.dropped = { code, reason };
@@ -352,24 +356,33 @@ describe('MatchHost', () => {
       });
       const store = new MemoryStore();
       const frames = new Map<number, number[]>();
+      const told: [number, ServerMsg][] = [];
       const host = new MatchHost({
         store,
         instanceId: 'T',
         mode: 'thread',
         workerPath,
         maxMatches: 2,
-        runner: { snapshotIntervalMs: 60_000, logFlushMs: 250, statsIntervalMs: 500, persist: true },
+        runner: { snapshotIntervalMs: 60_000, logFlushMs: 250, statsIntervalMs: 500, loadingMaxMs: NET.loadingMaxMs, persist: true },
         sendFrame: (conn, bytes) => {
           const list = frames.get(conn) ?? [];
           list.push(bytes[0]);
           frames.set(conn, list);
         },
+        sendMessage: (conn, msg) => told.push([conn, msg]),
         dropConn: () => {},
         log: () => {},
       });
       await host.create(meta(), { matchId: ID, init: humanMatchInit(77), humans: HUMANS });
       host.attach(ID, 1, 0);
       host.attach(ID, 2, 1);
+      host.loaded(1);
+      const heard = (conn: number, waiting: number[]) => () => told.some(([c, m]) => c === conn && m.t === 'MATCH_LOADING' && m.waiting.join() === waiting.join());
+      await waitFor('who is loading', heard(1, [1]));
+      expect(told).toContainEqual([2, { t: 'MATCH_LOADING', matchId: ID, waiting: [1] }]);
+      expect(told.some(([, m]) => m.t === 'MATCH_LOADING' && !m.waiting.length)).toBe(false);
+      host.loaded(2);
+      await waitFor('the start', heard(1, []));
       await waitFor('worker frames', () => (frames.get(1)?.length ?? 0) >= 10 && (frames.get(2)?.length ?? 0) >= 10);
       for (const conn of [1, 2]) {
         const kinds = frames.get(conn)!;

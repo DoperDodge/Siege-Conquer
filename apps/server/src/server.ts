@@ -51,6 +51,7 @@ export class GameServer {
       maxMatches: config.maxMatches,
       runner: { ...DEFAULT_RUNNER_CONFIG, snapshotIntervalMs: config.snapshotIntervalSec * 1000, ...o.runner },
       sendFrame: (conn, bytes) => this.gateway.sendFrame(conn, bytes),
+      sendMessage: (conn, msg) => this.gateway.sendMessage(conn, msg),
       dropConn: (conn, code, reason, matchId) => this.gateway.dropConn(conn, code, reason, matchId),
       log,
     });

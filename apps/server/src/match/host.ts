@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import type { Command, MatchInit } from '@fallpoint/shared';
 import { NET } from '@fallpoint/shared/data/net';
-import { CLOSE } from '@fallpoint/shared/net/protocol';
+import { CLOSE, type ServerMsg } from '@fallpoint/shared/net/protocol';
 import { keys, type Store } from '../persist/store';
 import { hashToken, newToken } from '../tokens';
 import type { MatchSetup } from './core';
@@ -50,6 +50,7 @@ export interface HostDeps {
   workerPath?: string;
   maxMatches: number;
   sendFrame(conn: number, bytes: Uint8Array): void;
+  sendMessage(conn: number, msg: ServerMsg): void;
   /** A connection must leave its match: its seat moved, the match is over or moved to another instance. */
   dropConn(conn: number, code: number, reason: string, matchId: string): void;
   log(event: string, data?: Record<string, unknown>): void;
@@ -372,6 +373,9 @@ export class MatchHost {
         if (c && c.matchId === id) this.d.sendFrame(m.conn, m.bytes);
         return;
       }
+      case 'loading':
+        for (const conn of r.seatConn.values()) this.d.sendMessage(conn, { t: 'MATCH_LOADING', matchId: id, waiting: m.waiting });
+        return;
       case 'refused': {
         const c = this.conns.get(m.conn);
         if (!c || c.matchId !== id) return;
@@ -485,6 +489,12 @@ export class MatchHost {
     const c = this.conns.get(conn);
     if (!c || count <= 0) return;
     this.running.get(c.matchId)?.handle.post({ t: 'cmds', conn, seq, cmds, count });
+  }
+
+  /** The connection's client has built its view of the match (LOADING, §3). */
+  loaded(conn: number): void {
+    const c = this.conns.get(conn);
+    if (c) this.running.get(c.matchId)?.handle.post({ t: 'loaded', conn });
   }
 
   setWeak(conn: number, weak: boolean): void {

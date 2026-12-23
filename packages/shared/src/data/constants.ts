@@ -454,25 +454,6 @@ export const NEUTRAL_SITES = {
 // ---------------------------------------------------------------- Supply (§11.10)
 export const SUPPLY_CAP = [0, 60, 120, 180];
 
-// ---------------------------------------------------------------- Network (§22)
-export const NET = {
-  protocolVersion: 1,
-  pingIntervalMs: 2000,
-  pongTimeoutMs: 6000,
-  cmdRatePerSec: 30,
-  cmdBurst: 60,
-  chatRatePerSec: 1,
-  snapshotEveryTicks: 2,
-  reconnectBackoffMs: [500, 1000, 2000, 4000, 5000],
-  rejoinWindowMs: 10 * 60 * 1000,
-  handoffCodeTtlMs: 2 * 60 * 1000,
-  lobbyCodeAlphabet: 'ABCDEFGHJKMNPQRSTUVWXYZ23456789',
-  lobbyCodeLength: 6,
-  readyCountdownSec: 5,
-  forceStartAfterSec: 30,
-  quickPlayFillSec: 60,
-};
-
 // ---------------------------------------------------------------- Movement & terrain hazards (§11.1, §12.6, §5.1)
 export const MOVEMENT = {
   /** Thin ice: a Heavy ground unit staying on the same Thin Ice tile this long falls in (§12.6). */

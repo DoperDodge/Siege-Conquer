@@ -28,6 +28,8 @@ export class TestClient {
   private decoder = new SnapshotDecoder();
   private waiters: (() => void)[] = [];
   answerPings = true;
+  /** Say LOADED as soon as a match arrives, as if the view of it took no time to build. */
+  loadsAtOnce = true;
 
   private constructor(readonly ws: WebSocket) {
     ws.on('message', (data, isBinary) => {
@@ -68,6 +70,7 @@ export class TestClient {
       this.init = decodeMatchInit(bytes);
       this.decoder = new SnapshotDecoder();
       this.frames.push({ kind: 'init', tick: -1, ack: 0, at });
+      if (this.loadsAtOnce) this.send({ t: 'LOADED' });
       return;
     }
     const { view, ack, full } = this.decoder.decode(bytes);

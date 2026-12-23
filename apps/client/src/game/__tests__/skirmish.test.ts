@@ -21,6 +21,19 @@ describe('skirmishToConfig', () => {
     expect(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7)).toEqual(skirmishToConfig({ ...DEFAULT_SKIRMISH, faction: 'random' }, 7));
   });
 
+  it('draws random factions without doubles, and none that you chose', () => {
+    const seen = new Set<string>();
+    for (let seed = 1; seed <= 40; seed++) {
+      const mine = skirmishToConfig({ ...DEFAULT_SKIRMISH, bots: 3, faction: 'brood' }, seed).init.players.map((p) => p.faction);
+      expect(mine[0]).toBe('brood');
+      expect(new Set(mine).size).toBe(4);
+      const any = skirmishToConfig({ ...DEFAULT_SKIRMISH, bots: 3, faction: 'random' }, seed).init.players.map((p) => p.faction);
+      expect(new Set(any).size).toBe(4);
+      seen.add(any[3]);
+    }
+    expect(seen.size).toBe(10);
+  });
+
   it('caps bots by the map and falls back on unknown maps', () => {
     const cfg = skirmishToConfig({ ...DEFAULT_SKIRMISH, mapId: 'nope', bots: 7 }, 1);
     expect(cfg.init.mapId).toBe(DEFAULT_SKIRMISH.mapId);

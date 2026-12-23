@@ -190,6 +190,11 @@ export class MatchCore {
     if (this.world.players[c.pid].connected) this.queue.push([c.pid, { t: 'presence', connected: false }]);
   }
 
+  /** Whose seat a connection holds. */
+  pidOf(conn: number): number | null {
+    return this.conns.get(conn)?.pid ?? null;
+  }
+
   /** Mark a connection weak (snapshots at 5 Hz) or healthy again. */
   setWeak(conn: number, weak: boolean): void {
     const c = this.conns.get(conn);

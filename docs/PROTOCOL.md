@@ -85,6 +85,14 @@ The client stores `{matchId, playerId, token, serverUrl, savedAt}` in localStora
 offline at the start keep their seat: their session's `WELCOME.rejoin` offers it. Snapshot `ack` is the
 highest command `seq` received from this connection (seqs start at 1; dropped commands are acked too).
 
+**LOADING (§3, D-NET-26).** A new match stands still at tick 0 until every human's client has sent
+`LOADED` (its match view is built), or for 15 s at most (`NET.loadingMaxMs`). Until then the seated players
+get `MATCH_LOADING {matchId, waiting}` whenever somebody joins or finishes: `waiting` lists the player ids
+still loading, and an empty list means that the clock starts now. A player who reconnects meanwhile stays
+marked as loaded, and a match restored after a redeploy doesn't wait again. Then the drop phase runs like
+any other part of the match: `drop_pick` and `drop_lock` are commands, and `you.drop` holds what this
+player may know (§9).
+
 ## 5. Binary encoding
 
 Primitives (`net/wire.ts`): `u8`, `u16`, `u32`, `varuint` (LEB128), `varint` (zigzag LEB128),
@@ -206,7 +214,7 @@ JSON (text frames):
 |---|---|
 | `HELLO`, `PONG`, `SET_NAME` | `WELCOME`, `VERSION_MISMATCH`, `PING`, `ERROR {code, msg}`, `WARNING {msg}` |
 | `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `QUICK_PLAY`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT {reason}` |
-| `REJOIN`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE` |
+| `REJOIN`, `LOADED`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `MATCH_LOADING {matchId, waiting}`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE` |
 
 The match result itself travels in snapshots (phase `ended`, `winnerTeam`, placements); `MATCH_GONE` is
 sent when the server stops a match (5 min after the end, or when nobody is left in it, D-NET-15).

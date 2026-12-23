@@ -12,12 +12,12 @@ import { tileVisible } from '@fallpoint/shared/sim/visibility';
 import type { World } from '@fallpoint/shared/sim/types';
 import { MatchCore, type CoreSink } from '../core';
 
-export function humanMatchInit(seed: number, opts: { mapId?: string; graceSec?: number } = {}): MatchInit {
+export function humanMatchInit(seed: number, opts: { mapId?: string; graceSec?: number; drop?: boolean } = {}): MatchInit {
   const mapId = opts.mapId ?? 'scrapyard_bowl';
   return {
     seed,
     mapId,
-    settings: defaultSettings({ skipDrop: true, mapId, maxPlayers: 4, graceSec: opts.graceSec ?? 30 }),
+    settings: defaultSettings({ skipDrop: !opts.drop, mapId, maxPlayers: 4, graceSec: opts.graceSec ?? 30 }),
     players: [
       { id: 0, name: 'Ann', faction: 'bulwark', team: 0, color: 0 },
       { id: 1, name: 'Bo', faction: 'voltwrights', team: 1, color: 1 },

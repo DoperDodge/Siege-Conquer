@@ -34,10 +34,11 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 
 .fp-root { position: absolute; inset: 0; color: var(--text); user-select: none; -webkit-user-select: none; }
 /* What fills the screen: its background reaches the edges, its content keeps --pad off the strips. */
-.fp-screen, .fp-overlay, .fp-results {
+.fp-screen, .fp-overlay, .fp-loading, .fp-results {
   padding: calc(var(--pad) + var(--safe-t)) calc(var(--pad) + var(--safe-r)) calc(var(--pad) + var(--safe-b)) calc(var(--pad) + var(--safe-l));
 }
 .fp-overlay { --pad: 0px; }
+.fp-loading { --pad: calc(var(--px) * 8); }
 .fp-screen { position: absolute; inset: 0; overflow: auto; --pad: calc(var(--px) * 8); }
 .fp-center { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 8); }
 /* Centre with growing spacers instead of justify-content: center, so content taller than the screen (phones in
@@ -216,6 +217,12 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-btn.fp-ready.fp-ready-on { background: var(--accent); }
 .fp-btn.fp-ready.fp-ready-on:hover { background: var(--orange); }
 
+/* LOADING (§3): hides the map until the clock runs. As many columns of players as fit. */
+.fp-loading { position: absolute; inset: 0; z-index: 10; overflow-y: auto; background: var(--bg); }
+.fp-loadbox { display: flex; flex-direction: column; gap: calc(var(--px) * 6); width: min(100%, calc(var(--px) * 300)); }
+.fp-loadrows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--px) * 130)), 1fr)); gap: calc(var(--px) * 4); }
+.fp-loadrows > .fp-slot { background: var(--panel); flex-wrap: nowrap; }
+
 /* In-match online overlays (§22.4). */
 .fp-netpanel { display: flex; flex-direction: column; align-items: center; gap: calc(var(--px) * 3); }
 .fp-netnote { position: absolute; top: calc(var(--px) * 18 + var(--safe-t)); left: 50%; transform: translateX(-50%); z-index: 9; background: var(--panel); padding: calc(var(--px) * 2) calc(var(--px) * 4); }
@@ -327,14 +334,15 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
    Narrow (portrait phones): less padding so lines fit 180-odd art px. Short (landscape phones): compact buttons and
    gaps so the main menu fits in 160 art px of height. */
 @media (max-width: 520px) {
-  .fp-screen { --pad: calc(var(--px) * 4); }
+  .fp-screen, .fp-loading { --pad: calc(var(--px) * 4); }
   .fp-panel { padding: calc(var(--px) * 5); }
   .fp-value { min-width: calc(var(--px) * 64); }
   .fp-settings .fp-value { min-width: calc(var(--px) * 56); }
   .fp-menu { min-width: 0; }
 }
 @media (max-height: 420px) {
-  .fp-screen { --pad: calc(var(--px) * 4); }
+  .fp-screen, .fp-loading { --pad: calc(var(--px) * 4); }
+  .fp-loadbox { gap: calc(var(--px) * 4); }
   .fp-center { gap: calc(var(--px) * 4); }
   .fp-center::before { margin-bottom: calc(var(--px) * -4); }
   .fp-center::after { margin-top: calc(var(--px) * -4); }

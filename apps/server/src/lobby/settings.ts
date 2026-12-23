@@ -20,7 +20,7 @@ function intIn(v: unknown, [min, max]: readonly [number, number], cur: number): 
 
 /**
  * Apply a client's settings change to `cur`. Mode presets (§14.1): Duel is 2 players FFA; Squads needs teams.
- * The drop phase stays skipped until its UI lands (M3, D-NET-14).
+ * Every match begins with the drop phase; only a dev or test server skips it when asked to.
  */
 export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: boolean): LobbySettings {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
@@ -51,7 +51,7 @@ export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: b
   s.abandonMin = pick(O.abandonMin, o.abandonMin, cur.abandonMin);
   s.visibility = pick(O.visibility, o.visibility, cur.visibility);
   s.mutator = pick(O.mutator, o.mutator, cur.mutator ?? 'none');
-  s.skipDrop = true;
+  s.skipDrop = !production && bool(o.skipDrop, !!cur.skipDrop);
   delete s.password;
   if (s.mode === 'duel') {
     s.maxPlayers = 2;
@@ -64,7 +64,7 @@ export function sanitizeSettings(raw: unknown, cur: LobbySettings, production: b
 
 /** Quick Play lobbies (§22.3): public, Random map, as many players as the map pool takes (Duel: 2), Normal bots fill. */
 export function quickSettings(mode: QuickMode, production: boolean): LobbySettings {
-  const base = defaultSettings({ skipDrop: true, mode, fillBots: 'normal', visibility: 'public', mapId: 'random' });
+  const base = defaultSettings({ mode, fillBots: 'normal', visibility: 'public', mapId: 'random' });
   const s = sanitizeSettings({}, base, production);
   if (mode !== 'duel') s.maxPlayers = Math.min(QUICK_MAX_PLAYERS, maxPlayersFor('random', production));
   return s;
@@ -72,8 +72,7 @@ export function quickSettings(mode: QuickMode, production: boolean): LobbySettin
 
 /** The settings a new lobby starts from (§14.2 defaults; private lobbies get 2 pauses each). */
 export function initialSettings(raw: unknown, production: boolean): LobbySettings {
-  const base = defaultSettings({ skipDrop: true });
-  const s = sanitizeSettings(raw, base, production);
+  const s = sanitizeSettings(raw, defaultSettings(), production);
   const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   if (o.pausesPerPlayer === undefined && s.visibility === 'private') s.pausesPerPlayer = 2;
   return s;

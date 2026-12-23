@@ -55,11 +55,12 @@ async function connect(url: string, hello: Parameters<typeof TestClient.connect>
 
 const lobbyOf = (c: TestClient): LobbyState => c.last('LOBBY_STATE')!.lobby;
 
-/** Ann hosts, Bo joins by code, a bot fills slot 2, both ready: the match starts. */
-async function startMatch(url: string): Promise<{ a: TestClient; b: TestClient; matchId: string }> {
+/** Ann hosts, Bo joins by code, a bot fills slot 2, both ready: the match starts (without a drop phase, unless asked). */
+async function startMatch(url: string, o: { drop?: boolean; loadsAtOnce?: boolean } = {}): Promise<{ a: TestClient; b: TestClient; matchId: string }> {
   const a = await connect(url, { name: 'Ann' });
   const b = await connect(url, { name: 'Bo' });
-  a.send({ t: 'LOBBY_CREATE', name: 'Test lobby', settings: { mapId: 'scrapyard_bowl', maxPlayers: 3, graceSec: 300 } });
+  a.loadsAtOnce = b.loadsAtOnce = o.loadsAtOnce ?? true;
+  a.send({ t: 'LOBBY_CREATE', name: 'Test lobby', settings: { mapId: 'scrapyard_bowl', maxPlayers: 3, graceSec: 300, skipDrop: !o.drop } });
   const created = (await a.next('LOBBY_STATE')).lobby;
   b.send({ t: 'LOBBY_JOIN', code: created.code.toLowerCase() });
   await b.state((l) => l.you === 1);
@@ -142,6 +143,50 @@ describe('game server', () => {
     expect((await fetch(`http://127.0.0.1:${port}/admin/status`)).status).toBe(401);
     expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
     expect(s.host.count).toBe(1);
+  });
+
+  it('waits until everybody has loaded, then drops them in secret (§3, §4)', async () => {
+    const { url, s } = await server('S1', new MemoryStore());
+    const { a, b, matchId } = await startMatch(url, { drop: true, loadsAtOnce: false });
+    const waits = (c: TestClient, who: string) => c.seen('MATCH_LOADING', (m) => m.matchId === matchId && m.waiting.join() === who);
+    await waits(b, '0,1');
+    a.send({ t: 'LOADED' });
+    await Promise.all([waits(a, '1'), waits(b, '1')]);
+    await new Promise((r) => setTimeout(r, 300));
+    expect([...a.frames, ...b.frames].filter((f) => f.kind === 'delta')).toEqual([]);
+    b.send({ t: 'LOADED' });
+    await Promise.all([waits(a, ''), waits(b, '')]);
+    await a.frameCount('delta', 2);
+    expect(a.view).toMatchObject({ phase: 'drop', you: { drop: { pick: null, locked: false, pins: [] } } });
+
+    // Ann locks in a spot: Bo sees nothing of it. Bo's own pin is still there after a lost connection.
+    const spot = { x: 18, y: 22 };
+    a.commands([{ t: 'drop_pick', ...spot }, { t: 'drop_lock' }]);
+    await a.until("Ann's pin", () => a.view!.you.drop?.locked === true);
+    expect(a.view!.you.drop!.pick).toEqual(spot);
+    const pin = { x: 76, y: 68 };
+    b.commands([{ t: 'drop_pick', ...pin }]);
+    await b.until("Bo's pin", () => b.view!.you.drop?.pick != null);
+    expect(b.view!.you.drop).toMatchObject({ pick: pin, locked: false, pins: [] });
+    b.cut();
+    const b2 = await connect(url, { session: b.session! });
+    b2.send({ t: 'REJOIN', matchId, playerId: 1, token: '' });
+    await b2.synced();
+    expect(b2.view).toMatchObject({ phase: 'drop', you: { drop: { pick: pin, locked: false, pins: [] } } });
+    b2.commands([{ t: 'drop_lock' }]);
+    await b2.until("Bo's lock", () => b2.view!.you.drop!.locked);
+
+    // The 30 s run out (faster here): both land where they pointed, and the grace period begins.
+    const run = s.host.runnerOf(matchId)!;
+    run.runTicks(600);
+    await a.until('the landing', () => a.view!.phase === 'landing');
+    expect(a.view!.you.drop!.land).toMatchObject({ tx: spot.x - 2, ty: spot.y - 2, rerouted: false });
+    run.runTicks(80);
+    await Promise.all([a, b2].map((c) => c.until('touchdown', () => c.view!.phase === 'grace')));
+    const coreOf = (c: TestClient, pid: number) => c.view!.structures.find((x) => x.owner === pid && x.def.startsWith('core'));
+    expect(coreOf(a, 0)).toMatchObject({ tx: spot.x - 2, ty: spot.y - 2 });
+    expect(coreOf(b2, 1)).toMatchObject({ tx: pin.x - 2, ty: pin.y - 2 });
+    expect(coreOf(b2, 0)).toBeUndefined();
   });
 
   it('reconnects a dropped player in under 3 s, by token or session', async () => {
@@ -332,7 +377,7 @@ describe('game server', () => {
   it('refuses old clients and kicks abusive ones', async () => {
     const { url } = await server('S1', new MemoryStore());
     const old = await connect(url, { v: 0 });
-    expect(old.last('VERSION_MISMATCH')).toMatchObject({ v: 1 });
+    expect(old.last('VERSION_MISMATCH')).toMatchObject({ v: PROTOCOL_VERSION });
     await old.until('closed', () => old.closed !== null);
     expect(old.closed!.code).toBe(CLOSE.VERSION);
     const stale = await connect(url, { data: 'deadbeefdeadbeef' });

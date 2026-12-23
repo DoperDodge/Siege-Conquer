@@ -1,7 +1,8 @@
 // Redeploy drill (§25.2, M2 ✅ "a redeploy mid-match → everyone resumes within 5 s with no lost state"), with
 // real processes: the built server (dist/index.js, match worker threads) twice against one Redis. Two
 // headless clients play a match on the old instance; the new one starts (Railway's overlap), the old one gets
-// SIGTERM; the clients reconnect to the new one and REJOIN. Prints the timings; exits 1 on any failure.
+// SIGTERM; the clients reconnect to the new one and REJOIN. It happens in the middle of the drop phase, so the landing
+// spot that one of them locked in must survive it. Prints the timings; exits 1 on any failure.
 //
 //   pnpm --filter @fallpoint/server build && pnpm --filter @fallpoint/server drill
 //
@@ -76,14 +77,16 @@ async function main(): Promise<void> {
     await Promise.all([a.synced(), b.synced()]);
     console.log(`match ${sa.matchId} running on the old instance (worker thread)`);
 
-    // Play for 18 s: a periodic snapshot (15 s) is behind us; keep the commander moving.
+    // 18 s into the drop phase (30 s) a periodic snapshot (15 s) is behind us. Ann locks her spot in after it, so only
+    // the final snapshot knows of it; Bo is still looking around.
     const until = Date.now() + 18_000;
     let k = 0;
     while (Date.now() < until) {
-      for (const c of [a, b]) c.commands([{ t: 'cmdr', fx: (k % 2 ? 1 : -1) * 1000, fy: 0, boost: false }]);
-      k++;
+      b.commands([{ t: 'camera', x: 700 + (k++ % 2) * 100, y: 800 }]);
       await sleep(250);
     }
+    a.commands([{ t: 'drop_pick', x: 18, y: 22 }, { t: 'drop_lock' }]);
+    await a.until('the spot is locked in', () => a.view?.you.drop?.locked === true, 5000);
     const before = Math.max(a.frames.at(-1)!.tick, b.frames.at(-1)!.tick);
     const status1 = await (await fetch(`http://127.0.0.1:${p1}/admin/status`, { headers: { authorization: 'Bearer drill' } })).json();
     console.log(`old instance: ${status1.activeMatches} match, tick ${before}, matchThreads=${status1.matchThreads}, store=${status1.store}`);
@@ -127,6 +130,10 @@ async function main(): Promise<void> {
     }
     console.log(`old instance closed sockets after ${Math.round(closedMs)} ms and exited with code ${code1}`);
     check(code1 === 0, 'old instance should exit cleanly');
+    const drop = resumed[0].y.view?.you.drop;
+    check(drop?.locked && drop.pick?.x === 18 && drop.pick.y === 22, `Ann's landing spot is gone: ${JSON.stringify(drop)}`);
+    check(resumed[1].y.view?.you.drop?.pick === null, 'Bo must not see a landing spot');
+    console.log('the drop phase goes on, the locked landing spot is still there');
 
     // The restored match keeps going and takes commands.
     const y = resumed[0].y;

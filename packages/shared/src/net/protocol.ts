@@ -11,7 +11,7 @@ import { readValue, writeValue, type ValueLimits } from './values';
 import { Reader, WireError, Writer } from './wire';
 
 /** Bumped on any incompatible change to frames or messages (VIEW_VERSION covers the view shapes). */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Binary frame types (first byte). */
 export const MSG = {
@@ -74,6 +74,8 @@ export type ClientMsg =
   | { t: 'LOBBY_CHAT'; text: string }
   | ({ t: 'LOBBY_HOST' } & HostAction)
   | { t: 'REJOIN'; matchId: string; playerId: number; token: string }
+  /** LOADING (§3): this client has built its view of the match it is seated in. */
+  | { t: 'LOADED' }
   | { t: 'HANDOFF_CREATE' }
   | { t: 'HANDOFF_CLAIM'; code: string }
   | { t: 'LEAVE_MATCH' };
@@ -163,6 +165,8 @@ export type ServerMsg =
   | { t: 'LOBBY_CHAT'; line: LobbyChatLine }
   | { t: 'LOBBY_LEFT'; reason: 'left' | 'kicked' | 'closed' | 'started' }
   | { t: 'MATCH_START'; matchId: string; playerId: number; token: string }
+  /** LOADING (§3): the clock waits for these players' clients. An empty list: it starts now. */
+  | { t: 'MATCH_LOADING'; matchId: string; waiting: number[] }
   | { t: 'HANDOFF_CODE'; code: string; expiresInMs: number }
   | { t: 'SERVER_MOVING' }
   | { t: 'MATCH_GONE'; matchId: string };

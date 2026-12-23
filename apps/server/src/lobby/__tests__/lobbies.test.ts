@@ -8,7 +8,7 @@ import { keys, MemoryStore } from '../../persist/store';
 import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
 import { defaultSettings, type LobbySettings } from '@fallpoint/shared/sim/settings';
 import { buildMatch, LobbyManager, type StartRequest } from '../lobbies';
-import { sanitizeSettings } from '../settings';
+import { initialSettings, quickSettings, sanitizeSettings } from '../settings';
 
 class Rig {
   t = 1_000_000;
@@ -212,10 +212,10 @@ describe('lobbies', () => {
     expect(m.slot('bo', { faction: 'not-a-faction' })).toMatchObject({ ok: false });
   });
 
-  it('builds matches: teams by slot groups, fill bots, unique random factions, a fitting random map', async () => {
+  it.each([true, false])('builds matches: teams by slot groups, fill bots, random factions without doubles, a fitting random map (unique factions %s)', async (uniqueFactions) => {
     const rig = new Rig();
     const m = rig.manager();
-    await lobbyWith(rig, m, ['ann', 'bo', 'cy'], { maxPlayers: 4, teams: '2s', fillBots: 'normal', uniqueFactions: true, mapId: 'random' });
+    await lobbyWith(rig, m, ['ann', 'bo', 'cy'], { maxPlayers: 4, teams: '2s', fillBots: 'normal', uniqueFactions, mapId: 'random' });
     const rec = (m as unknown as { live: Map<string, { rec: Parameters<typeof buildMatch>[0] }> }).live.values().next().value!.rec;
     for (let seed = 0; seed < 20; seed++) {
       let x = seed + 1;
@@ -226,7 +226,7 @@ describe('lobbies', () => {
       expect(new Set(init.players.map((p) => p.faction)).size).toBe(4);
       for (const p of init.players) expect(FACTION_IDS).toContain(p.faction);
       expect(['scrapyard_bowl', 'sandbox']).toContain(init.mapId);
-      expect(init.settings).toMatchObject({ maxPlayers: 4, skipDrop: true, mapId: init.mapId });
+      expect(init.settings).toMatchObject({ maxPlayers: 4, skipDrop: false, mapId: init.mapId });
       expect(humans.map((h) => [h.pid, h.session])).toEqual([
         [0, 'ann'],
         [1, 'bo'],
@@ -444,7 +444,7 @@ describe('lobbies', () => {
 
 describe('lobby settings', () => {
   it('accepts every option the lobby screen offers (shared lists, §14.2)', () => {
-    const base = defaultSettings({ skipDrop: true });
+    const base = defaultSettings();
     const offered: [keyof LobbySettings, readonly unknown[]][] = [
       ...(Object.entries(LOBBY_OPTIONS) as [keyof LobbySettings, readonly unknown[]][]),
       ['graceSec', GRACE_STEPS_SEC],
@@ -458,6 +458,16 @@ describe('lobby settings', () => {
         expect(out[key], `${key}=${String(v)}`).toBe(v);
       }
     }
+  });
+
+  it('skips the drop phase only on a dev or test server that is asked to', () => {
+    const skip = { skipDrop: true };
+    expect(initialSettings({}, false).skipDrop).toBe(false);
+    expect(initialSettings(skip, false).skipDrop).toBe(true);
+    expect(sanitizeSettings({}, initialSettings(skip, false), false).skipDrop).toBe(true);
+    expect(initialSettings(skip, true).skipDrop).toBe(false);
+    expect(sanitizeSettings(skip, defaultSettings(skip), true).skipDrop).toBe(false);
+    expect(quickSettings('royale', true).skipDrop).toBe(false);
   });
 });
 

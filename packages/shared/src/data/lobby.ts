@@ -1,8 +1,9 @@
 // Lobby settings a host may pick (§14.2). The server accepts only these (server/lobby/settings.ts) and the lobby
 // screen offers exactly them, so the two can't drift apart.
 import { MAPS } from './maps/index';
+import { FACTION_IDS } from './factions';
 import { allMapDefs, mapDef } from './registry';
-import type { MapDef } from './types';
+import type { FactionId, MapDef } from './types';
 
 export const LOBBY_OPTIONS = {
   mode: ['royale', 'squads', 'classic', 'duel', 'skirmish', 'custom'],
@@ -33,6 +34,13 @@ export const GRACE_STEPS_SEC = [180, 240, 300, 360, 420, 480, 600] as const;
 /** Maps a lobby may pick: the real maps, plus the sandbox outside production (tests, dev). */
 export function lobbyMaps(production: boolean): MapDef[] {
   return production ? [...MAPS] : allMapDefs();
+}
+
+/** The faction behind a Random pick: one that nobody in `taken` has, while there are any. */
+export function randomFaction(taken: ReadonlySet<FactionId>, rnd: () => number): FactionId {
+  const free = FACTION_IDS.filter((f) => !taken.has(f));
+  const pool = free.length ? free : FACTION_IDS;
+  return pool[Math.floor(rnd() * pool.length)];
 }
 
 /** Most players the map takes (for "random": the largest pickable map), within MAX_PLAYERS_RANGE. */
