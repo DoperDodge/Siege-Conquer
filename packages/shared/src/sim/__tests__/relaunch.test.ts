@@ -9,7 +9,7 @@ import type { World } from '../types';
 import { teamSeesStructure } from '../vision/query';
 import { spawnUnit } from '../world';
 import { relaunchDescending } from '../royale/relaunch';
-import { core, placeUnit, player, rich, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
+import { PLAIN, core, placeUnit, player, rich, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
 
 const SUB = SUB_PER_TILE;
 const T = 20;
@@ -225,7 +225,7 @@ describe('Core Relaunch (§13.8)', () => {
   });
 
   it('a Core destroyed during the prep cancels the Relaunch', () => {
-    const { sim, w } = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const { sim, w } = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     const p0 = player(sim, 0);
     relaunch(sim, 110, 60);
     core(sim, 0).hp = 0;

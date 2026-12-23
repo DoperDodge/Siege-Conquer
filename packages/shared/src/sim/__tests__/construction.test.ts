@@ -3,7 +3,7 @@ import { coreBuildRadius, PLACE_NO_GRID, PLACE_OK, validatePlacement } from '../
 import { onMainGrid } from '../grid';
 import { hpAtProgress, placeBuilt } from '../systems/construction';
 import { spawnUnit } from '../world';
-import { commander, core, nearCore, placeUnit, player, rich, run, testSim } from './helpers';
+import { PLAIN, commander, core, nearCore, placeUnit, player, rich, run, testSim } from './helpers';
 
 function planAt(sim: ReturnType<typeof testSim>, def: string, dx: number, dy: number, pid = 0) {
   const { tx, ty } = nearCore(sim, dx, dy, pid);
@@ -133,7 +133,7 @@ describe('construction (§7.4)', () => {
   });
 
   it('upgrades the Core to T2: HP, commander tier, Build Area radius', () => {
-    const sim = testSim();
+    const sim = testSim({ factions: ['bulwark', PLAIN] });
     const w = sim.world;
     const p = player(sim);
     rich(w);

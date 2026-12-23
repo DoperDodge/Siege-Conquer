@@ -7,7 +7,7 @@ import { voteOn } from '../royale/vote';
 import { defaultSettings } from '../settings';
 import type { Sim } from '../sim';
 import type { Pickup, SimEvent, World } from '../types';
-import { core, moveCore, testSim, type TestSimOptions } from './helpers';
+import { PLAIN, core, moveCore, testSim, type TestSimOptions } from './helpers';
 
 const T = TICK_RATE;
 const VOTE = CACHES.vote.sec * T;
@@ -20,7 +20,7 @@ const voteEvents = (events: SimEvent[]) => events.filter((e) => e.t === 'vote');
 
 /** `n` players of whom `out` have been eliminated; the next wave is announced in 41 s, a vote on it opens in one. */
 function setup(out: number[], opts: TestSimOptions = {}) {
-  const sim = testSim({ factions: ['bulwark', 'voltwrights', 'cipher', 'starfall'], ...opts, settings: { graceSec: 10, ...opts.settings } });
+  const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN, PLAIN], ...opts, settings: { graceSec: 10, ...opts.settings } });
   const w = sim.world;
   while (w.phase !== 'live') sim.step();
   for (const pid of out) fell(sim, pid);
@@ -69,7 +69,7 @@ describe('Afterlife Vote', () => {
 
   it('closes with the announcement: a cache comes down in the zone with the most votes', () => {
     for (const zone of [0, 1, 2]) {
-      const { sim, w, vote: v } = opened([1, 2, 3], { factions: ['bulwark', 'voltwrights', 'cipher', 'starfall', 'plunder'] });
+      const { sim, w, vote: v } = opened([1, 2, 3], { factions: [PLAIN, PLAIN, PLAIN, PLAIN, PLAIN] });
       vote(sim, 1, zone);
       vote(sim, 2, zone);
       vote(sim, 3, (zone + 1) % 3);

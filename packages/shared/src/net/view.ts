@@ -18,7 +18,7 @@
 
 import { CORE_RADIUS, CORE_RADIUS_WORLDSCAR, CORE_TIERS, ECON, MATERIALS } from '../data/constants';
 import '../data/maps';
-import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef, weaponById } from '../data/registry';
+import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef, unitRole, weaponById } from '../data/registry';
 import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
 import { isqrt, MILLI, SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
@@ -37,6 +37,8 @@ import type { WatchOption } from '../sim/royale/spectate';
 import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { voteTally } from '../sim/royale/vote';
 import { matchSec, queueCategoryFor } from '../sim/world';
+import { canAfford, costFor, fromMilli } from '../sim/resources';
+import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
 export const VIEW_VERSION = 16;
@@ -1183,17 +1185,6 @@ function tabForUnit(d: UnitDef): SidebarTab {
 
 const TAB_BY_CATEGORY: Record<string, SidebarTab> = { command: 'CMD', industry: 'IND', power: 'PWR', defense: 'DEF', special: 'SPC' };
 
-function canAfford(p: Player, cost: Cost): boolean {
-  if (cost.cash && p.cash < cost.cash * 1000) return false;
-  if (cost.materials) {
-    for (const k in cost.materials) {
-      const m = k as MaterialId;
-      if (p.materials[m] < (cost.materials[m] ?? 0) * 1000) return false;
-    }
-  }
-  return true;
-}
-
 function buildables(world: World, p: Player): BuildableView[] {
   const out: BuildableView[] = [];
   // Count own structures and plans per def once.
@@ -1205,9 +1196,13 @@ function buildables(world: World, p: Player): BuildableView[] {
     const m = s.state === 'plan' ? plans : built;
     m.set(s.def, (m.get(s.def) ?? 0) + 1);
   }
-  for (const u of world.units.values()) if (u.owner === p.id && u.def === 'constructor_drone') drones++;
-  for (const id of rosterFor(p.faction as FactionId)) {
+  for (const u of world.units.values()) if (u.owner === p.id && unitRole(u.def) === 'constructor_drone') drones++;
+  const roster = rosterFor(p.faction as FactionId);
+  /** Letters taken, tab by tab: a captured factory's units (§11.3) only get what is left. */
+  const keys = new Set<string>();
+  for (const id of [...roster, ...foreignUnits(world, p)]) {
     const d = unitDef(id);
+    const price = costFor(world, p, 'unit', d);
     const cat = queueCategoryFor(id);
     const q = p.queues[cat];
     let queued = 0;
@@ -1219,16 +1214,20 @@ function buildables(world: World, p: Player): BuildableView[] {
     }
     let reason = missingRequirement(world, p, d, 'unit');
     if (!reason && d.flags?.includes('harvester') && p.harvesters + queued >= ECON.harvesterCap) reason = 'Limit reached';
-    if (!reason && id === 'constructor_drone' && drones + queued >= (CORE_TIERS[p.coreTier]?.droneCap ?? 4)) reason = 'Limit reached';
-    out.push({ id, kind: 'unit', tab: tabForUnit(d), cat, cost: d.cost, enabled: !reason, reason, afford: canAfford(p, d.cost), hotkey: d.hotkey ?? '', queued, progress });
+    if (!reason && unitRole(id) === 'constructor_drone' && drones + queued >= (CORE_TIERS[p.coreTier]?.droneCap ?? 4)) reason = 'Limit reached';
+    const tab = tabForUnit(d);
+    const key = d.hotkey && !keys.has(tab + d.hotkey) ? d.hotkey : '';
+    if (key) keys.add(tab + key);
+    out.push({ id, kind: 'unit', tab, cat, cost: fromMilli(price), enabled: !reason, reason, afford: canAfford(p, price), hotkey: key, queued, progress });
   }
   for (const id of structuresFor(p.faction as FactionId)) {
     const d = structureDef(id);
+    const price = costFor(world, p, 'structure', d);
     let reason = missingRequirement(world, p, d, 'structure');
     const have = (built.get(id) ?? 0) + (plans.get(id) ?? 0);
     if (!reason && d.unique && have > 0) reason = 'Already built';
     if (!reason && d.maxCount !== undefined && have >= d.maxCount) reason = 'Limit reached';
-    out.push({ id, kind: 'structure', tab: d.tab ?? TAB_BY_CATEGORY[d.category] ?? 'SPC', cat: null, cost: d.cost, enabled: !reason, reason, afford: canAfford(p, d.cost), hotkey: d.hotkey ?? '', queued: plans.get(id) ?? 0, progress: 0 });
+    out.push({ id, kind: 'structure', tab: d.tab ?? TAB_BY_CATEGORY[d.category] ?? 'SPC', cat: null, cost: fromMilli(price), enabled: !reason, reason, afford: canAfford(p, price), hotkey: d.hotkey ?? '', queued: plans.get(id) ?? 0, progress: 0 });
   }
   return out;
 }

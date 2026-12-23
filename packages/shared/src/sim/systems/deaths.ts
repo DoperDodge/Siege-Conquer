@@ -16,6 +16,7 @@ import { startExile } from '../royale/exile';
 import { coreBroken, unitKilled } from '../royale/medals';
 import { bountyPct, netWorthMilli, worths } from '../royale/wanted';
 import { brExtrasEnabled } from '../settings';
+import { modifyBounty } from '../traits';
 import { areEnemies, emit, removeStructure, removeUnit, vox } from '../world';
 import { addRebuildGhost } from './construction';
 import { eliminate, freeSite } from './matchflow';
@@ -99,8 +100,9 @@ function shareXp(world: World, victim: Entity, valueMilli: number): void {
 function payBounty(world: World, credit: Credit, victimOwner: number, milli: number): void {
   if (credit.owner < 0 || milli <= 0 || !areEnemies(world, credit.owner, victimOwner)) return;
   const kp = world.players[credit.owner];
-  // Most Wanted (§13.6): +50% on the hunted player's units and structures.
-  if (kp) addCash(world, kp, Math.floor((milli * bountyPct(world, victimOwner)) / 100), 'bounty');
+  // The victim's faction may be worth more (§15), and Most Wanted pays +50% on the hunted player's things (§13.6).
+  const worth = modifyBounty(world, world.players[victimOwner], milli);
+  if (kp) addCash(world, kp, Math.floor((worth * bountyPct(world, victimOwner)) / 100), 'bounty');
 }
 
 function creditKill(world: World, credit: Credit, victim: Entity): void {

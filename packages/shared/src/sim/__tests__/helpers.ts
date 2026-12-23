@@ -1,7 +1,8 @@
 // Shared test fixtures for sim system tests: a flat, fully explored sandbox with landed cores.
 import '../../index';
+import { FACTIONS } from '../../data/factions';
 import { T } from '../../data/terrain';
-import type { FactionId } from '../../data/types';
+import type { FactionDef, FactionId } from '../../data/types';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { Sim } from '../sim';
 import { defaultSettings, type LobbySettings } from '../settings';
@@ -10,7 +11,28 @@ import { link } from '../systems/construction';
 import { vision } from '../systems/vision';
 import { markStructuresChanged, occupy, removeStructure, removeUnit } from '../world';
 
+/** A faction without traits, units or buildings of its own: what the common rules are tested with. */
+export const PLAIN = 'plain' as FactionId;
+FACTIONS[PLAIN] = {
+  ...FACTIONS.starfall,
+  id: PLAIN,
+  name: 'Plain',
+  commander: { ...FACTIONS.starfall.commander, statMods: {} },
+  traits: [],
+  drawbacks: [],
+  uniqueStructures: [],
+  roster: [],
+  reskins: {},
+};
+
+/** A made-up faction: PLAIN with these traits, units... of its own. */
+export function madeUp(id: string, patch: Partial<FactionDef>): FactionId {
+  FACTIONS[id as FactionId] = { ...FACTIONS[PLAIN], id: id as FactionId, ...patch };
+  return id as FactionId;
+}
+
 export interface TestSimOptions {
+  /** Default: two players without faction traits (PLAIN). */
   factions?: FactionId[];
   mapId?: string;
   seed?: number;
@@ -52,7 +74,7 @@ export function moveCore(w: World, pid: number, tx: number, ty: number): void {
 }
 
 export function testSim(opts: TestSimOptions = {}): Sim {
-  const factions = opts.factions ?? ['bulwark', 'voltwrights'];
+  const factions = opts.factions ?? [PLAIN, PLAIN];
   const mapId = opts.mapId ?? 'sandbox';
   const sim = new Sim({
     seed: opts.seed ?? 42,

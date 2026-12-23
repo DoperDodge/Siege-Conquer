@@ -16,7 +16,7 @@ import { powerDesc, powerShortName, type PowerItem } from '../game/powers';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { defDesc, defName, type HudCtx } from './context';
-import { cameoModel, emptyCameo, fmtInt, wipeStep, type CameoItem, type CameoModel } from './model';
+import { cameoModel, emptyCameo, fmtAmount, fmtInt, wipeStep, type CameoItem, type CameoModel } from './model';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { PixelText } from './text';
@@ -27,7 +27,7 @@ import { CAMEO_H, CAMEO_W, cellAt, cellRect, type GridSpec, type Rect } from './
 export function costText(c: Cost): string {
   const parts: string[] = [];
   if (c.cash) parts.push(`$${fmtInt(c.cash)}`);
-  if (c.materials) for (const [k, v] of Object.entries(c.materials)) if (v) parts.push(`${MATERIAL_SHORT[k as MaterialId] ?? k}${v}`);
+  if (c.materials) for (const [k, v] of Object.entries(c.materials)) if (v) parts.push(`${MATERIAL_SHORT[k as MaterialId] ?? k}${fmtAmount(v)}`);
   return parts.length ? parts.join(' ') : 'FREE';
 }
 

@@ -3,14 +3,13 @@
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS } from '../../data/ai';
 import { CACHES, RELIC_SITE, SURGE } from '../../data/constants';
-import type { FactionId } from '../../data/types';
 import { MILLI, SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { spawnCache, spawnRelicPickup, spawnVault, VAULT_BEACON_SEC } from '../../sim/pickups';
 import type { Sim } from '../../sim/sim';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { SimEvent, Structure, World } from '../../sim/types';
 import { removeStructure, spawnUnit } from '../../sim/world';
-import { benchCommander, collect, commander, core, moveCore, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, collect, commander, core, moveCore, placeUnit, player, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { armyValue } from '../army';
 import { newErrands, updateKnown, type Errands } from '../errands';
 import { army, botSim, peek } from './helpers';
@@ -24,7 +23,7 @@ const errands = (b: Parameters<typeof peek>[0]): Errands => peek(b).errands;
 
 /** Two rivals and P2, who shares its sight with P0's bot (so that the bot has eyes it doesn't move). */
 const ALLY = 2;
-const three = { factions: ['bulwark', 'voltwrights', 'cipher'] as FactionId[], setup: (w: World) => void (w.players[ALLY].team = 0) };
+const three = { factions: [PLAIN, PLAIN, PLAIN], setup: (w: World) => void (w.players[ALLY].team = 0) };
 
 /** A lookout on tile (tx, ty) that starts no fights. */
 function eye(w: World, tx: number, ty: number, pid = 0) {

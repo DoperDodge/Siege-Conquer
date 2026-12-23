@@ -17,6 +17,14 @@ export function toMilli(c: Cost): MilliCost {
   return { cash: Math.round((c.cash ?? 0) * MILLI), mats };
 }
 
+/** A price in whole units again, the way the data writes it: what is free is left out. */
+export function fromMilli(c: MilliCost): Cost {
+  const out: Cost = {};
+  if (c.cash) out.cash = c.cash / MILLI;
+  for (const [k, v] of Object.entries(c.mats)) if (v) (out.materials ??= {})[k as MaterialId] = v / MILLI;
+  return out;
+}
+
 /** Effective cost for a player after faction modifiers (§15 trait hooks). */
 export function costFor(world: World, p: Player, kind: 'unit' | 'structure', def: UnitDef | StructureDef): MilliCost {
   const base = toMilli(def.cost);

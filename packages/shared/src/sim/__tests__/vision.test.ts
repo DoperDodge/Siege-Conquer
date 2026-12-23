@@ -30,6 +30,7 @@ import {
   type ShroudMask,
 } from '../visibility';
 import { addStructure, removeStructure, removeUnit, spawnUnit } from '../world';
+import { PLAIN } from './helpers';
 
 // The shared package compiles without DOM/node libs; wall-clock timing is test-only (perf measurement).
 declare const performance: { now(): number };
@@ -37,7 +38,7 @@ declare const console: { log(...args: unknown[]): void };
 
 // Test-only stealth defs (§11.8): copies of the Rifleman with each stealth mode.
 registerFaction({
-  faction: 'plunder',
+  faction: PLAIN,
   units: [
     { ...unitDef('rifleman'), id: 'vtest_cloak', stealth: 'permanent' },
     { ...unitDef('rifleman'), id: 'vtest_lurker', stealth: 'stationary' },
@@ -56,8 +57,8 @@ function makeSim(opts: { seed?: number; mapId?: string; fog?: Fog; live?: boolea
     mapId,
     settings,
     players: [
-      { id: 0, name: 'A', faction: 'bulwark', team: 0, color: 0 },
-      { id: 1, name: 'B', faction: 'plunder', team: 1, color: 1 },
+      { id: 0, name: 'A', faction: PLAIN, team: 0, color: 0 },
+      { id: 1, name: 'B', faction: PLAIN, team: 1, color: 1 },
     ],
   });
   if (opts.live !== false) goLive(sim.world);

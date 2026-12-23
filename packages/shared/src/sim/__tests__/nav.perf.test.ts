@@ -14,6 +14,7 @@ import { Sim } from '../sim';
 import { defaultSettings } from '../settings';
 import type { Unit, World } from '../types';
 import { spawnUnit } from '../world';
+import { PLAIN } from './helpers';
 
 const S = SUB_PER_TILE;
 const now = (): number => (globalThis as any).performance.now();
@@ -77,8 +78,8 @@ function scenario(warmTicks: number, ticks: number): PerfResult {
     mapId: 'sandbox',
     settings: defaultSettings({ skipDrop: true, mapId: 'sandbox' }),
     players: [
-      { id: 0, name: 'A', faction: 'bulwark', team: 0, color: 0 },
-      { id: 1, name: 'B', faction: 'plunder', team: 1, color: 1 },
+      { id: 0, name: 'A', faction: PLAIN, team: 0, color: 0 },
+      { id: 1, name: 'B', faction: PLAIN, team: 1, color: 1 },
     ],
   });
   const w = sim.world;

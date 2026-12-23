@@ -13,7 +13,7 @@ import { Sim } from '../sim';
 import { defaultSettings } from '../settings';
 import type { Unit, World } from '../types';
 import { addStructure, removeStructure, removeUnit, spawnUnit } from '../world';
-import { commander, core as coreOf, moveCore, run, testSim } from './helpers';
+import { PLAIN, commander, core as coreOf, moveCore, run, testSim } from './helpers';
 
 const S = SUB_PER_TILE;
 const sub = (t: number): number => t * S + (S >> 1);
@@ -24,8 +24,8 @@ function makeSim(seed = 1, mapId = 'sandbox'): Sim {
     mapId,
     settings: defaultSettings({ skipDrop: true, mapId }),
     players: [
-      { id: 0, name: 'A', faction: 'bulwark', team: 0, color: 0 },
-      { id: 1, name: 'B', faction: 'plunder', team: 1, color: 1 },
+      { id: 0, name: 'A', faction: PLAIN, team: 0, color: 0 },
+      { id: 1, name: 'B', faction: PLAIN, team: 1, color: 1 },
     ],
   });
 }
@@ -432,7 +432,7 @@ describe('nav: Grace Veil (§5.1)', () => {
 
   it('sends aircraft all the way around: past the dents between a squad\'s veils, and back from the end of the map', () => {
     const flight = (cores: [number, number][], from: [number, number], to: [number, number]): Unit => {
-      const w = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] }).world;
+      const w = testSim({ factions: [PLAIN, PLAIN, PLAIN] }).world;
       w.players[2].team = 1;
       cores.forEach(([x, y], i) => moveCore(w, i + 1, x, y));
       const u = spawnUnit(w, 'gunship', 0, sub(from[0]), sub(from[1]));

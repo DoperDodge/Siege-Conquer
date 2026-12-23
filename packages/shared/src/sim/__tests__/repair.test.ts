@@ -6,7 +6,7 @@ import { UF, buildView } from '../../net/view';
 import type { Sim } from '../sim';
 import type { Structure, Unit } from '../types';
 import { addStructure, spawnUnit } from '../world';
-import { commander, core, placeUnit, player, rich, run, testSim, wire } from './helpers';
+import { PLAIN, commander, core, placeUnit, player, rich, run, testSim, wire } from './helpers';
 
 const SEC = 20;
 
@@ -64,7 +64,7 @@ describe('Repair Depot (§9.2)', () => {
   });
 
   it('reaches 4 tiles from its edge, and only its own side', () => {
-    const { sim, depot } = base('repair_depot', { factions: ['bulwark', 'voltwrights', 'plunder'] });
+    const { sim, depot } = base('repair_depot', { factions: [PLAIN, PLAIN, PLAIN] });
     sim.world.players[1].team = 0; // an ally
     const near = hurt(sim, depot, 'gun_buggy', 4);
     const far = hurt(sim, depot, 'gun_buggy', 6);

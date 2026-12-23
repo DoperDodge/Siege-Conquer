@@ -5,7 +5,7 @@ import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { watching, watchOptions, type Past } from '../../sim/royale/spectate';
 import type { LobbySettings } from '../../sim/settings';
 import type { Sim } from '../../sim/sim';
-import { core, player, testSim } from '../../sim/__tests__/helpers';
+import { PLAIN, core, player, testSim } from '../../sim/__tests__/helpers';
 import type { SimEvent, World } from '../../sim/types';
 import { spawnUnit } from '../../sim/world';
 import { SnapshotDecoder, SnapshotEncoder } from '../snapshot';
@@ -18,7 +18,7 @@ const LAG = 120 * TICK_RATE;
 /** Four players, everyone a person unless `bots` lists them; the match is past its first two minutes. */
 function match(opts: { teams?: number[]; bots?: number[]; settings?: Partial<LobbySettings> } = {}): Sim {
   const sim = testSim({
-    factions: ['bulwark', 'voltwrights', 'plunder', 'bulwark'],
+    factions: [PLAIN, PLAIN, PLAIN, PLAIN],
     settings: { teams: opts.teams ? 'custom' : 'ffa', exileProtocol: false, ...opts.settings },
   });
   const w = sim.world;

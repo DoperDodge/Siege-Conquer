@@ -5,8 +5,8 @@
 // Command handlers: produce, produce_cancel, maintain, queue_pause, rally, primary.
 
 import { BUILD, CORE_TIERS, ECON, PRODUCTION } from '../../data/constants';
-import { rosterFor, structureDef, unitDef } from '../../data/registry';
-import type { MaterialId, MoveClass, UnitDef } from '../../data/types';
+import { ownRoster, rosterFor, structureDef, unitDef } from '../../data/registry';
+import type { FactionId, MaterialId, MoveClass, UnitDef } from '../../data/types';
 import { HALF_TILE, SUB_PER_TILE } from '../../math/fixed';
 import { satisfactionOf } from '../grid';
 import { issueMove, nearestPassable } from '../nav';
@@ -40,6 +40,28 @@ export function primaryProducer(world: World, p: Player, cat: QueueCategory, pro
   const id = p.primary[cat];
   if (id) for (const s of producers) if (s.id === id) return s;
   return producers[0];
+}
+
+/**
+ * What a captured factory still makes for its new owner (§11.3 "C&C tech stealing"): the T1 troops of the faction it was
+ * taken from. Only that building makes them, and only as long as it stands.
+ */
+export function capturedUnits(s: Structure, own: FactionId): string[] {
+  if (!s.origin || s.origin === own || s.state !== 'active') return [];
+  const cats = producerCategories(s.def);
+  return ownRoster(s.origin).filter((id) => unitDef(id).tier === 1 && cats.includes(queueCategoryFor(id)));
+}
+
+/** The units a player can build only because of captured factories, beyond their own roster. */
+export function foreignUnits(world: World, p: Player): string[] {
+  const out: string[] = [];
+  for (const s of world.structures.values()) {
+    if (s.owner !== p.id || !s.origin || s.origin === p.faction) continue;
+    for (const id of capturedUnits(s, p.faction)) if (!out.includes(id)) out.push(id);
+  }
+  if (!out.length) return out;
+  const own = rosterFor(p.faction);
+  return out.filter((id) => !own.includes(id));
 }
 
 /** Speed multiplier in percent from the number of producers (§9.6): 1 + 0.5(n−1), max 2.5×. */
@@ -107,7 +129,7 @@ const isDrone = (d: UnitDef) => !!d.buildSpeed && !d.flags?.includes('commander'
 
 /** Reason a unit can't be queued (one more), or null. */
 export function produceBlocked(world: World, p: Player, defId: string): string | null {
-  if (!rosterFor(p.faction).includes(defId)) return 'Not available';
+  if (!rosterFor(p.faction).includes(defId) && !foreignUnits(world, p).includes(defId)) return 'Not available';
   const d = unitDef(defId);
   const req = missingRequirement(world, p, d, 'unit');
   if (req) return req;
@@ -131,6 +153,7 @@ export function enqueue(world: World, p: Player, defId: string): boolean {
   if (produceBlocked(world, p, defId)) return false;
   const d = unitDef(defId);
   const item: QueueItem = { def: defId, progress: 0, total: unitBuildTicks(world, p, d) * 1000, paidCash: 0, paidMat: {} };
+  if (!rosterFor(p.faction).includes(defId)) item.foreign = true;
   p.queues[queueCategoryFor(defId)].items.push(item);
   return true;
 }
@@ -191,11 +214,13 @@ export function production(world: World): void {
     if (world.tick % 20 === 0) maintainGuardians(world, p);
     for (const cat of QUEUE_CATEGORIES) {
       const q = p.queues[cat];
+      if (q.items.some((i) => i.foreign)) dropForeign(world, p, cat);
       if (!q.items.length || q.paused) continue;
       const producers = producersOf(world, p.id, cat);
-      if (!producers.length) continue;
-      const primary = primaryProducer(world, p, cat, producers)!;
       const it = q.items[0];
+      const able = it.foreign ? producers.filter((s) => capturedUnits(s, p.faction).includes(it.def)) : producers;
+      if (!able.length) continue;
+      const primary = primaryProducer(world, p, cat, able)!;
       const d = unitDef(it.def);
       if (it.progress === 0 && d.supply && p.supplyUsed + supplyCost(world, p.id, it.def) * (d.count ?? 1) > p.supplyCap) {
         if (world.tick % 100 === 0) emit(world, { t: 'alert', to: p.id, kind: 'supply', x: primary.x, y: primary.y });
@@ -223,6 +248,13 @@ export function production(world: World): void {
       if (next >= it.total) finishItem(world, p, cat, primary);
     }
   }
+}
+
+/** Units of another faction whose captured factory is gone leave the queue; what was paid comes back. */
+function dropForeign(world: World, p: Player, cat: QueueCategory): void {
+  const still = foreignUnits(world, p);
+  const { items } = p.queues[cat];
+  for (let i = items.length - 1; i >= 0; i--) if (items[i].foreign && !still.includes(items[i].def)) dequeue(world, p, cat, i);
 }
 
 function maintainGuardians(world: World, p: Player): void {

@@ -10,7 +10,7 @@ import { produceBlocked } from '../systems/production';
 import type { SimEvent, Structure, World } from '../types';
 import { NEUTRAL } from '../types';
 import { spawnUnit } from '../world';
-import { collect, commander, core, placeUnit, player, run, testSim, weaponsFree, type TestSimOptions } from './helpers';
+import { PLAIN, collect, commander, core, placeUnit, player, run, testSim, weaponsFree, type TestSimOptions } from './helpers';
 
 const SUB = SUB_PER_TILE;
 const T = 20;
@@ -138,7 +138,7 @@ describe('Exile Protocol (§13.5)', () => {
     expect(late.w.phase).toBe('ended');
     expect(late.w.winnerTeam).toBe(player(late.sim, 1).team);
 
-    const shot = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const shot = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     killCore(shot.w, 0, 1);
     run(shot.sim, 1);
     commander(shot.sim, 0).hp = 0;
@@ -182,12 +182,12 @@ describe('Exile Protocol (§13.5)', () => {
   });
 
   it('surrendering is final: no Exile, and an Exile can give up too', () => {
-    const { sim } = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const { sim } = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     sim.command(0, { t: 'surrender' });
     run(sim, 2);
     expect(player(sim, 0).alive).toBe(false);
     expect(player(sim, 0).exile).toBeNull();
-    const other = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const other = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     killCore(other.w, 0, 1);
     run(other.sim, 1);
     expect(player(other.sim, 0).exile).not.toBeNull();
@@ -212,23 +212,23 @@ describe('Exile Protocol (§13.5)', () => {
   });
 
   it('no Exile with the toggle off, after the cutoff, a second time, or with no Derelict Core left', () => {
-    const off = setup({ settings: { exileProtocol: false }, factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const off = setup({ settings: { exileProtocol: false }, factions: [PLAIN, PLAIN, PLAIN] });
     killCore(off.w, 0, 1);
     run(off.sim, 1);
     expect(player(off.sim, 0).alive).toBe(false);
 
-    const lateGame = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const lateGame = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     lateGame.w.touchdownTick = lateGame.w.tick - EXILE.cutoffSec.L * T; // sandbox is Large: 45:00
     killCore(lateGame.w, 0, 1);
     run(lateGame.sim, 1);
     expect(player(lateGame.sim, 0).alive).toBe(false);
 
-    const none = setup({ keepNeutrals: false, factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const none = setup({ keepNeutrals: false, factions: [PLAIN, PLAIN, PLAIN] });
     killCore(none.w, 0, 1);
     run(none.sim, 1);
     expect(player(none.sim, 0).alive).toBe(false);
 
-    const twice = setup({ factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const twice = setup({ factions: [PLAIN, PLAIN, PLAIN] });
     const site = derelictCore(twice.w);
     killCore(twice.w, 0, 1);
     run(twice.sim, 1);
@@ -304,7 +304,7 @@ describe('Salvage (§13.4, §13.5)', () => {
 
 describe('Core Vaults and Classic (§3.2, §13.4)', () => {
   it('Classic: the killer still takes 20%, but no Core Vault drops', () => {
-    const { sim, w } = setup({ keepNeutrals: false, settings: { mode: 'classic' }, factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const { sim, w } = setup({ keepNeutrals: false, settings: { mode: 'classic' }, factions: [PLAIN, PLAIN, PLAIN] });
     const p0 = player(sim, 0);
     p0.cash = 10_000 * MILLI;
     const cash1 = player(sim, 1).cash;
@@ -318,7 +318,7 @@ describe('Core Vaults and Classic (§3.2, §13.4)', () => {
 
 describe('Placement (§3.3)', () => {
   it('players falling in the same tick are ranked by net worth; if the last two fall together the richer wins', () => {
-    const { sim, w } = setup({ keepNeutrals: false, factions: ['bulwark', 'voltwrights', 'bulwark', 'voltwrights'] });
+    const { sim, w } = setup({ keepNeutrals: false, factions: [PLAIN, PLAIN, PLAIN, PLAIN] });
     const p = w.players;
     p[1].cash = 1_000 * MILLI;
     p[2].cash = 9_000 * MILLI;
@@ -347,7 +347,7 @@ describe('Placement (§3.3)', () => {
 
 describe('Conquest timelapse (§13.1)', () => {
   it('frames at the start, every 30 s and on eliminations; each cell shows who holds it', () => {
-    const { sim, w } = setup({ keepNeutrals: false, factions: ['bulwark', 'voltwrights', 'bulwark'] });
+    const { sim, w } = setup({ keepNeutrals: false, factions: [PLAIN, PLAIN, PLAIN] });
     const tl = w.timelapse;
     expect(tl.cell).toBe(2); // 256 tiles → 128 cells a side
     expect([tl.w, tl.h]).toEqual([128, 128]);

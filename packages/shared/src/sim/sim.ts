@@ -3,6 +3,7 @@
 
 import { Checksum } from '../math/hash';
 import type { Command } from './commands';
+import './factions';
 import { rebuildSpatial } from './spatial';
 import { applyCommands } from './systems/apply';
 import { barriers } from './systems/barriers';

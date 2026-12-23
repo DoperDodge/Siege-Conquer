@@ -7,7 +7,7 @@ import { structureRole } from '../../data/registry';
 import { Ore, T as Terrain } from '../../data/terrain';
 import { SUB_PER_TILE as S, TICK_RATE as T } from '../../math/fixed';
 import { onMainGrid } from '../../sim/grid';
-import { commander, core, moveCore, run } from '../../sim/__tests__/helpers';
+import { PLAIN, commander, core, moveCore, run } from '../../sim/__tests__/helpers';
 import { placeBuilt } from '../../sim/systems/construction';
 import { coreRadius } from '../../sim/systems/matchflow';
 import type { Structure, World } from '../../sim/types';
@@ -30,7 +30,7 @@ describe('looking for gold', () => {
   it('goes around the Grace Veils it meets (§5.1): nobody gets in there', () => {
     const { sim, bot } = botSim('normal', 0, {
       mapId: 'scrapyard_bowl',
-      factions: ['bulwark', 'voltwrights', 'starfall'],
+      factions: [PLAIN, PLAIN, PLAIN],
       setup: (w) => {
         // Enemy bases right and below, as near as two bases may be.
         moveCore(w, 0, 28, 28);

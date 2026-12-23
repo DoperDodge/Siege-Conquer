@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../../index';
 import { RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
-import { benchCommander, placeUnit, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, placeUnit, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { beams } from '../../sim/beams';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
@@ -203,7 +203,7 @@ describe('buildView', () => {
   });
 
   it("shows a Mass Driver's bundle to its own side all the way, to others where they see it, and never where it goes (§8.5.7)", () => {
-    const sim = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] });
+    const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN] });
     const w = sim.world;
     w.players[2].team = 0;
     weaponsFree(w);
@@ -234,7 +234,7 @@ describe('buildView', () => {
   describe('effects between two points: shots, chains, rails, interceptions (§12.5, §21.5)', () => {
     /** Player 1 has one pair of eyes, at the middle of tile (100, 100); player 2 is on player 0's side. */
     const field = () => {
-      const sim = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] });
+      const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN] });
       const w = sim.world;
       w.players[2].team = 0;
       weaponsFree(w);

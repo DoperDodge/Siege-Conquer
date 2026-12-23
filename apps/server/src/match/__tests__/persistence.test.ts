@@ -3,7 +3,7 @@ import { serialize } from 'node:v8';
 import '@fallpoint/shared'; // registers maps, factions and content
 import { attachBotInstances, attachBots } from '@fallpoint/shared/ai/runner';
 import { SUB_PER_TILE } from '@fallpoint/shared';
-import { benchCommander, placeUnit, run, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
+import { PLAIN, benchCommander, placeUnit, run, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
 import { beams } from '@fallpoint/shared/sim/beams';
 import { issueMove } from '@fallpoint/shared/sim/nav';
 import { Sim } from '@fallpoint/shared/sim/sim';
@@ -71,7 +71,7 @@ describe('match snapshots', () => {
   });
 
   it('keeps Energy Barriers standing, and rising ones rise on time', async () => {
-    const sim = testSim({ factions: ['bulwark', 'voltwrights'] });
+    const sim = testSim({ factions: [PLAIN, PLAIN] });
     const w = sim.world;
     weaponsFree(w);
     for (const p of w.players) benchCommander(w, p.id);

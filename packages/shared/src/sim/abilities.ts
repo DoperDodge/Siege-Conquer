@@ -8,7 +8,7 @@ import { canAct } from './status';
 import { forUnitsInRadius } from './spatial';
 import type { Unit, World } from './types';
 import { addRevealer } from './visibility';
-import { areEnemies, emit, teamOf } from './world';
+import { areEnemies, emit, teamOf, weaponsHot } from './world';
 
 export interface AbilityCast {
   world: World;
@@ -45,6 +45,7 @@ export function abilityCooldownLeft(world: World, u: Unit, id: string): number {
  */
 export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?: number, target = 0): boolean {
   if (u.hp <= 0 || u.inside || !canAct(u)) return false;
+  if (a.hostile && !weaponsHot(world)) return false;
   if (abilityCooldownLeft(world, u, a.id) > 0) return false;
   const h = handlers.get(a.id);
   if (!h) return false;

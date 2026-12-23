@@ -11,7 +11,7 @@ import type { Sim } from '../sim';
 import { canCaptureStructure } from '../systems/behavior';
 import type { SimEvent, Structure, World } from '../types';
 import { removeStructure, spawnUnit } from '../world';
-import { core, placeUnit, run, testSim, weaponsFree, type TestSimOptions } from './helpers';
+import { PLAIN, core, placeUnit, run, testSim, weaponsFree, type TestSimOptions } from './helpers';
 
 const T = TICK_RATE;
 const derricks = (w: World): Structure[] => [...w.structures.values()].filter((s) => structureRole(s.def) === 'derrick');
@@ -20,7 +20,7 @@ const hit = (w: World, s: Structure, dmg: number, by: number) => damageEntity(w,
 
 /** Three players and the map's four Derricks, 10 s of grace. */
 function setup(opts: TestSimOptions = {}) {
-  const sim = testSim({ factions: ['bulwark', 'voltwrights', 'cipher'], keepNeutrals: true, ...opts, settings: { graceSec: 10, ...opts.settings } });
+  const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN], keepNeutrals: true, ...opts, settings: { graceSec: 10, ...opts.settings } });
   return { sim, w: sim.world, wells: derricks(sim.world) };
 }
 

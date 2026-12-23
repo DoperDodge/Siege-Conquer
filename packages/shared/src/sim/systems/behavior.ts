@@ -533,7 +533,7 @@ export function canCaptureStructure(world: World, pid: number, s: Structure): bo
 }
 
 /** Take the structure (or crack a Bank Vault). The Engineer is consumed. */
-function captureStructure(world: World, eng: Unit, s: Structure): void {
+export function captureStructure(world: World, eng: Unit, s: Structure): void {
   const pid = eng.owner;
   const p = world.players[pid];
   s.capture = null;
@@ -551,6 +551,8 @@ function captureStructure(world: World, eng: Unit, s: Structure): void {
       if (g && teamOf(world, g.owner) !== teamOf(world, pid)) ejectFrom(world, g, s.x, s.y, s.garrison.indexOf(id));
     }
     s.garrison = s.garrison.filter((id) => world.units.get(id)?.inside === s.id);
+    // A factory goes on making the troops of the faction that built it (§11.3, production.ts capturedUnits).
+    if (old >= 0) s.origin ??= world.players[old].faction;
     s.owner = pid;
     s.derelict = false;
     s.targetId = 0;

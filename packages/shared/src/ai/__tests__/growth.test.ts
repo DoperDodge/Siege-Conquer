@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
 import { structureDef, unitDef } from '../../data/registry';
 import { MILLI, TICK_RATE } from '../../math/fixed';
-import { benchCommander, core, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, core, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure } from '../../sim/types';
 import { removeStructure } from '../../sim/world';
@@ -44,7 +44,7 @@ describe('billFor', () => {
 describe('growing', () => {
   /** A bot 8 minutes into a match with its opening and the first steps of the growth list standing, and `income` $ a second. */
   function settled(income: number, level: BotLevel = 'normal') {
-    const { sim, bot } = botSim(level, 0, { factions: ['voltwrights', 'starfall'] });
+    const { sim, bot } = botSim(level, 0, { factions: [PLAIN, PLAIN] });
     const w = sim.world;
     weaponsFree(w);
     benchCommander(w, 0);

@@ -182,6 +182,11 @@ export function fmtInt(n: number): string {
   return n < 0 ? `-${s}` : s;
 }
 
+/** Items in a price: whole, or with one decimal when a faction pays less (§15). */
+export function fmtAmount(n: number): string {
+  return String(Math.round(n * 10) / 10);
+}
+
 /** Compact amount for 3–4 glyph slots: 812, 1.2K, 12K, 99K. */
 export function fmtShort(n: number): string {
   const v = Math.max(0, Math.floor(n));

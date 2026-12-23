@@ -1,0 +1,66 @@
+// The classes of things a faction's traits speak of (§15): "all troops −15% HP", "walls and turrets +50% HP". Used by
+// the `mods` in the trait data (data/types.ts TraitMod) and by the code of traits that are more than a number.
+
+import { structureRole, unitRole } from './registry';
+import type { StructureDef, UnitDef } from './types';
+
+/** What a building of §10.2 does when it is powered, or null: walls, mines, industry... */
+export type DefenseRole = 'turret' | 'shield' | 'pd' | 'mender';
+
+export function defenseRole(d: StructureDef): DefenseRole | null {
+  if (d.turret) return 'turret';
+  if (d.shield) return 'shield';
+  if (d.flags?.includes('pointDefense')) return 'pd';
+  if (d.id === 'mender' || d.flags?.includes('mender')) return 'mender';
+  return null;
+}
+
+/** §11 "the offensive army, bought with cash and produced C&C-style from factories". */
+const ARMY_FACTORIES = new Set(['barracks', 'war_factory', 'airpad']);
+/** What a factory makes that is no army, and units that come from elsewhere (mercenaries, summons, the map's own). */
+const NOT_TROOPS = ['harvester', 'merc', 'summon', 'neutral', 'guardian', 'commander'];
+
+/** A faction's troops: whatever its Barracks, War Factory and Airpad make, except Harvesters. */
+export function isTroop(d: UnitDef): boolean {
+  return ARMY_FACTORIES.has(d.producedAt) && !NOT_TROOPS.some((f) => d.flags?.includes(f));
+}
+
+/**
+ * Does this unit or building belong to class `cls`?
+ * Units: 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops).
+ * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2).
+ * Both: 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
+ */
+export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef, cls: string): boolean {
+  if (cls.startsWith('id:')) return def.id === cls.slice(3);
+  if (cls.startsWith('role:')) return (kind === 'unit' ? unitRole(def.id) : structureRole(def.id)) === cls.slice(5);
+  if (kind === 'structure') {
+    const s = def as StructureDef;
+    switch (cls) {
+      case 'structures':
+        return true;
+      case 'walls':
+        return !!s.flags?.includes('wall');
+      case 'turrets':
+        return defenseRole(s) !== null;
+      default:
+        return false;
+    }
+  }
+  const u = def as UnitDef;
+  if (!isTroop(u)) return false;
+  switch (cls) {
+    case 'troops':
+      return true;
+    case 'ground_troops':
+      return u.move !== 'air';
+    case 'infantry':
+      return u.armor === 'infantry';
+    case 'vehicles':
+      return u.producedAt === 'war_factory';
+    case 'aircraft':
+      return u.move === 'air';
+    default:
+      return false;
+  }
+}

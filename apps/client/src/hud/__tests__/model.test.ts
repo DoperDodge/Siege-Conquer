@@ -9,6 +9,7 @@ import {
   aliveCount,
   cameoModel,
   cooldownFrac,
+  fmtAmount,
   fmtClock,
   fmtCredits,
   fmtInt,
@@ -148,6 +149,8 @@ describe('formatting', () => {
     expect(fmtShort(1234)).toBe('1.2K');
     expect(fmtShort(12_345)).toBe('12K');
     expect(fmtShort(1e7)).toBe('99K');
+    // A faction's −25% (§15) doesn't always make whole items: a price has one decimal at most.
+    expect([40, 4.5, 26.25, 1500].map(fmtAmount)).toEqual(['40', '4.5', '26.3', '1500']);
     expect(fmtRate(42_000)).toBe('+42/s');
     expect(fmtRate(-400)).toBe('-0.4/s');
     expect(fmtRate(0)).toBe('0/s');

@@ -11,6 +11,7 @@ import { TERRAIN } from '../data/terrain';
 import type { StatusId } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { damageEntity } from './damage';
+import { modifyStatusTicks } from './traits';
 import type { Entity, StatusInstance, World } from './types';
 
 /** Apply (or refresh/stack) a status effect. Chill at 3 stacks becomes Frozen; EMP ignores infantry. */
@@ -18,7 +19,7 @@ export function applyStatus(world: World, e: Entity, id: StatusId, stacks: numbe
   if (e.hp <= 0 || durationTicks <= 0) return;
   if (id === 'emp' && e.kind === 'unit' && unitDef(e.def).armor === 'infantry') return;
   if (id === 'chill' && hasStatus(e, 'frozen')) return;
-  const until = world.tick + durationTicks;
+  const until = world.tick + modifyStatusTicks(world, e, id, durationTicks);
   const n = Math.max(1, stacks | 0);
   let st: StatusInstance | undefined;
   for (const s of e.statuses) if (s.id === id) st = s;

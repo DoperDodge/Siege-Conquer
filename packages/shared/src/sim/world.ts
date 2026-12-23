@@ -44,7 +44,7 @@ export const RNG_STREAMS = ['mapgen', 'drop', 'locator', 'combat', 'caches', 're
  * its entities, caches or the bots' state would make an older snapshot restore wrongly: the server then
  * refuses to restore matches saved by an older build instead of running them on a mismatched state.
  */
-export const WORLD_FORMAT = 10;
+export const WORLD_FORMAT = 11;
 
 export function emptyMaterials(): Record<MaterialId, number> {
   const m = {} as Record<MaterialId, number>;
@@ -265,11 +265,16 @@ export function areEnemies(world: World, a: number, b: number): boolean {
   return world.players[a].team !== world.players[b].team;
 }
 
+/** Players can hurt each other: from the end of the Grace Period on (§5.1). */
+export function weaponsHot(world: World): boolean {
+  return world.phase === 'live' || world.phase === 'ended';
+}
+
 /** PvP damage is disabled during the drop/grace period (§5.1). Neutral damage is always allowed. */
 export function pvpAllowed(world: World, attackerOwner: number, targetOwner: number): boolean {
   if (attackerOwner < 0 || targetOwner < 0) return true;
   if (!areEnemies(world, attackerOwner, targetOwner)) return true; // force-fire on allies is allowed
-  return world.phase === 'live' || world.phase === 'ended';
+  return weaponsHot(world);
 }
 
 // ------------------------------------------------------------------------------------------ units
@@ -280,18 +285,18 @@ export function unitSpeed(defId: string, owner: number, world: World): number {
     const mods = factionDef(world.players[owner].faction).commander.statMods;
     if (mods.speed) speed *= mods.speed;
   }
-  return tpsToSubPerTick(speed);
+  return tpsToSubPerTick(modifyStat(world, world.players[owner], 'unit', d, 'speed', speed));
 }
 
-/** Max HP of a unit def for an owner (commander faction stat mods, §15). */
+/** Max HP of a unit def for an owner (the faction's traits and its commander's stat mods, §15). */
 export function unitMaxHp(world: World, defId: string, owner: number): number {
   const d = unitDef(defId);
   let hp = d.hp;
   if (owner >= 0 && d.flags?.includes('commander')) {
     const mods = factionDef(world.players[owner].faction).commander.statMods;
-    if (mods.hp) hp = Math.round(hp * mods.hp);
+    if (mods.hp) hp *= mods.hp;
   }
-  return hp;
+  return Math.max(1, Math.round(modifyStat(world, world.players[owner], 'unit', d, 'hp', hp)));
 }
 
 export function spawnUnit(world: World, defId: string, owner: number, x: number, y: number, facing = 256): Unit {

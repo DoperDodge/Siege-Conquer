@@ -90,6 +90,8 @@ export interface AbilityDef {
   /** EXT: display name / description for the UI. */
   name?: string;
   desc?: string;
+  /** EXT: hurts or hampers enemies: can't be used during the Grace Period (§15). */
+  hostile?: boolean;
 }
 
 export type ProducerKind = 'barracks' | 'war_factory' | 'airpad' | 'core' | 'guardian_bay';
@@ -198,9 +200,25 @@ export interface StructureDef {
 
 export type SidebarTab = 'CMD' | 'IND' | 'PWR' | 'DEF' | 'INF' | 'VEH' | 'AIR' | 'SPC';
 
+/**
+ * EXT: a trait's plain numbers. Everything that belongs to one of the classes in `of` (data/classes.ts: 'troops',
+ * 'walls', 'role:core_tower'...) has these stats at so many percent of the common value ({ hp: 150, materials: 75 }).
+ * `cash` and `materials` are the price; the other names are the stats sim/traits.ts modifyStat is asked for.
+ */
+export interface TraitMod {
+  of: string[];
+  pct: Record<string, number>;
+}
+
 export interface TraitDef {
+  /** Code registers what is more than a number under this id (sim/traits.ts defineTrait); `params` are its numbers. */
   id: string;
   params: Record<string, number | string | boolean>;
+  /** EXT: what is only numbers. */
+  mods?: TraitMod[];
+  /** EXT: name and one or two sentences for the lobby and the help. */
+  name?: string;
+  desc?: string;
 }
 
 export interface FactionDef {

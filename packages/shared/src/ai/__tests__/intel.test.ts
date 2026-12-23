@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AI } from '../../data/ai';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { Rng } from '../../math/prng';
-import { benchCommander, core, moveCore, placeUnit, run, see, testSim, weaponsFree } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, core, moveCore, placeUnit, run, see, testSim, weaponsFree } from '../../sim/__tests__/helpers';
 import type { World } from '../../sim/types';
 import { spawnUnit } from '../../sim/world';
 import { isExact, nearestSmoke, newIntel, overlap, pickFoe, searchPoint, updateIntel, type Circle } from '../intel';
@@ -15,7 +15,7 @@ const ping = (w: World, target: number, x: number, y: number, tiles: number, tic
 
 /** Four players on a dark map: only what stands around the first one is seen. */
 function dark() {
-  const sim = testSim({ factions: ['bulwark', 'voltwrights', 'cipher', 'starfall'] });
+  const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN, PLAIN] });
   const w = sim.world;
   for (const id of [0, 1, 2, 3]) benchCommander(w, id);
   weaponsFree(w);

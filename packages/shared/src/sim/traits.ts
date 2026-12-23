@@ -1,8 +1,14 @@
-// Trait hook points (§23). Code registers a handler per hook; faction modules (M4/M5) add handlers.
-// Hooks are pure functions of (world, player, ...) → value so they stay deterministic.
+// Faction traits (§15, §23): "code registers a handler per trait id; data turns them on with params".
+//
+// A faction is a list of traits and drawbacks (data/factions/*.ts). What is only a number ("walls +50% HP") stands in
+// the data as `mods`. What is a rule of its own has code, registered here under the trait's id (sim/factions/*.ts) and
+// run with the trait's `params`. The systems ask through the functions at the bottom and never name a faction.
+// Every hook is a pure function of the world and its arguments, so the simulation stays deterministic.
 
-import type { FactionId, MaterialId, StructureDef, UnitDef } from '../data/types';
-import type { Player, World } from './types';
+import { inClass } from '../data/classes';
+import { FACTIONS } from '../data/factions';
+import type { FactionId, MaterialId, StatusId, StructureDef, TraitDef, TraitMod, UnitDef } from '../data/types';
+import type { Entity, Player, World } from './types';
 
 export type IncomeSource =
   | 'stipend'
@@ -24,49 +30,126 @@ export type IncomeSource =
   | 'refund'
   | 'craft';
 
-type IncomeHook = (world: World, p: Player, amount: number, source: IncomeSource) => number;
-type CostHook = (world: World, p: Player, kind: 'unit' | 'structure', def: UnitDef | StructureDef, cash: number, mats: Partial<Record<MaterialId, number>>) => { cash: number; mats: Partial<Record<MaterialId, number>> };
-type StatHook = (world: World, p: Player, kind: 'unit' | 'structure', def: UnitDef | StructureDef, stat: string, value: number) => number;
+export type TraitParams = TraitDef['params'];
+type Def = UnitDef | StructureDef;
+type Kind = 'unit' | 'structure';
+export type StatHook = (world: World, p: Player, q: TraitParams, kind: Kind, def: Def, value: number) => number;
 
-const incomeHooks: Partial<Record<FactionId, IncomeHook[]>> = {};
-const costHooks: Partial<Record<FactionId, CostHook[]>> = {};
-const statHooks: Partial<Record<FactionId, StatHook[]>> = {};
-
-export function onModifyIncome(f: FactionId, h: IncomeHook): void {
-  (incomeHooks[f] ??= []).push(h);
-}
-export function onModifyCost(f: FactionId, h: CostHook): void {
-  (costHooks[f] ??= []).push(h);
-}
-export function onModifyStats(f: FactionId, h: StatHook): void {
-  (statHooks[f] ??= []).push(h);
-}
-
-/** modifyIncome: applied to every income source except refunds and crafting conversions. */
-export function modifyIncome(world: World, p: Player, amount: number, source: IncomeSource): number {
-  if (source === 'refund' || source === 'craft' || source === 'transfer') return amount;
-  let v = amount;
-  for (const h of incomeHooks[p.faction] ?? []) v = h(world, p, v, source);
-  return Math.floor(v);
+/** The code of a trait. `p` is the player who has it, `q` the numbers from the data. */
+export interface TraitRules {
+  /** Income of any source except refunds, transfers and crafting (milli-$ or milli-items). */
+  income?: (world: World, p: Player, q: TraitParams, amount: number, source: IncomeSource) => number;
+  /** Stats of the player's units and buildings, by the name modifyStat is asked for. */
+  stats?: Record<string, StatHook>;
+  /** What an enemy gets for killing something of p's (milli-$, before Most Wanted). */
+  bounty?: (world: World, p: Player, q: TraitParams, milli: number) => number;
+  /** How long a status effect lasts on something of p's (ticks). */
+  status?: (world: World, p: Player, q: TraitParams, e: Entity, id: StatusId, ticks: number) => number;
 }
 
-export function modifyCost(world: World, p: Player, kind: 'unit' | 'structure', def: UnitDef | StructureDef, cash: number, mats: Partial<Record<MaterialId, number>>) {
-  let out = { cash, mats: { ...mats } };
-  for (const h of costHooks[p.faction] ?? []) out = h(world, p, kind, def, out.cash, out.mats);
-  return out;
+const rules = new Map<string, TraitRules>();
+let version = 0;
+
+export function defineTrait(id: string, r: TraitRules): void {
+  rules.set(id, r);
+  version++;
 }
 
-export function modifyStat(world: World, p: Player | undefined, kind: 'unit' | 'structure', def: UnitDef | StructureDef, stat: string, value: number): number {
-  if (!p) return value;
+// ------------------------------------------------------------------------------------------ one faction's traits, ready to use
+type Hook<K extends keyof TraitRules> = [TraitParams, NonNullable<TraitRules[K]>];
+
+interface Compiled {
+  traits: TraitDef[];
+  drawbacks: TraitDef[];
+  version: number;
+  income: Hook<'income'>[];
+  bounty: Hook<'bounty'>[];
+  status: Hook<'status'>[];
+  stats: Map<string, [TraitParams, StatHook][]>;
+  mods: TraitMod[];
+  /** Percentages by stat and def, looked up once. */
+  pct: Map<string, Map<Def, number[]>>;
+}
+
+const cache = new Map<FactionId, Compiled>();
+
+/** Traits stay what they are during a match; they're looked at again when the data or the code behind them changes. */
+function traitsOf(f: FactionId): Compiled {
+  const d = FACTIONS[f];
+  const old = cache.get(f);
+  if (old && old.traits === d.traits && old.drawbacks === d.drawbacks && old.version === version) return old;
+  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], stats: new Map(), mods: [], pct: new Map() };
+  for (const t of [...d.traits, ...d.drawbacks]) {
+    c.mods.push(...(t.mods ?? []));
+    const r = rules.get(t.id);
+    if (!r) continue;
+    if (r.income) c.income.push([t.params, r.income]);
+    if (r.bounty) c.bounty.push([t.params, r.bounty]);
+    if (r.status) c.status.push([t.params, r.status]);
+    for (const [stat, h] of Object.entries(r.stats ?? {})) c.stats.set(stat, [...(c.stats.get(stat) ?? []), [t.params, h]]);
+  }
+  cache.set(f, c);
+  return c;
+}
+
+const NONE: number[] = [];
+
+/** The percentages the faction's data puts on this stat of this def, usually none. */
+function percents(c: Compiled, kind: Kind, def: Def, stat: string): number[] {
+  if (!c.mods.length) return NONE;
+  let byDef = c.pct.get(stat);
+  if (!byDef) c.pct.set(stat, (byDef = new Map()));
+  let list = byDef.get(def);
+  if (!list) {
+    list = c.mods.filter((m) => m.pct[stat] !== undefined && m.of.some((cls) => inClass(kind, def, cls))).map((m) => m.pct[stat]);
+    byDef.set(def, list);
+  }
+  return list;
+}
+
+function scaled(value: number, pcts: number[]): number {
   let v = value;
-  for (const h of statHooks[p.faction] ?? []) v = h(world, p, kind, def, stat, v);
+  for (const p of pcts) v = (v * p) / 100;
   return v;
 }
 
-// ------------------------------------------------------------------------------------------ Built-in simple hooks
-// (Complex faction mechanics live in sim/factions/*.ts and register more hooks.)
+// ------------------------------------------------------------------------------------------ what the systems ask
+/** Applied to every income source except refunds, transfers and crafting conversions. */
+export function modifyIncome(world: World, p: Player, amount: number, source: IncomeSource): number {
+  if (source === 'refund' || source === 'craft' || source === 'transfer') return amount;
+  let v = amount;
+  for (const [q, h] of traitsOf(p.faction).income) v = h(world, p, q, v, source);
+  return Math.floor(v);
+}
 
-// Plunder: Golden Hoard ×1.75 from every income source (§15.1).
-onModifyIncome('plunder', (_w, _p, amount) => (amount * 7) / 4);
-// Brood: Feeding Frenzy bounties ×1.5 (§15.4).
-onModifyIncome('brood', (_w, _p, amount, source) => (source === 'bounty' ? (amount * 3) / 2 : amount));
+export function modifyCost(_world: World, p: Player, kind: Kind, def: Def, cash: number, mats: Partial<Record<MaterialId, number>>) {
+  const c = traitsOf(p.faction);
+  const out = { cash: scaled(cash, percents(c, kind, def, 'cash')), mats: { ...mats } };
+  const pcts = percents(c, kind, def, 'materials');
+  if (pcts.length) for (const k in out.mats) out.mats[k as MaterialId] = scaled(out.mats[k as MaterialId]!, pcts);
+  return out;
+}
+
+export function modifyStat(world: World, p: Player | undefined, kind: Kind, def: Def, stat: string, value: number): number {
+  if (!p) return value;
+  const c = traitsOf(p.faction);
+  let v = scaled(value, percents(c, kind, def, stat));
+  const hooks = c.stats.get(stat);
+  if (hooks) for (const [q, h] of hooks) v = h(world, p, q, kind, def, v);
+  return v;
+}
+
+/** What killing something of `victim`'s is worth to an enemy (milli-$; undefined = nobody's). */
+export function modifyBounty(world: World, victim: Player | undefined, milli: number): number {
+  let v = milli;
+  if (victim) for (const [q, h] of traitsOf(victim.faction).bounty) v = h(world, victim, q, v);
+  return v;
+}
+
+/** How long a status lasts on this unit or building (ticks). */
+export function modifyStatusTicks(world: World, e: Entity, id: StatusId, ticks: number): number {
+  let v = ticks;
+  const p = world.players[e.owner];
+  if (p) for (const [q, h] of traitsOf(p.faction).status) v = h(world, p, q, e, id, v);
+  return Math.round(v);
+}

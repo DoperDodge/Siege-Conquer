@@ -7,6 +7,7 @@
 // `u.fx.groundTarget`, `u.fx.forceTarget`); combat clears `targetId` when it becomes invalid. Turrets acquire
 // their own targets (`s.targetId`). Structure `cooldown` / `chargeTicks` are in milli-ticks so power
 // satisfaction and coolant scale fire rate smoothly (D-COMBAT-4).
+import { defenseRole, type DefenseRole } from '../../data/classes';
 import { COMBAT, DEFENSES } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
@@ -370,14 +371,13 @@ function unitFire(world: World, u: Unit): void {
 }
 
 // ------------------------------------------------------------------------------------------ structures
-type Role = 'turret' | 'shield' | 'pd' | 'mender' | 'repair' | 'mine' | null;
+type Role = DefenseRole | 'repair' | 'mine' | null;
 const roles = new Map<string, Role>();
 function roleOf(def: string): Role {
   let r = roles.get(def);
   if (r === undefined) {
     const d = structureDef(def);
-    const f = d.flags ?? [];
-    r = d.turret ? 'turret' : d.shield ? 'shield' : f.includes('pointDefense') ? 'pd' : f.includes('landmine') ? 'mine' : d.repair ? 'repair' : d.id === 'mender' || f.includes('mender') ? 'mender' : null;
+    r = defenseRole(d) ?? (d.flags?.includes('landmine') ? 'mine' : d.repair ? 'repair' : null);
     roles.set(def, r);
   }
   return r;

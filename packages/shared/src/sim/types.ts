@@ -50,6 +50,8 @@ export interface QueueItem {
   /** Cash/materials already paid (milli) for refunds. */
   paidCash: number;
   paidMat: Partial<Record<MaterialId, number>>;
+  /** Another faction's unit, made by a captured factory (production.ts capturedUnits). */
+  foreign?: boolean;
 }
 
 export interface ProductionQueue {
@@ -402,6 +404,8 @@ export interface Structure {
   site: { type: string; armedTick?: number; cracked?: boolean; used?: boolean } | null;
   /** Derelict (eliminated owner's structure, now neutral). */
   derelict: boolean;
+  /** Captured from another player: the faction that built it. Its factories go on making that faction's T1 troops (§11.3). */
+  origin?: FactionId;
   /** Upgrades applied to this structure (phased_array, etc.). */
   upgrades: string[];
   fx: Record<string, any>;

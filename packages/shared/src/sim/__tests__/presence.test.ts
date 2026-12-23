@@ -4,7 +4,7 @@ import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { filterEvents } from '../../net/view';
 import type { SimEvent } from '../types';
 import { addStructure, spawnUnit } from '../world';
-import { collect, commander, core, nearCore, placeUnit, player, rich, testSim, wire } from './helpers';
+import { PLAIN, collect, commander, core, nearCore, placeUnit, player, rich, testSim, wire } from './helpers';
 
 const T = TICK_RATE;
 const MIN = 60 * T;
@@ -123,7 +123,7 @@ describe('presence', () => {
 
 describe('social commands', () => {
   it('chat reaches the right viewers; the eliminated can\'t talk to the living in FFA', () => {
-    const sim = testSim({ factions: ['bulwark', 'voltwrights', 'plunder'] });
+    const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN] });
     const w = sim.world;
     sim.command(1, { t: 'chat', text: 'hello all', team: false });
     sim.command(1, { t: 'chat', text: 'team only', team: true });
@@ -143,7 +143,7 @@ describe('social commands', () => {
   });
 
   it('pings go to the sender\'s team only', () => {
-    const sim = testSim({ factions: ['bulwark', 'voltwrights', 'plunder'], settings: { teams: 'custom' } });
+    const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN], settings: { teams: 'custom' } });
     const w = sim.world;
     w.players[2].team = 0;
     sim.command(0, { t: 'ping_mark', x: 4096, y: 8192 });

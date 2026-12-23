@@ -5,11 +5,10 @@ import { AI } from '../../data/ai';
 import { RELIC_EFFECTS } from '../../data/constants';
 import { RELIC_IDS } from '../../data/relics';
 import { Ore } from '../../data/terrain';
-import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { mainGrid } from '../../sim/grid';
 import { placeBuilt } from '../../sim/systems/construction';
-import { benchCommander, commander, core, placeUnit, player, run, see, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, commander, core, placeUnit, player, run, see, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { relicUse, strikeWorth } from '../relics';
 import { army, botSim, peek } from './helpers';
 
@@ -19,7 +18,7 @@ const THINK = 20;
 
 /** A bot after the grace period with a few buildings, its commander at home, and the Relics given. */
 function holding(...relics: string[]) {
-  const s = botSim('normal', 0, { factions: ['bulwark', 'voltwrights'] as FactionId[] });
+  const s = botSim('normal', 0, { factions: [PLAIN, PLAIN] });
   const { sim, bot } = s;
   const w = sim.world;
   w.tick += 60 * T;
@@ -198,7 +197,7 @@ describe('Relics for the army and the economy', () => {
   });
 
   it('Signal Scrambler: someone it holds a ping on, above all one whose Locator it has seen', () => {
-    const s = botSim('normal', 0, { factions: ['bulwark', 'voltwrights', 'cipher'] as FactionId[] });
+    const s = botSim('normal', 0, { factions: [PLAIN, PLAIN, PLAIN] });
     const w = s.sim.world;
     weaponsFree(w);
     w.tick += 60 * T;
