@@ -10,12 +10,15 @@
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
+//  - Mass Drivers (§8.5.7): bundles as small squares, and dots that run where your drivers fire (as in overlays.ts);
+//    around one being placed, how far it reaches.
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
 //    placing) the Build Area edge.
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
 // and commands keep working (§18.6 "fully playable"). Blip pixels are scaled by the device pixel ratio (1..3)
 // so they keep the same CSS size on phones.
-import { CORE_SIZE, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
+import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
+import { bundleCargo } from '@fallpoint/shared/art/index';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
@@ -23,9 +26,11 @@ import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat } from '../game/br';
+import { isDriverDef, shownDriverLines } from '../game/drivers';
+import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
-import type { BlipClass, RenderCtx } from './context';
+import { drawRing, type BlipClass, type RenderCtx } from './context';
 import { buildAreaEdges } from './overlays';
 import { stringImage } from './shapes';
 import { SpriteLayer } from './sprites';
@@ -136,10 +141,10 @@ export class TacticalView {
     if (w > 1) this.rect(x + w - 1, y + 1, 1, h - 2, color);
   }
 
-  /** Ring in screen px (textures from the shared ring cache). */
+  /** Ring in screen px. */
   private ring(sx: number, sy: number, r: number, color: number, dotted: boolean): void {
-    const rr = Math.max(1, Math.round(r));
-    this.layer.tex(this.ctx!.rings.get(rr, color, dotted), Math.round(sx) - rr, Math.round(sy) - rr);
+    const g = this.ctx!.geom;
+    drawRing(this.ctx!, this.layer, sx, sy, Math.max(1, r), color, dotted, { x0: 0, y0: 0, x1: g.screenW, y1: g.screenH });
   }
 
   private updateTerrain(ctx: RenderCtx): void {
@@ -246,6 +251,20 @@ export class TacticalView {
     };
     for (const b of view.you.beams) across(b.x0 / SUB_PER_PX, b.y0 / SUB_PER_PX, b.x1 / SUB_PER_PX, b.y1 / SUB_PER_PX, ctx.ramp(b.owner).indices[3]);
     if (st.placement) for (const l of fencePreview(client, st.placement)) if (l.link) across(l.x0, l.y0, l.x1, l.y1, P.foam);
+
+    // Where your Mass Drivers fire, how far one being placed reaches, and the bundles on their way (§8.5.7).
+    for (const l of shownDriverLines(client, st)) {
+      const color = !l.link ? P.mist : l.ids.some((id) => id < 0) ? P.foam : ctx.ramp(client.me).indices[3];
+      this.dots(ox + l.x0 * ppw, oy + l.y0 * ppw, ox + l.x1 * ppw, oy + l.y1 * ppw, bu, l.link ? Math.floor(now / 90) : 0, W, H, color);
+    }
+    const next = st.placement && reachOf(st.placement);
+    if (next && isDriverDef(next.def)) this.ring(ox + (next.tx + next.w / 2) * k, oy + (next.ty + next.h / 2) * k, MASS_DRIVER.range * k, P.mist, true);
+    for (const pr of view.projectiles) {
+      if (!bundleCargo(pr.weapon) || !client.interpolatedProjectilePos(pr.id, now, this.pos)) continue;
+      const x = ox + Math.floor(this.pos.x * ppw) - bu;
+      const y = oy + Math.floor(this.pos.y * ppw) - bu;
+      if (x > -2 * bu && y > -2 * bu && x < W && y < H) this.rect(x, y, 2 * bu, 2 * bu, ctx.ramp(pr.owner).indices[3]);
+    }
 
     // Your Exile's Derelict Cores (§13.5), your Relaunch's landing spot and the way there (§13.8).
     if (view.you.exile) for (const s of exileSites(view, client.info, this.sites)) this.goal(ox + s.tx * k, oy + s.ty * k, s.w * k, s.h * k, bu, blink);
@@ -375,13 +394,13 @@ export class TacticalView {
     if (blink) this.outline(x - 2 * bu, y - 2 * bu, w + 4 * bu, h + 4 * bu, P.aquaLight);
   }
 
-  /** Marching aqua dots from (x0, y0) to (x1, y1) (screen px); only the ones on screen. */
-  private dots(x0: number, y0: number, x1: number, y1: number, bu: number, step: number, W: number, H: number): void {
+  /** Dots from (x0, y0) to (x1, y1) (screen px) that march as `step` grows; only the ones on screen. */
+  private dots(x0: number, y0: number, x1: number, y1: number, bu: number, step: number, W: number, H: number, color: number = P.aqua): void {
     const d = Math.hypot(x1 - x0, y1 - y0);
     for (let a = (step * bu) % (4 * bu); a < d; a += 4 * bu) {
       const x = Math.round(x0 + ((x1 - x0) * a) / d);
       const y = Math.round(y0 + ((y1 - y0) * a) / d);
-      if (x > -bu && y > -bu && x < W && y < H) this.rect(x, y, bu, bu, P.aqua);
+      if (x > -bu && y > -bu && x < W && y < H) this.rect(x, y, bu, bu, color);
     }
   }
 

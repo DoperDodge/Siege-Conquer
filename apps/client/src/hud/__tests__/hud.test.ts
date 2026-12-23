@@ -12,7 +12,7 @@ import { fitWords, pickPlan } from '../actions';
 import { CameoCell, buildableTooltip, type CameoGrid } from '../cameos';
 import { emptyCameo, type CameoModel } from '../model';
 import { INK } from '../panel';
-import { textWidth } from '../text';
+import { fitSegments, textWidth } from '../text';
 import { HudImpl } from '../index';
 import { CAMEO_W, TABS, overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 import { PX, setup, struct, unit, view } from './helpers';
@@ -432,6 +432,21 @@ describe('aim strip and player picker (D-CLIENT-29)', () => {
     click(x.rect);
     expect(state.picker).toBeNull();
     expect(state.menuOpen).toBe(false);
+  });
+});
+
+describe('a line in several colours', () => {
+  const line = [{ text: 'HP 900/900', color: 8 }, { text: '  LOW POWER', color: 12 }, { text: '  STALLED', color: 3 }];
+  const text = (l: { text: string }[]) => l.map((s) => s.text).join('');
+
+  it('is cut as one line, each piece keeping its colour', () => {
+    expect(fitSegments(line, 1000)).toEqual(line);
+    const w = textWidth('HP 900/900  LOW POWER');
+    const cut = fitSegments(line, w);
+    expect(textWidth(text(cut))).toBeLessThanOrEqual(w);
+    expect(cut.map((s) => s.color)).toEqual([8, 12]);
+    expect(cut[0]).toEqual(line[0]);
+    expect(cut[1].text).toMatch(/^ {2}LOW.*\.$/);
   });
 });
 

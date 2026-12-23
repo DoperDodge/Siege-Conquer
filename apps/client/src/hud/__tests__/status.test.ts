@@ -1,15 +1,15 @@
 // The status strip and the Exile's arrow (D-CLIENT-33) in the real HUD, on every layout: what they say, where they sit,
 // what makes room for them, what a tap does; plus the radar's landing frame and the SPC tab light.
 import '@fallpoint/shared';
-import { EXILE, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
+import { EXILE, MATERIALS, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
 import { P, PALETTE_RGBA32, TRANSPARENT } from '@fallpoint/shared/data/palette';
-import { FOG_SHROUD, SF, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, SF, type OutpostView, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { hudScaleFor } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import type { HudImpl } from '../index';
 import { STATUS_W, overlaps, staticRects, viewFocus, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
-import { radarToWorld } from '../model';
+import { alertText, radarToWorld } from '../model';
 import { INK } from '../panel';
 import { entitySpec } from '../popups';
 import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
@@ -539,6 +539,85 @@ describe('a selected Energy Barrier emitter (D-CLIENT-42)', () => {
     });
     expect(line()).toBe('HP 600/600');
     expect(card()).toEqual([]);
+  });
+});
+
+describe('Mass Drivers and outposts (D-CLIENT-43)', () => {
+  const driver = (id: number, tx: number, o: Partial<StructureView> = {}) => struct(id, 0, 'mass_driver', tx, 20, 3, 3, { hp: 900, maxHp: 900, ...o });
+  const away = { gridId: 80, flags: SF.OWN | SF.ISOLATED };
+  const holds = (items: OutpostView['items']) => (v: ViewSnapshot) => void (v.you.outposts = [{ gridId: 80, items }]);
+  /** The panel's two lines and the info card for structure `id`. */
+  function says(id: number, list: StructureView[], ...edits: ((v: ViewSnapshot) => void)[]) {
+    const f = open('desktop', 1280, 720, 1);
+    push(f, (v) => {
+      v.structures.push(...list);
+      v.you.storageCap = 500_000;
+      for (const e of edits) e(v);
+    });
+    f.client.intents.emit({ t: 'Select', id });
+    f.frame();
+    const p = f.hud['desktop']!.selection;
+    return {
+      line: p['info'].text.replace(/^HP [\d,/]+ */, ''),
+      /** The info line's pieces with their colours. */
+      inks: p['info']['segs']!.map((x) => [x.text.trim(), x.color]),
+      detail: p['detail'].visible ? p['detail'].text : '',
+      card: entitySpec(f.hud.ctx, f.client.structures.get(id)!, false).lines!.map((l) => l.text),
+    };
+  }
+
+  it('says who sends to the one at your base', () => {
+    const none = says(70, [driver(70, 8)]);
+    expect(none.line).toBe('WAITS FOR BUNDLES');
+    expect(none.inks).toEqual([['HP 900/900', INK.text], ['WAITS FOR BUNDLES', INK.info]]);
+    expect(none.card).toContain('NO DRIVER SENDS HERE YET: BUILD ONE AT AN OUTPOST, UP TO 60 TILES AWAY');
+    expect(says(70, [driver(70, 8), driver(80, 30, away)]).line).toBe('1 DRIVER SENDS HERE');
+    const two = says(70, [driver(70, 8), driver(80, 30, away), driver(81, 40, { ...away, gridId: 81 })]);
+    expect(two.line).toBe('2 DRIVERS SEND HERE');
+    expect(two.card).toContain('2 DRIVERS SEND HERE');
+  });
+
+  it('says what the one at an outpost sends next, whatever it is', () => {
+    const at = (items: OutpostView['items'], ...more: ((v: ViewSnapshot) => void)[]) => says(80, [driver(70, 8), driver(80, 30, away)], holds(items), ...more);
+    for (const m of [...MATERIALS.filter((x) => x !== 'water'), 'gold' as const]) {
+      expect(at({ [m]: 25 }).line).toBe(`25/40 ${m.toUpperCase()}`);
+      expect(at({ [m]: 140 }).line).toBe(`SENDS ${m.toUpperCase()}`);
+    }
+    const iron = at({ iron: 25, copper: 3 });
+    expect(iron.detail).toBe('HOLDS 25 IRON, 3 COPPER');
+    expect(iron.card).toContain('SENDS 40 AT A TIME TO YOUR BASE. NEXT: 25/40 IRON');
+    expect(iron.card).toContain('HOLDS 25 IRON, 3 COPPER');
+    expect(says(80, [driver(70, 8), driver(80, 30, away)]).line).toBe('NOTHING TO SEND');
+    const full = at({ iron: 60 }, (v) => void (v.you.materials = { ...v.you.materials, iron: 480_000 }));
+    expect(full.line).toBe('BASE FULL: IRON');
+    expect(full.card).toContain('YOUR BASE HAS NO ROOM FOR MORE IRON: BUILD DEPOTS THERE');
+    expect(full.detail).toBe('HOLDS 60 IRON');
+  });
+
+  it('says so when it can reach no other driver', () => {
+    const alone = says(80, [driver(80, 30, away)]);
+    expect(alone.line).toBe('NO DRIVER IN REACH');
+    expect(alone.card).toContain('NOTHING TO SEND TO: BUILD A DRIVER AT YOUR BASE, OR ONE HALFWAY, UP TO 60 TILES AWAY');
+  });
+
+  it('shows what an outpost holds on every building there, and none of it on your Main Grid', () => {
+    const depot = (o: Partial<StructureView>) => struct(80, 0, 'depot', 30, 20, 2, 2, { hp: 600, maxHp: 600, ...o });
+    const out = says(80, [depot(away)], holds({ iron: 1200, copper: 300, gold: 45, coal: 7 }));
+    expect(out.line).toBe('ISOLATED');
+    expect(out.detail).toBe('HOLDS 1,200 IRON, 300 COPPER +2');
+    expect(out.card).toContain('HOLDS 1,200 IRON, 300 COPPER, 45 GOLD, 7 COAL');
+    expect(says(80, [depot(away)]).detail).toBe('');
+    // A drill's settings make room for it.
+    const drill = says(80, [struct(80, 0, 'mechanical_drill', 30, 20, 2, 2, away)], holds({ iron: 12 }));
+    expect(drill.detail.split('\n')[0]).toBe('HOLDS 12 IRON');
+    expect(drill.detail.split('\n')).toHaveLength(2);
+    const home = says(80, [depot({})], holds({ iron: 1200 }));
+    expect(home.line + home.detail).toBe('');
+  });
+
+  it('has a label for both ends of a lost bundle', () => {
+    expect(alertText('bundle_lost')).toBe('SUPPLY BUNDLE LOST');
+    expect(alertText('bundle_taken')).toBe('SUPPLIES CAPTURED');
   });
 });
 

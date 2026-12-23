@@ -3,7 +3,9 @@ import '@fallpoint/shared';
 import { P } from '@fallpoint/shared/data/palette';
 import { allStructureDefs, allUnitDefs } from '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { bracketColor, bracketLen, buildAreaEdges, weaponRangePx } from '../overlays';
+import type { PlacementState } from '../../game/state';
+import { OverlayLayer, bracketColor, bracketLen, buildAreaEdges, weaponRangePx } from '../overlays';
+import { artFor, paint, renderSetup } from './helpers';
 
 /** Pixels covered by edge runs. */
 function edgePixels(e: Int32Array): Set<string> {
@@ -36,6 +38,35 @@ describe('buildAreaEdges', () => {
 
   it('returns nothing for an empty area', () => {
     expect(buildAreaEdges(new Uint8Array(16), 4, 4).length).toBe(0);
+  });
+});
+
+describe('how far a building being placed will reach', () => {
+  const lib = artFor(['spark', 'core_tower'], true);
+  const size = (def: string) => (def === 'core_tower' ? 2 : 1);
+  /** Pixels in `color` left of the building at (30, 30), on the row of its middle, `r` tiles from its edge or middle. */
+  function ring(def: string, r: number, color: number, how: 'preview' | 'plans') {
+    const f = renderSetup(lib);
+    f.push(() => {});
+    const w = size(def);
+    const pl: PlacementState = { defId: def, rot: 0, lineStart: null, confirm: how === 'plans', diagonal: false, ghosts: [], preview: null, linePreview: [] };
+    if (how === 'preview') pl.preview = { def, tx: 30, ty: 30, w, h: w, rot: 0, tiles: new Uint8Array(w * w), ok: true, grid: true, reason: null };
+    else pl.ghosts.push({ def, tx: 40, ty: 40, rot: 0 }, { def, tx: 30, ty: 30, rot: 0 });
+    f.st.placement = pl;
+    f.rc.cull = { x0: -4000, y0: -4000, x1: 4000, y1: 4000 };
+    const o = new OverlayLayer();
+    o.draw(f.rc);
+    const p = paint(o.layer.container);
+    const x = Math.round((def === 'core_tower' ? 31 : 30) * 16 - r * 16);
+    return p.within(x - 1, 30 * 16, x + 1, 30 * 16 + w * 16, [color]);
+  }
+  const coreR = () => renderSetup(lib).client.info!.coreRadius;
+
+  it('shows for the one under the cursor, on phones for the newest plan', () => {
+    for (const how of ['preview', 'plans'] as const) {
+      expect(ring('spark', 5, P.mist, how), how).toBeGreaterThan(5);
+      expect(ring('core_tower', coreR() * 0.8, P.aquaLight, how), how).toBeGreaterThan(5);
+    }
   });
 });
 

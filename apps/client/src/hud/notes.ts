@@ -1,0 +1,64 @@
+// What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
+// Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3). Short for the selection panel, in full for the
+// info card.
+import { DEFENSES, MASS_DRIVER } from '@fallpoint/shared';
+import type { StructureView } from '@fallpoint/shared/net/index';
+import { barrierTrouble } from '../game/barriers';
+import type { GameClient } from '../game/client';
+import { driverState, holdings } from '../game/drivers';
+import { fmtInt } from './model';
+import { INK } from './panel';
+import { textWidth } from './text';
+
+export interface Note {
+  /** For the panel's info line, after the HP. */
+  text: string;
+  /** For the info card. */
+  full: string;
+  color: number;
+}
+
+const REACH = `UP TO ${MASS_DRIVER.range} TILES AWAY`;
+
+function barrierNote(client: GameClient, s: StructureView): Note | null {
+  switch (barrierTrouble(client, s)) {
+    case 'alone':
+      return { text: 'NEEDS A 2ND IN LINE', full: `NO BEAM: PLACE ANOTHER EMITTER IN LINE, UP TO ${DEFENSES.energyBarrierMaxGap} TILES AWAY`, color: INK.warn };
+    case 'down':
+      return { text: 'BEAM DOWN', full: 'BEAM DOWN: BOTH EMITTERS NEED POWER AND A CLEAR LINE', color: INK.warn };
+    default:
+      return null;
+  }
+}
+
+function driverNote(client: GameClient, s: StructureView): Note | null {
+  const d = driverState(client, s);
+  if (!d) return null;
+  if (d.k === 'none') return { text: 'NO DRIVER IN REACH', full: `NOTHING TO SEND TO: BUILD A DRIVER AT YOUR BASE, OR ONE HALFWAY, ${REACH}`, color: INK.warn };
+  if (d.k === 'catch') {
+    if (!d.from) return { text: 'WAITS FOR BUNDLES', full: `NO DRIVER SENDS HERE YET: BUILD ONE AT AN OUTPOST, ${REACH}`, color: INK.info };
+    const text = d.from === 1 ? '1 DRIVER SENDS HERE' : `${d.from} DRIVERS SEND HERE`;
+    return { text, full: text, color: INK.info };
+  }
+  const mat = d.mat?.toUpperCase();
+  if (d.full) return { text: `BASE FULL: ${mat}`, full: `YOUR BASE HAS NO ROOM FOR MORE ${mat}: BUILD DEPOTS THERE`, color: INK.warn };
+  const ready = d.have >= MASS_DRIVER.bundle;
+  const next = !mat ? 'NOTHING TO SEND' : ready ? `SENDS ${mat}` : `${d.have}/${MASS_DRIVER.bundle} ${mat}`; // (room for AETHERITE)
+  const way = `SENDS ${MASS_DRIVER.bundle} AT A TIME TO YOUR ${d.home ? 'BASE' : 'NEXT OUTPOST'}`;
+  return { text: next, full: !mat ? way : `${way}. NEXT: ${ready ? mat : next}`, color: INK.info };
+}
+
+/** What is worth knowing about `s`, or null. */
+export function buildingNote(client: GameClient, s: StructureView): Note | null {
+  return barrierNote(client, s) ?? driverNote(client, s);
+}
+
+/** "HOLDS 120 IRON, 30 COPPER" for a building on an isolated Grid of yours, else ''. Within `w` px: the rest is counted. */
+export function holdingsText(client: GameClient, s: StructureView, w = Infinity): string {
+  const list = holdings(client, s).map(([m, n]) => `${fmtInt(n)} ${m.toUpperCase()}`);
+  for (let n = list.length; n > 0; n--) {
+    const text = `HOLDS ${list.slice(0, n).join(', ')}${n < list.length ? ` +${list.length - n}` : ''}`;
+    if (n === 1 || textWidth(text) <= w) return text;
+  }
+  return '';
+}

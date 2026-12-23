@@ -219,6 +219,8 @@ const ALERT_TEXT: Record<string, string> = {
   isolated: 'OUTPOST ISOLATED',
   severed: 'TERRITORY SEVERED',
   core_tower_lost: 'CORE TOWER LOST',
+  bundle_lost: 'SUPPLY BUNDLE LOST',
+  bundle_taken: 'SUPPLIES CAPTURED',
   low_power: 'LOW POWER',
   supply: 'SUPPLY LIMIT',
   locator: 'LOCATOR SWEEP DETECTED',

@@ -20,16 +20,16 @@ import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type Structure
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { selectionActions, type SelAction } from '../game/actions';
-import { barrierTrouble } from '../game/barriers';
 import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
 import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
 import { cooldownFrac, fmtInt, orderSelection, wipeStep, type SelectionEntry } from './model';
+import { buildingNote, holdingsText } from './notes';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type TooltipSpec } from './regions';
-import { PixelText, fitWidth, textWidth } from './text';
+import { PixelText, fitSegments, fitWidth, textWidth, type TextSegment } from './text';
 import { STATUS_CHIPS, WIPE_STEPS, hudIcon, miniCameo, sharedIcon, wipeTexture } from './textures';
 import { PanelBox, type Button } from './widgets';
 
@@ -327,6 +327,7 @@ export class SelectionPanel {
   private readonly abilityDefs: (AbilityDef | null)[] = [null, null, null];
   private readonly infoKey = new Float64Array(8).fill(NaN);
   private readonly infoNext = new Float64Array(8);
+  private infoNote = '';
   private groupKey = -1;
   private hoverI = -1;
   private readonly fillGroup: CellFill;
@@ -620,8 +621,8 @@ export class SelectionPanel {
     this.hp.place(this.ox + ph.x, this.oy + ph.y, Math.max(frac > 0 ? 1 : 0, Math.round(frac * ph.w)), ph.h);
     this.hp.setColor(hpColor(frac));
     if (isUnit) this.status.set((x as UnitView).status, (x as UnitView).rank);
-    const beam = isUnit ? null : barrierTrouble(c, x as StructureView);
-    // Numbers behind the text; strings are built only when one of them changes.
+    const note = isUnit ? null : buildingNote(c, x as StructureView);
+    // Numbers behind the text (and a building's note); the rest of it is built only when one of them changes.
     const k = this.infoNext;
     k[0] = x.id;
     k[1] = Math.ceil(x.hp);
@@ -636,37 +637,41 @@ export class SelectionPanel {
       k[4] = STATES.indexOf(st.state);
       k[5] = Math.floor(st.progress / 10);
       k[6] = st.flags & (SF.OFF | SF.LOW_POWER | SF.ISOLATED | SF.STALLED | SF.PRIMARY);
-      k[7] = beam === 'alone' ? 1 : beam === 'down' ? 2 : 0;
+      k[7] = 0;
     }
-    let same = true;
+    let same = (note?.text ?? '') === this.infoNote;
     for (let i = 0; i < k.length; i++) if (k[i] !== this.infoKey[i]) same = false;
     if (same) return;
     this.infoKey.set(k);
+    this.infoNote = note?.text ?? '';
     const ramp = this.ctx.rampOf(x.owner);
     const f = getArt().frame(cameoKey(x.def), 'idle', 0, 0, ramp);
     if (f) this.portrait.texture = f.texture;
     this.portrait.visible = !!f;
     const rel = own ? '' : c.relation(x.owner) === 'ally' ? 'ALLY ' : x.owner < 0 ? '' : 'ENEMY ';
-    let info = `HP ${fmtInt(Math.ceil(x.hp))}/${fmtInt(x.maxHp)}`;
-    let infoColor: number = INK.text;
+    // The HP, then what else there is to say, each in its colour.
+    const hp: TextSegment = { text: `HP ${fmtInt(Math.ceil(x.hp))}/${fmtInt(x.maxHp)}`, color: INK.text };
+    let info = [hp];
+    const add = (text: string, color: number = INK.text) => info.push({ text: `  ${text}`, color });
     if (isUnit) {
-      if (k[4]) info += '  CARGO';
+      if (k[4]) add('CARGO');
     } else {
       const st = x as StructureView;
       const flags = st.flags;
-      if (st.state === 'plan') [info, infoColor] = ['PLAN: WAITING FOR BUILDERS', INK.info];
-      else if (st.state === 'building') [info, infoColor] = [`BUILDING ${Math.floor(st.progress / 10)}%`, INK.info];
-      else if (st.state === 'selling') [info, infoColor] = ['SELLING', INK.warn];
-      else if (st.state === 'packed') [info, infoColor] = [`${info}  ${flags & SF.FLYING ? 'IN FLIGHT' : 'PACKED'}`, INK.info];
-      else if (own && flags & SF.OFF) [info, infoColor] = [`${info}  OFF`, INK.dim];
-      else if (own && flags & SF.LOW_POWER) [info, infoColor] = [`${info}  LOW POWER`, INK.warn];
-      else if (own && flags & SF.ISOLATED) [info, infoColor] = [`${info}  ISOLATED`, INK.warn];
-      else if (beam) [info, infoColor] = [`${info}  ${beam === 'alone' ? 'NEEDS A 2ND IN LINE' : 'BEAM DOWN'}`, INK.warn];
-      if (own && flags & SF.STALLED) [info, infoColor] = [`${info}  STALLED`, INK.bad];
-      if (own && flags & SF.PRIMARY) info += '  PRIMARY';
+      if (st.state === 'plan') info = [{ text: 'PLAN: WAITING FOR BUILDERS', color: INK.info }];
+      else if (st.state === 'building') info = [{ text: `BUILDING ${Math.floor(st.progress / 10)}%`, color: INK.info }];
+      else if (st.state === 'selling') info = [{ text: 'SELLING', color: INK.warn }];
+      else if (st.state === 'packed') add(flags & SF.FLYING ? 'IN FLIGHT' : 'PACKED', INK.info);
+      else if (own && flags & SF.OFF) add('OFF', INK.dim);
+      else if (own && flags & SF.LOW_POWER) add('LOW POWER', INK.warn);
+      else if (note) add(note.text, note.color);
+      else if (own && flags & SF.ISOLATED) add('ISOLATED', INK.warn);
+      if (own && flags & SF.STALLED) add('STALLED', INK.bad);
+      if (own && flags & SF.PRIMARY) add('PRIMARY');
     }
     this.name.setText(fitWidth(`${rel}${defName(x.def).toUpperCase()}`, s.name.w), own ? INK.white : this.ctx.teamInk(x.owner));
-    this.info.setText(fitWidth(info, 236 - s.info.x - 3), infoColor);
+    const fits = fitSegments(info, 236 - s.info.x - 3);
+    this.info.setSegments(fits, fits.map((l) => `${l.color}:${l.text}`).join('|'));
     this.portraitName.setText(f ? '' : fitWidth(defName(x.def).toUpperCase(), s.portrait.w - 4));
   }
 
@@ -754,7 +759,7 @@ export class SelectionPanel {
     }
     for (const b of this.toggles) b.setVisible(row.includes(b));
     for (const b of this.actionButtons) b.setVisible(row.includes(b));
-    this.updateDetail(detail ? leadLine(acts) : null);
+    this.updateDetail(detail ? this.detailLines(s, acts) : null);
     if (!s) {
       this.queue.hide();
       return;
@@ -768,6 +773,14 @@ export class SelectionPanel {
     }
     this.hoverI = this.queue.hoverIndex();
     this.queue.show(n, this.fillQueue);
+  }
+
+  /** What an outpost holds comes first (§8.5.3), then the lead action's lines: two in all. */
+  private detailLines(s: StructureView | null, acts: readonly SelAction[]): LeadLines | null {
+    const lead = leadLine(acts);
+    const holds = s ? holdingsText(this.ctx.client, s, 236 - this.sel!.detail.x - 3) : '';
+    if (!holds) return lead;
+    return { lines: [{ text: holds, color: INK.text }, ...(lead?.lines ?? [])].slice(0, 2), progress: -1 };
   }
 
   /** The structure detail line (and the Core upgrade's progress bar after it); rebuilt only when it changes. */

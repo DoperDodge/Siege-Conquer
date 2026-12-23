@@ -9,7 +9,7 @@ import { nodeTakes, onMainGrid } from '../../sim/grid';
 import { rectsTouch, spareLinks, type Wired } from '../../sim/placerules';
 import { defaultSettings } from '../../sim/settings';
 import { placeBuilt } from '../../sim/systems/construction';
-import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, previewPlacement } from '../placement';
+import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, plannedGrid, previewPlacement } from '../placement';
 import { buildMatchInfo, buildView, createViewerState, FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
 
 const W = 40;
@@ -97,6 +97,34 @@ describe('barrierLines (§10.1): what a new emitter would link with', () => {
   it('counts the plans you haven\'t confirmed yet (phones)', () => {
     const pending = [{ def: 'energy_barrier', tx: 25, ty: 20, rot: 0 }, { def: 'copper_wall', tx: 20, ty: 24, rot: 0 }];
     expect(at([], 20, 20, pending)).toEqual({ E: 'link 5', S: 3, W: 7, N: 7 });
+  });
+});
+
+describe('plannedGrid (§8.5): the Grid a new building would be part of', () => {
+  const OUTPOST = 30;
+  const plan = (id: number, def: string, tx: number, ty: number, w: number, h: number, state: StructureView['state'] = 'plan') => ({ ...struct(id, 0, def, tx, ty, w, h), state, gridId: 0 });
+  const away = (id: number, def: string, tx: number, ty: number, w: number, h: number) => ({ ...struct(id, 0, def, tx, ty, w, h, SF.ISOLATED), gridId: OUTPOST });
+  const grid = (list: StructureView[], tx: number, ty: number, pending?: Parameters<typeof plannedGrid>[5]) => plannedGrid(view([myCore(), ...list]), 0, 'mass_driver', tx, ty, pending);
+
+  it('is the one it touches or a node reaches, else none', () => {
+    expect(grid([], 8, 4)).toBe(1);
+    expect(grid([], 20, 20)).toBe(0);
+    expect(grid([away(30, 'depot', 24, 24, 2, 2)], 26, 24)).toBe(OUTPOST);
+    expect(grid([struct(5, 0, 'power_node', 10, 5, 1, 1)], 14, 4)).toBe(1);
+    expect(grid([struct(5, 1, 'depot', 24, 24, 2, 2)], 26, 24)).toBe(0); // somebody else's
+  });
+
+  it('is your Main Grid if it joins the two', () => {
+    expect(grid([away(30, 'depot', 11, 4, 2, 2)], 8, 4)).toBe(1);
+  });
+
+  it('goes on through what is planned or still being built', () => {
+    const chain = [plan(5, 'power_node', 10, 5, 1, 1, 'building'), plan(6, 'power_node', 16, 5, 1, 1)];
+    expect(grid(chain, 20, 4)).toBe(1);
+    expect(grid(chain.slice(1), 20, 4)).toBe(0);
+    const pending = [{ def: 'power_node', tx: 10, ty: 5, rot: 0 }, { def: 'power_node', tx: 16, ty: 5, rot: 0 }];
+    expect(grid([], 20, 4, pending)).toBe(1);
+    expect(grid([], 20, 4, pending.slice(1))).toBe(0);
   });
 });
 

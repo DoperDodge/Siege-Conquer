@@ -2,6 +2,7 @@
 // pre-drawn explosion sheets (no runtime scaling), hand-drawn pixel halos instead of blur glows, dithered smoke,
 // plus world pickups (wrecks, loot, Orbital Cache pods, Core Vault beacons, relics).
 
+import { MATERIALS } from '../data/constants';
 import type { DamageType, WeaponDef } from '../data/types';
 import { P } from '../data/palette';
 import { cosInt, sinInt, TRIG_ONE } from '../math/trig';
@@ -9,6 +10,7 @@ import { createImage, dither, fillRect, getPx, line, outline, setPx, CLEAR, stro
 import { hash2 } from './rng';
 import { buildSheet } from './sheet';
 import type { SpriteSheet } from './types';
+import { iconColors } from './ui';
 
 const T1 = P.team1;
 const T2 = P.team2;
@@ -407,6 +409,35 @@ function barrierBeamSheet(): SpriteSheet {
   );
 }
 
+// ---------------------------------------------------------------------------- Mass Driver bundles (§8.5.7)
+/** One animation per material, named like it: a bale in the colours of its icon, the strap in the owner's. */
+export const BUNDLE_KEY = 'fx/bundle';
+/** What a projectile of the view carries, by its weapon id ('bundle_iron' → 'iron'); '' for a shot. */
+export const bundleCargo = (weapon: string): string => (weapon.startsWith('bundle_') ? weapon.slice(7) : '');
+const BALE = ['..kkkkkk..', '.kaaaabbk.', 'kaabbbbbbk', 'kabbbbbbck', 'kabbbbbcck', 'kbbbbbbcck', '.kbbcccck.', '..kkkkkk..'];
+/** Where the strap is while the bale rolls over (left column). */
+const STRAP = [1, 3, 5, 7];
+
+function bundleSheet(): SpriteSheet {
+  const w = BALE[0].length;
+  const h = BALE.length;
+  const anims: Record<string, number> = {};
+  for (const m of [...MATERIALS, 'gold']) if (m !== 'water') anims[m] = STRAP.length;
+  return buildSheet({ key: BUNDLE_KEY, kind: 'projectile', w, h, dirs: 1, mirror: false, anims, anchor: { x: w >> 1, y: h >> 1 }, fps: 12 }, (mat, _d, f) => {
+    const img = createImage(w, h);
+    const { a, b, c } = iconColors(mat);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const ch = BALE[y][x];
+        if (ch === '.') continue;
+        const strap = ch !== 'k' && (x === STRAP[f] || x === STRAP[f] + 1);
+        setPx(img, x, y, ch === 'k' ? P.ink : strap ? (y < 3 ? T3 : y < 5 ? T2 : T1) : ch === 'a' ? a : ch === 'b' ? b : c);
+      }
+    }
+    return img;
+  });
+}
+
 function effectSheets(): SpriteSheet[] {
   const sheets: SpriteSheet[] = [
     explosionSheet('fx/explosion_small', 16, 6, 11, FIRE),
@@ -418,6 +449,7 @@ function effectSheets(): SpriteSheet[] {
     ringSheet('fx/move_marker', 12, 4, [P.brightGreen, P.leaf, P.green]),
     ringSheet('fx/attack_marker', 12, 4, [P.brightRed, P.red, P.bloodDark]),
     barrierBeamSheet(),
+    bundleSheet(),
   ];
   sheets.push(
     buildSheet({ key: 'fx/muzzle', kind: 'effect', w: 5, h: 5, dirs: 1, mirror: false, anims: { play: 2 }, anchor: { x: 2, y: 2 }, fps: 12 }, (_a, _d, f) => {

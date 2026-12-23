@@ -1,10 +1,9 @@
 // Mass Drivers (§8.5.7, §9.4, D-ECON-11). A driver on an isolated Grid fires bundles of one material at the driver that is
 // next on the way to the Main Grid (sim/drivers.ts). A bundle is an arcing projectile (combat.ts moves it): enemy Flak and
 // Point Defense shoot it down, and whoever does keeps part of its load. Drivers on the Main Grid only catch.
-import { ECON, MASS_DRIVER, MATERIALS } from '../../data/constants';
-import { structureDef } from '../../data/registry';
-import { isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
-import { driverRoutes } from '../drivers';
+import { ECON, MASS_DRIVER } from '../../data/constants';
+import { isqrt, SUB_PER_TILE } from '../../math/fixed';
+import { BUNDLE, driverRoutes, gridNeeds, pickCargo } from '../drivers';
 import { gridOf, mainGrid, satisfactionOf, type GridInfo } from '../grid';
 import { addCash, addMaterial } from '../resources';
 import { canAct } from '../status';
@@ -12,14 +11,9 @@ import { BUFFER_MILLI, storeFor } from '../store';
 import type { CargoId, Player, Projectile, Structure, World } from '../types';
 import { emit, newId, vox } from '../world';
 
-/** A full bundle: drivers fire no other. */
-const BUNDLE = MASS_DRIVER.bundle * MILLI;
 /** Milli-ticks from one to the next at full power. */
 const RELOAD = MASS_DRIVER.everySec * 20 * 1000;
 const SPEED = Math.round((MASS_DRIVER.speedTilesPerSec * SUB_PER_TILE) / 20);
-
-/** What can be sent (ties go to the first). Water stays where it is (§8.5.3). */
-const CARGO: readonly CargoId[] = [...MATERIALS.filter((m) => m !== 'water'), 'gold'];
 
 /** Gold in the buffers of an isolated Grid's drills. */
 function goldOf(g: GridInfo): number {
@@ -39,17 +33,6 @@ function takeGold(g: GridInfo, milli: number): void {
   }
 }
 
-/** What a Grid lives on itself: its generators' fuel, its crafters' inputs. */
-function needsOf(g: GridInfo): Set<string> {
-  const out = new Set<string>();
-  for (const s of g.members) {
-    if (!s.on) continue;
-    const d = structureDef(s.def);
-    for (const list of [d.fuel?.inputs, d.crafter?.inputs]) for (const m in list) out.add(m);
-  }
-  return out;
-}
-
 /** Room for `mat` where `to` stands, less what is already on its way there. */
 function roomAt(world: World, to: Structure, g: GridInfo, mat: CargoId): number {
   if (mat === 'gold' && g.main) return BUNDLE; // it turns into cash
@@ -66,18 +49,14 @@ function send(world: World, s: Structure, to: Structure): boolean {
   const dest = gridOf(world, to);
   if (!from || !dest) return false;
   const store = storeFor(world, from);
-  let needs: Set<string> | null = null;
-  let mat: CargoId | null = null;
-  let most = BUNDLE - 1;
-  for (const m of CARGO) {
-    let spare = m === 'gold' ? goldOf(from) : store.has(m);
-    if (spare <= most) continue;
-    if ((needs ??= needsOf(from)).has(m)) spare -= BUNDLE;
-    if (spare <= most || roomAt(world, to, dest, m) < BUNDLE) continue;
-    mat = m;
-    most = spare;
-  }
-  if (!mat) return false;
+  const next = pickCargo(
+    BUNDLE,
+    (m) => (m === 'gold' ? goldOf(from) : store.has(m)),
+    () => gridNeeds(from.members),
+    (m) => roomAt(world, to, dest, m) >= BUNDLE,
+  );
+  if (!next) return false;
+  const { mat } = next;
   if (mat === 'gold') takeGold(from, BUNDLE);
   else store.take(mat, BUNDLE);
   const dx = to.x - s.x;

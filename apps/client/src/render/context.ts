@@ -10,8 +10,8 @@ import { indexedTexture, rampOf, type ArtLibrary } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { ClientState } from '../game/state';
 import type { CoreBlasts, FxClock } from './blast';
-import { ringImage } from './shapes';
-import type { DitherCache, FrameCache, Swatches } from './sprites';
+import { circleOutline, ringImage } from './shapes';
+import type { DitherCache, FrameCache, SpriteLayer, Swatches } from './sprites';
 import type { ViewGeom } from './view';
 
 export interface Rect {
@@ -182,6 +182,27 @@ export class ArtKeys {
 export const RING_TEX_MAX_R = 160;
 /** Ring textures kept beyond this count are freed once unused for a while (never during the frame using them). */
 const RING_CACHE_SOFT_MAX = 64;
+
+/** A ring of any size around (cx, cy), only what lies in `box`: a cached texture, or points if it is too big for one. */
+export function drawRing(ctx: RenderCtx, layer: SpriteLayer, cx: number, cy: number, r: number, color: number, dotted: boolean, box: { x0: number; y0: number; x1: number; y1: number }): void {
+  r = Math.round(r);
+  cx = Math.round(cx);
+  cy = Math.round(cy);
+  if (r <= 0 || cx + r < box.x0 || cx - r > box.x1 || cy + r < box.y0 || cy - r > box.y1) return;
+  if (r <= RING_TEX_MAX_R) {
+    layer.tex(ctx.rings.get(r, color, dotted), cx - r, cy - r);
+    return;
+  }
+  const o = circleOutline(r);
+  const t = ctx.swatch.get(color);
+  for (let k = 0; k < o.length; k += 2) {
+    if (dotted && (k >> 1) % 2 === 1) continue;
+    const x = cx + o[k];
+    const y = cy + o[k + 1];
+    if (x < box.x0 || x > box.x1 || y < box.y0 || y > box.y1) continue;
+    layer.tex(t, x, y);
+  }
+}
 
 /** Dotted / solid circle outlines as cached textures (range rings, pings, Build Area rings). */
 export class RingCache {

@@ -276,6 +276,22 @@ function spareIn(view: ViewSnapshot, me: number): Map<number, number[]> {
   return spareMemo.links;
 }
 
+interface Footprint {
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+}
+
+/** Can this structure of yours take one more link, as far as you know (§8.5)? */
+const takesLink = (view: ViewSnapshot, me: number) => (s: StructureView) => s.links.length < (structureDef(s.def).node?.links ?? 0) || spareIn(view, me).has(s.id);
+const standsOrWill = (s: StructureView) => s.state === 'active' || s.state === 'building' || s.state === 'plan';
+
+function planRect(p: PlanSpec): Footprint {
+  const [w, h] = footprintOf(structureDef(p.def), p.rot);
+  return { tx: p.tx, ty: p.ty, w, h };
+}
+
 /**
  * Grid connectivity (§8.5) from what the client knows, the same rule as the server's `touchesGrid`: the footprint shares
  * an edge with one of your structures (standing, building or planned, not isolated), or a Power Node reaches from one to
@@ -283,17 +299,56 @@ function spareIn(view: ViewSnapshot, me: number): Map<number, number[]> {
  */
 function connectedToGrid(view: ViewSnapshot, me: number, d: StructureDef, tx: number, ty: number, w: number, h: number, pending?: readonly PlanSpec[]): boolean {
   const at = { tx, ty, w, h };
-  const takes = (s: StructureView) => s.links.length < (structureDef(s.def).node?.links ?? 0) || spareIn(view, me).has(s.id);
+  const takes = takesLink(view, me);
   for (const s of view.structures) {
-    if (!isMine(s, me) || s.flags & SF.ISOLATED || (s.state !== 'active' && s.state !== 'building' && s.state !== 'plan')) continue;
+    if (!isMine(s, me) || s.flags & SF.ISOLATED || !standsOrWill(s)) continue;
     const sd = structureDef(s.def);
     if (wiredTo(d, at, sd, s, sd.node?.range ?? 0, takes)) return true;
   }
   for (const p of pending ?? []) {
     if (!hasStructureDef(p.def)) continue;
     const pd = structureDef(p.def);
-    const [pw, ph] = footprintOf(pd, p.rot);
-    if (wiredTo(d, at, pd, { tx: p.tx, ty: p.ty, w: pw, h: ph }, pd.node?.range ?? 0, () => true)) return true;
+    if (wiredTo(d, at, pd, planRect(p), pd.node?.range ?? 0, () => true)) return true;
   }
   return false;
+}
+
+/** The id of your Main Grid (§8.5), 0 without a Core on the ground. */
+export function mainGridId(view: ViewSnapshot): number {
+  return (view.you.coreId && findStructure(view, view.you.coreId)?.gridId) || 0;
+}
+
+/**
+ * The Grid a building at (tx, ty) would be part of once all you have planned stands: your Main Grid if it gets there,
+ * else an isolated one (its id), else 0.
+ */
+export function plannedGrid(view: ViewSnapshot, me: number, def: string, tx: number, ty: number, pending: readonly PlanSpec[] = [], rot = 0): number {
+  const main = mainGridId(view);
+  const takes = takesLink(view, me);
+  const mine = view.structures.filter((s) => isMine(s, me) && standsOrWill(s));
+  const plans = pending.filter((p) => hasStructureDef(p.def));
+  const met = new Set<StructureView | PlanSpec>();
+  const todo = [{ def, at: planRect({ def, tx, ty, rot }) }];
+  let grid = 0;
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    const { at } = next;
+    const d = structureDef(next.def);
+    for (const s of mine) {
+      if (met.has(s)) continue;
+      const sd = structureDef(s.def);
+      if (!wiredTo(d, at, sd, s, sd.node?.range ?? 0, takes)) continue;
+      met.add(s);
+      if (!s.gridId) todo.push({ def: s.def, at: s });
+      else if (s.gridId === main) return main;
+      else grid ||= s.gridId;
+    }
+    for (const p of plans) {
+      if (met.has(p)) continue;
+      const pd = structureDef(p.def);
+      if (!wiredTo(d, at, pd, planRect(p), pd.node?.range ?? 0, () => true)) continue;
+      met.add(p);
+      todo.push({ def: p.def, at: planRect(p) });
+    }
+  }
+  return grid;
 }

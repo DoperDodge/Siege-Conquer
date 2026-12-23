@@ -3,7 +3,8 @@
 // `layer` (over everything else: projectiles, beams, explosions, sparks, particles).
 //
 //  - Projectiles: the weapon's projectile sheet (art/effects.ts projectileKey) at the interpolated position,
-//    lifted by its arc height over a 1-px ground shadow; 16-direction sheets use the flight direction.
+//    lifted by its arc height over a 1-px ground shadow; 16-direction sheets use the flight direction. A Mass
+//    Driver's bundle (§8.5.7) is a rolling bale in its material's colours with a strap in its owner's.
 //  - Fire events (id = weapon id): a muzzle flash at the shooter toward the target; instant (hitscan) weapons also
 //    draw a short tracer / laser / zap line and a hit spark at the target. Rail beams, chain lightning and
 //    point-defense intercepts are short-lived 1-px lines. Air weapons start at their sprite altitude.
@@ -31,7 +32,7 @@
 //    screen shake doesn't.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
 import { PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, type DamageType, type WeaponDef } from '@fallpoint/shared';
-import { CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
+import { BUNDLE_KEY, CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, bundleCargo, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
 import { SF, UF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
@@ -383,7 +384,7 @@ export class EffectsLayer {
   private sparkMs = 0;
   private smokeMs = 0;
   private mendMs = 0;
-  private readonly projKeys = new Map<string, string>();
+  private readonly projArt = new Map<string, { key: string; anim: string; bundle: boolean }>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
   /** This frame's time on the effects' clock (ms, RenderCtx.fx). */
@@ -655,10 +656,36 @@ export class EffectsLayer {
           this.addLine(x, y, x2, y2, now, 180, P.white, P.sky, false);
           this.burst(x2, y2, 4, SHIELD, 50, 250);
           break;
-        case 'intercept':
-          this.addLine(x, y, x2, y2, now, 90, P.white, P.brightRed, false);
-          this.fx(ctx, 'fx/explosion_air', x2, y2, now);
+        case 'intercept': {
+          const up = this.shotHeight(ctx, ev.x2 ?? ev.x, ev.y2 ?? ev.y);
+          this.addLine(x, y, x2, y2 - up, now, 90, P.white, P.brightRed, false);
+          this.fx(ctx, 'fx/explosion_air', x2, y2 - up, now);
           break;
+        }
+        // ---- Mass Driver bundles (§8.5.7)
+        case 'bundle_out':
+          this.fx(ctx, 'fx/smoke', x, y - 6, now);
+          this.burst(x, y - 8, 8, SHIELD, 40, 300, 0, 40);
+          break;
+        case 'bundle_in':
+          this.burst(x, y - 6, 8, GOLD, 26, 500, -20, 15);
+          break;
+        case 'bundle_crash':
+          this.burst(x, y, 12, DUST, 45, 500, 60);
+          this.burst(x, y, 6, DEBRIS, 50, 700, 160, 15);
+          break;
+        case 'bundle_down': {
+          const up = this.shotHeight(ctx, ev.x, ev.y);
+          this.fx(ctx, 'fx/explosion_air', x, y - up, now);
+          this.burst(x, y - up, 10, DEBRIS, 45, 600, 90);
+          break;
+        }
+        case 'flak_burst': {
+          const up = this.shotHeight(ctx, ev.x, ev.y);
+          this.fx(ctx, 'fx/hit_spark', x, y - up, now);
+          this.burst(x, y - up, 4, SMOKE, 25, 350);
+          break;
+        }
         case 'death':
           this.onDeath(ctx, ev.x, ev.y, ev.owner ?? -1, r, x, y);
           break;
@@ -821,6 +848,20 @@ export class EffectsLayer {
     }
   }
 
+  /** How high (px) the shot was that something just happened to at (sx, sy) sub-units: the nearest one within two tiles. */
+  private shotHeight(ctx: RenderCtx, sx: number, sy: number): number {
+    let up = 0;
+    let best = 2 * PX_PER_TILE * SUB_PER_PX;
+    // It may be gone from the newest snapshot already.
+    for (const v of [ctx.client.view, ctx.client.prevView]) {
+      for (const pr of v?.projectiles ?? []) {
+        const d = Math.abs(pr.x - sx) + Math.abs(pr.y - sy);
+        if (d < best) [best, up] = [d, pr.arcH];
+      }
+    }
+    return up;
+  }
+
   private onFire(ctx: RenderCtx, w: WeaponDef, x0: number, y0: number, x1: number, y1: number): void {
     const now = this.clock;
     const lift = this.weaponLift(ctx, w.id);
@@ -962,14 +1003,15 @@ export class EffectsLayer {
     lineRuns(x0, y0, x1, y1, this.run, dash, phase);
   }
 
-  private projectileKey(id: string): string {
-    let k = this.projKeys.get(id);
-    if (k === undefined) {
+  private projectileArt(id: string): { key: string; anim: string; bundle: boolean } {
+    let a = this.projArt.get(id);
+    if (!a) {
+      const cargo = bundleCargo(id);
       const w = weaponById(id);
-      k = w ? projectileKey(w) : 'fx/proj/bullet';
-      this.projKeys.set(id, k);
+      a = cargo ? { key: BUNDLE_KEY, anim: cargo, bundle: true } : { key: w ? projectileKey(w) : 'fx/proj/bullet', anim: 'fly', bundle: false };
+      this.projArt.set(id, a);
     }
-    return k;
+    return a;
   }
 
   /** Ingest this frame's events, advance particles and draw everything (beams: the entity pass's beam list). */
@@ -1055,11 +1097,14 @@ export class EffectsLayer {
       const p = this.pos;
       for (const pr of view.projectiles) {
         if (!ctx.client.interpolatedProjectilePos(pr.id, ctx.now, p)) continue;
-        if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 32) continue;
-        const key = this.projectileKey(pr.weapon);
-        const n = ctx.frames.frames(key, 'fly') || 1;
-        const f = ctx.frames.get(key, 'fly', pr.dir, loopFrame(n, 12, now, phaseOf(pr.id)), null);
-        if (pr.arcH > 0) layer.tex(ctx.swatch.get(P.night), Math.round(p.x), Math.round(p.y), 1, 1);
+        if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 32 + pr.arcH) continue;
+        const { key, anim, bundle } = this.projectileArt(pr.weapon);
+        const n = ctx.frames.frames(key, anim) || 1;
+        const f = ctx.frames.get(key, anim, bundle ? 0 : pr.dir, loopFrame(n, 12, now, phaseOf(pr.id)), bundle ? ctx.ramp(pr.owner) : null);
+        if (bundle) {
+          layer.tex(ctx.swatch.get(P.night), Math.round(p.x) - 3, Math.round(p.y), 6, 1);
+          layer.tex(ctx.swatch.get(P.night), Math.round(p.x) - 2, Math.round(p.y) + 1, 4, 1);
+        } else if (pr.arcH > 0) layer.tex(ctx.swatch.get(P.night), Math.round(p.x), Math.round(p.y), 1, 1);
         if (f) layer.frame(f, p.x, p.y - pr.arcH);
       }
     }

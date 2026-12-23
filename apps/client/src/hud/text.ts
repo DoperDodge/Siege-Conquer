@@ -65,6 +65,13 @@ export interface TextSegment {
   color: number;
 }
 
+/** fitWidth for a line in several colours: the piece at the edge ends in '.', the ones beyond it are left out. */
+export function fitSegments(segments: readonly TextSegment[], maxW: number, font: FontId = 'body'): TextSegment[] {
+  const line = fitWidth(segments.map((s) => s.text).join(''), maxW, font);
+  let at = 0;
+  return segments.map((s) => ({ text: line.slice(at, (at += s.text.length)), color: s.color })).filter((s) => s.text);
+}
+
 export type Align = 'left' | 'center' | 'right';
 
 export interface PixelTextOptions {

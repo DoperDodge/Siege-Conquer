@@ -3,11 +3,25 @@
 import { DEFENSES, PX_PER_TILE, structureDef } from '@fallpoint/shared';
 import { footprintOf } from '@fallpoint/shared/net/index';
 import { isEmitterDef } from './barriers';
+import type { PlacementState } from './state';
 
 /** Top-left tile of a footprint centred on a world point (world px). */
 export function placementOrigin(defId: string, rot: number, wx: number, wy: number): { tx: number; ty: number } {
   const [w, h] = footprintOf(structureDef(defId), rot);
   return { tx: Math.round(wx / PX_PER_TILE - w / 2), ty: Math.round(wy / PX_PER_TILE - h / 2) };
+}
+
+/**
+ * The building being placed whose reach is shown (turret range, a Core Tower's ring, a Mass Driver's shots): the one under
+ * the cursor; on phones, where nothing hovers, the newest plan that waits for ✓.
+ */
+export function reachOf(pl: PlacementState): { def: string; tx: number; ty: number; w: number; h: number } | null {
+  const p = pl.linePreview[0] ?? pl.preview;
+  if (p) return p;
+  const g = pl.ghosts[pl.ghosts.length - 1];
+  if (!g) return null;
+  const [w, h] = footprintOf(structureDef(g.def), g.rot);
+  return { def: g.def, tx: g.tx, ty: g.ty, w, h };
 }
 
 /** Can this def rotate (4 pre-drawn orientations, §9.1 factories' exit side)? */

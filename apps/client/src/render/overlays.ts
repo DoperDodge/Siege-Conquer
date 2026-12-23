@@ -4,7 +4,8 @@
 //     the Build Area edge from the server's buildable bitset, Core / Core Tower build rings; with O also Power Node
 //     coverage rings, isolated structures blinking amber and unpowered ones blinking red.
 //  2. Grid links (§8.5 item 8): 1-px laser lines between linked structures; on your Main Grid, palette-cycling
-//     flow pixels travel toward your Core.
+//     flow pixels travel toward your Core. Where your Mass Drivers fire: dashes that run from sender to catcher, with
+//     the Grid overlay on, for the driver selected or pointed at, and while one is being placed (§8.5.7).
 //  3. Plans (dashed footprints), placement preview (§9.1: dithered structure + footprint tiles white = OK,
 //     red = blocked, yellow = valid but off-Grid), turret range / tower ring of the previewed def, and the phone's
 //     pending plan ghosts (§17.4).
@@ -13,19 +14,21 @@
 //  6. Selection brackets (relation colors) and 1-px health bars only when selected, hovered or damaged (§19.3);
 //     construction shows a progress bar instead.
 //  7. Move / attack markers (instant feedback, §21.7), pings (local and Locator), the box-select rectangle.
-import { CORE_RADIUS_TIER_MULT, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
+import { CORE_RADIUS_TIER_MULT, MASS_DRIVER, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { BARRIER_BEAM, barrierBeamFrame } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { PLACE_BLOCKED, PLACE_NO_GRID, SF } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { fencePreview } from '../game/barriers';
+import { isDriverDef, shownDriverLines } from '../game/drivers';
+import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { healthColor, healthFill } from './anim';
 import { beamClock, beamPieces } from './barriers';
-import { RING_TEX_MAX_R, type Mark, type RenderCtx } from './context';
+import { drawRing, type Mark, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
-import { circleOutline, lineRuns, reachOutline } from './shapes';
+import { lineRuns, reachOutline } from './shapes';
 import { SpriteLayer } from './sprites';
 
 // ------------------------------------------------------------------------------------------ pure helpers
@@ -193,27 +196,9 @@ export class OverlayLayer {
     this.line(x, y + h - 1, x, y, color, 2, phase);
   }
 
-  /** Circle outline (dotted = every other pixel); textures up to RING_TEX_MAX_R, culled points beyond. */
+  /** Circle outline (dotted = every other pixel). */
   private ring(cx: number, cy: number, r: number, color: number, dotted: boolean): void {
-    const ctx = this.ctx!;
-    const c = ctx.cull;
-    r = Math.round(r);
-    cx = Math.round(cx);
-    cy = Math.round(cy);
-    if (r <= 0 || cx + r < c.x0 || cx - r > c.x1 || cy + r < c.y0 || cy - r > c.y1) return;
-    if (r <= RING_TEX_MAX_R) {
-      this.layer.tex(ctx.rings.get(r, color, dotted), cx - r, cy - r);
-      return;
-    }
-    const o = circleOutline(r);
-    const t = ctx.swatch.get(color);
-    for (let k = 0; k < o.length; k += 2) {
-      if (dotted && (k >> 1) % 2 === 1) continue;
-      const x = cx + o[k];
-      const y = cy + o[k + 1];
-      if (x < c.x0 || x > c.x1 || y < c.y0 || y > c.y1) continue;
-      this.layer.tex(t, x, y);
-    }
+    drawRing(this.ctx!, this.layer, cx, cy, r, color, dotted, this.ctx!.cull);
   }
 
   /** What a turret reaches (dotted): everything within r px of its footprint's edge (D-COMBAT-13). */
@@ -265,6 +250,7 @@ export class OverlayLayer {
       const showArea = st.overlays.grid || st.placement !== null;
       if (showArea) this.drawBuildArea(ctx, st.overlays.grid);
       this.drawLinks(ctx);
+      this.drawDrivers(ctx);
       this.drawPlans(ctx);
       this.drawPlacement(ctx);
       this.drawRanges(ctx);
@@ -367,6 +353,17 @@ export class OverlayLayer {
     }
   }
 
+  /** Where your Mass Drivers fire; from a lone new one, how far it reaches towards your Core. */
+  private drawDrivers(ctx: RenderCtx): void {
+    const run = -Math.floor(ctx.now / 60);
+    for (const l of shownDriverLines(ctx.client, ctx.st)) {
+      if (!ctxSegmentVisible(ctx, l.x0, l.y0, l.x1, l.y1)) continue;
+      const fresh = l.ids.some((id) => id < 0);
+      if (l.link) this.line(l.x0, l.y0, l.x1, l.y1, fresh ? P.foam : ctx.ramp(ctx.client.me).indices[3], 4, run);
+      else this.line(l.x0, l.y0, l.x1, l.y1, P.mist, 2);
+    }
+  }
+
   private drawPlans(ctx: RenderCtx): void {
     const { client, now } = ctx;
     const phase = Math.floor(now / 120);
@@ -411,18 +408,17 @@ export class OverlayLayer {
           this.layer.tex(this.tileFrames[t === PLACE_BLOCKED ? 1 : t === PLACE_NO_GRID ? 2 : 0], x + k * PX_PER_TILE, y + j * PX_PER_TILE);
         }
       }
-      if (i === 0 && hasStructureDef(pv.def)) {
-        // What the previewed def will reach: turret range, Core Tower build ring.
-        const d = structureDef(pv.def);
-        const cx = x + (pv.w * PX_PER_TILE) / 2;
-        const cy = y + (pv.h * PX_PER_TILE) / 2;
-        if (d.turret) this.reach(x, y, pv.w * PX_PER_TILE, pv.h * PX_PER_TILE, d.turret.range * PX_PER_TILE, P.mist);
-        if (d.buildArea) {
-          const view = client.view!;
-          const coreR = client.info!.coreRadius * (CORE_RADIUS_TIER_MULT[view.you.coreTier] ?? 1) * PX_PER_TILE;
-          this.ring(cx, cy, coreR * d.buildArea.radiusMult, P.aquaLight, true);
-        }
+    }
+    const far = reachOf(pl);
+    if (far && hasStructureDef(far.def)) {
+      const d = structureDef(far.def);
+      const [x, y, w, h] = [far.tx * PX_PER_TILE, far.ty * PX_PER_TILE, far.w * PX_PER_TILE, far.h * PX_PER_TILE];
+      if (d.turret) this.reach(x, y, w, h, d.turret.range * PX_PER_TILE, P.mist);
+      if (d.buildArea) {
+        const coreR = client.info!.coreRadius * (CORE_RADIUS_TIER_MULT[client.view!.you.coreTier] ?? 1) * PX_PER_TILE;
+        this.ring(x + w / 2, y + h / 2, coreR * d.buildArea.radiusMult, P.aquaLight, true);
       }
+      if (isDriverDef(far.def)) this.ring(x + w / 2, y + h / 2, MASS_DRIVER.range * PX_PER_TILE, P.mist, true);
     }
     // Energy Barrier emitters: the beams they would hold, or how far from a lone one a second may stand (§10.1).
     for (const l of fencePreview(client, pl)) {

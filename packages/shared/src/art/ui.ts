@@ -94,6 +94,11 @@ const ICONS: Record<string, { t: string; a: number; b: number; c: number; d?: nu
   rank3: { t: 'rank3', a: P.paleYellow, b: P.yellow, c: P.amber },
 };
 
+/** Highlight, base and shade of an icon: things that stand for the same (a material in the world) use its colours. */
+export function iconColors(name: string): { a: number; b: number; c: number } {
+  return ICONS[name];
+}
+
 /** Procedurally drawn icons (shapes that don't suit 8×8 string art). */
 const PROC_ICONS: Record<string, (img: IndexedImage) => void> = {
   hold_fire: (img) => {
