@@ -1,7 +1,7 @@
 // System 3 (§21.3): economy. Grids (grid.ts), power balance → satisfaction (§8.7), batteries, extraction
 // (drills, pumps, tappers, extractors → Bank on the Main Grid, Depots / internal buffers when isolated, flush
 // 50/s on reconnect, §8.5), crafting (§8.6), Core stipend (§8.2), Derricks, storage caps, gold vein regrowth
-// (§8.3), Harvesters (harvest.ts), Exchange trades (§8.8).
+// (§8.3), Mass Drivers (massdriver.ts), Harvesters (harvest.ts), Exchange trades (§8.8).
 // Command handlers: exchange (and harvest, in harvest.ts).
 
 import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, MATERIAL_VALUE } from '../../data/constants';
@@ -9,125 +9,20 @@ import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { MaterialId, StructureDef } from '../../data/types';
 import { MILLI } from '../../math/fixed';
-import { allGrids, ensureGrids, mainGrid, type GridInfo } from '../grid';
+import { allGrids, ensureGrids, mainGrid } from '../grid';
 import { adjacentRubberTrees } from '../placerules';
 import { addCash, addMaterial } from '../resources';
+import { BUFFER_MILLI, storeFor, type Store } from '../store';
 import { modifyIncome, modifyStat } from '../traits';
-import type { Player, Structure, World } from '../types';
+import type { Structure, World } from '../types';
 import { vox } from '../world';
 import { defineCommand } from './apply';
 import { harvesters } from './harvest';
+import { massDrivers } from './massdriver';
 
 const PPM = 1_000_000;
-/** Internal buffer of an extractor/crafter on an isolated Grid with no Depot (milli, §8.5). */
-const BUFFER_MILLI = ECON.isolatedBuffer * MILLI;
 /** Reconnected local storage flushes into the Bank at 50 items/s per structure (§8.5). */
 const FLUSH_PER_TICK = Math.round((ECON.flushRatePerSec * MILLI) / 20);
-
-// ------------------------------------------------------------------------------------------ storage
-/** A Grid's material store: the Bank for the Main Grid; Depots / Water Tanks / buffers for an isolated Grid. */
-export interface Store {
-  main: boolean;
-  /** Milli available. */
-  has(mat: MaterialId): number;
-  /** Take exactly `milli` (false and nothing taken if short). */
-  take(mat: MaterialId, milli: number): boolean;
-  /** Room for `mat` (milli), counting `src`'s own buffer when the Grid has no Depot. */
-  room(mat: MaterialId, src: Structure): number;
-  /** Store up to `milli` produced by `src` (income modifiers apply to 'extractor'); returns milli stored. */
-  put(mat: MaterialId, milli: number, src: Structure, source: 'extractor' | 'craft'): number;
-}
-
-const capOf = (p: Player, mat: MaterialId) => (mat === 'water' ? p.waterCap : p.storageCap);
-
-function bankStore(world: World, p: Player): Store {
-  return {
-    main: true,
-    has: (m) => p.materials[m],
-    take: (m, v) => {
-      if (p.materials[m] < v) return false;
-      p.materials[m] -= v;
-      return true;
-    },
-    room: (m) => Math.max(0, capOf(p, m) - p.materials[m]),
-    put: (m, v, _src, source) => addMaterial(world, p, m, v, source),
-  };
-}
-
-function holderCap(s: Structure, mat: MaterialId): number {
-  const d = structureDef(s.def);
-  if (mat === 'water') return d.waterStorage ? d.waterStorage * MILLI : 0;
-  return d.storage ? ECON.depotStorage * MILLI : 0;
-}
-
-function localStore(world: World, g: GridInfo): Store {
-  const p = world.players[g.owner];
-  const holders = (mat: MaterialId) => (mat === 'water' ? g.tanks : g.depots);
-  const total = (m: MaterialId) => {
-    let t = 0;
-    for (const s of g.members) t += s.buffer[m] ?? 0;
-    return t;
-  };
-  const room = (m: MaterialId, src: Structure) => {
-    const hs = holders(m);
-    if (!hs.length) return Math.max(0, BUFFER_MILLI - (src.buffer[m] ?? 0));
-    let r = 0;
-    for (const s of hs) r += Math.max(0, holderCap(s, m) - (s.buffer[m] ?? 0));
-    return r;
-  };
-  return {
-    main: false,
-    has: total,
-    take: (m, v) => {
-      if (total(m) < v) return false;
-      // Depots / tanks first, then other members' buffers, in id order.
-      let left = v;
-      for (const pass of [holders(m), g.members]) {
-        for (const s of pass) {
-          const have = s.buffer[m] ?? 0;
-          if (!have) continue;
-          const k = Math.min(have, left);
-          if (have - k > 0) s.buffer[m] = have - k;
-          else delete s.buffer[m];
-          left -= k;
-          if (!left) return true;
-        }
-      }
-      return true;
-    },
-    room,
-    put: (m, v, src, source) => {
-      // Income modifiers apply when produced, not when flushed (D-ECON-7).
-      const amount = source === 'extractor' ? modifyIncome(world, p, v, 'extractor') : v;
-      let left = Math.min(amount, room(m, src));
-      const stored = left;
-      const hs = holders(m);
-      if (!hs.length) {
-        if (left > 0) src.buffer[m] = (src.buffer[m] ?? 0) + left;
-      } else {
-        for (const s of hs) {
-          const k = Math.min(Math.max(0, holderCap(s, m) - (s.buffer[m] ?? 0)), left);
-          if (k > 0) s.buffer[m] = (s.buffer[m] ?? 0) + k;
-          left -= k;
-          if (!left) break;
-        }
-      }
-      if (source === 'extractor') p.stats.materialsEarned += stored;
-      return stored;
-    },
-  };
-}
-
-function storeFor(world: World, g: GridInfo): Store {
-  return g.main ? bankStore(world, world.players[g.owner]) : localStore(world, g);
-}
-
-/** The store of a structure's Grid (the Bank if it is the Main Grid). */
-export function storeOf(world: World, s: Structure): Store | null {
-  if (!s.gridId || s.owner < 0) return null;
-  const g = ensureGrids(world).grids.get(s.gridId);
-  return g ? storeFor(world, g) : null;
-}
 
 // ------------------------------------------------------------------------------------------ power (§8.7)
 /** Map wind (PU/s per turbine): the midpoint of the map's range (D-ECON-4). */
@@ -502,6 +397,7 @@ export function economy(world: World): void {
   ensureGrids(world);
   storageCaps(world);
   power(world);
+  const drivers: Structure[] = [];
   for (const g of allGrids(world).values()) {
     const store = storeFor(world, g);
     // Crafters by priority (High first) so they get scarce inputs first (§8.5).
@@ -511,10 +407,12 @@ export function economy(world: World): void {
       if (d.extractor) {
         if (s.on) extract(world, s, d, store);
       } else if (d.crafter) crafters.push(s);
+      else if (d.flags?.includes('massDriver')) drivers.push(s);
     }
     if (crafters.length > 1) crafters.sort((a, b) => b.priority - a.priority || a.id - b.id);
     for (const s of crafters) craft(world, s, structureDef(s.def), store);
   }
+  massDrivers(world, drivers);
   flush(world);
   stipendAndDerricks(world);
   harvesters(world);

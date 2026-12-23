@@ -67,7 +67,8 @@ describe('MatchCore interest management', () => {
         stats.ghosts++;
       }
       for (const pr of v.projectiles) {
-        expect(subVisibleTo(w, team, pr.x, pr.y), `projectile ${pr.id} in fog`).toBe(true);
+        const ownBundle = pr.weapon.startsWith('bundle_') && w.players[pr.owner].team === team;
+        expect(ownBundle || subVisibleTo(w, team, pr.x, pr.y), `projectile ${pr.id} in fog`).toBe(true);
         stats.projectiles++;
       }
       for (const pk of v.pickups) {

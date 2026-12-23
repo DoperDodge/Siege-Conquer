@@ -20,13 +20,13 @@ import { CORE_RADIUS, CORE_RADIUS_WORLDSCAR, CORE_TIERS, ECON, MATERIALS } from 
 import '../data/maps';
 import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef } from '../data/registry';
 import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
-import { SUB_PER_TILE } from '../math/fixed';
+import { MILLI, SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
 import { beams, beamTileAt } from '../sim/beams';
 import type { LobbySettings } from '../sim/settings';
-import { mainGridPower } from '../sim/grid';
+import { allGrids, mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
-import type { MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
+import type { CargoId, MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
 import { canSee, shownVeils, teamFogStates, tileVisible } from '../sim/visibility';
@@ -38,7 +38,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 11;
+export const VIEW_VERSION = 12;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -274,9 +274,11 @@ export interface GhostView {
   stale: boolean;
 }
 
+/** (Where a shot will land isn't in here: nobody but the shooter should know.) */
 export interface ProjectileView {
   id: number;
   owner: number;
+  /** Weapon id, or 'bundle_<material>' for a Mass Driver's bundle (§8.5.7). */
   weapon: string;
   x: number;
   y: number;
@@ -284,8 +286,6 @@ export interface ProjectileView {
   dir: number;
   /** Arc height in native px (0 for straight shots). */
   arcH: number;
-  tx: number;
-  ty: number;
 }
 
 export interface PickupView {
@@ -443,6 +443,8 @@ export interface PrivateState {
   veils: { owner: number; x: number; y: number }[];
   /** Energy Barrier beams (§10.1): every stretch your team has in view. */
   beams: BeamView[];
+  /** What your isolated Grids hold (§8.5.3); empty ones aren't listed. */
+  outposts: OutpostView[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
   /** Core Relaunch under way (§13.8): stage, when it ends, how long it lasts in all (ticks), landing top-left tile. */
   relaunch: { stage: 'prep' | 'flight'; untilTick: number; ticks: number; tx: number; ty: number } | null;
@@ -478,6 +480,12 @@ export interface BeamView {
   since: number;
 }
 export const BEAM_FRESH_TICKS = 20;
+
+export interface OutpostView {
+  gridId: number;
+  /** Whole items in its Depots, Water Tanks and buffers. */
+  items: Partial<Record<CargoId, number>>;
+}
 
 export interface DropView {
   /** Drop phase: the tick the picks resolve; landing: the touchdown tick. */
@@ -760,16 +768,17 @@ export function buildView(world: World, pid: number, state: ViewerState = create
   // The world stops the moment the match is over: shots in the air would hang there, so they go.
   const projectiles: ProjectileView[] = [];
   for (const pr of over ? NO_PROJECTILES : world.projectiles) {
-    if (!subVisible(world, team, pr.x, pr.y)) continue;
+    // A Mass Driver's bundle is tracked by its own side all the way (§8.5.7); it sees nothing itself.
+    if (!subVisible(world, team, pr.x, pr.y) && !(pr.cargo && world.players[pr.owner]?.team === team)) continue;
     const dir = dir16(atan2Int(pr.ty - pr.sy, pr.tx - pr.sx));
     let arcH = 0;
     if (pr.arc && pr.totalTicks > 0) {
-      // Parabola peaking at 1/4 of the flight distance (in px), integer math is fine client-side.
+      // Parabola peaking at 1/4 of the flight distance (in px), integer math is fine client-side. Bundles fly far and flat.
       const t = 1 - pr.ttl / pr.totalTicks;
-      const distPx = Math.abs(pr.tx - pr.sx) + Math.abs(pr.ty - pr.sy);
-      arcH = Math.round(((distPx / 256) * 0.25) * 4 * t * (1 - t));
+      const peak = (Math.abs(pr.tx - pr.sx) + Math.abs(pr.ty - pr.sy)) / 256 / 4;
+      arcH = Math.round((pr.cargo ? Math.min(BUNDLE_ARC_PX, peak) : peak) * 4 * t * (1 - t));
     }
-    projectiles.push({ id: pr.id, owner: pr.owner, weapon: pr.weapon, x: pr.x, y: pr.y, dir, arcH, tx: pr.tx, ty: pr.ty });
+    projectiles.push({ id: pr.id, owner: pr.owner, weapon: pr.weapon, x: pr.x, y: pr.y, dir, arcH });
   }
   const pickups: PickupView[] = [];
   for (const pk of world.pickups.values()) {
@@ -957,6 +966,8 @@ function hasAny(r: Partial<Record<string, number>>): boolean {
 
 const NO_LINKS: number[] = [];
 const NO_PROJECTILES: World['projectiles'] = [];
+/** How high a Mass Driver's bundle climbs, at most (native px). */
+const BUNDLE_ARC_PX = 40;
 
 function structureView(world: World, pid: number, team: number, p: Player, s: Structure, visible: Set<number>, mainGrid: number): StructureView {
   const own = s.owner === pid;
@@ -1286,6 +1297,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     smoke: world.smokeMarkers.map((m) => ({ x: m.x, y: m.y, untilTick: m.untilTick })),
     veils: shownVeils(world, p.team),
     beams: shownBeams(world, state.scratch),
+    outposts: outposts(world, p.id),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     relaunch: p.relaunch ? { stage: p.relaunch.stage, untilTick: p.relaunch.untilTick, ticks: relaunchStageTicks(p.relaunch.stage, p.relaunch.emergency), tx: p.relaunch.tx, ty: p.relaunch.ty } : null,
     relaunchReadyTick: p.relaunchReadyTick,
@@ -1300,6 +1312,23 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     summary: world.phase === 'ended' ? summaryOf(world) : null,
     spectate: null,
   };
+}
+
+function outposts(world: World, pid: number): OutpostView[] {
+  const out: OutpostView[] = [];
+  for (const g of allGrids(world).values()) {
+    if (g.main || g.owner !== pid) continue;
+    const milli: Partial<Record<CargoId, number>> = {};
+    const add = (m: CargoId, v: number) => (milli[m] = (milli[m] ?? 0) + v);
+    for (const s of g.members) {
+      for (const m in s.buffer) add(m as MaterialId, s.buffer[m as MaterialId] ?? 0);
+      if (s.fx.goldBuf) add('gold', s.fx.goldBuf);
+    }
+    const items: OutpostView['items'] = {};
+    for (const m in milli) if (milli[m as CargoId]! >= MILLI) items[m as CargoId] = Math.floor(milli[m as CargoId]! / MILLI);
+    if (Object.keys(items).length) out.push({ gridId: g.id, items });
+  }
+  return out;
 }
 
 /**

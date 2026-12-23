@@ -201,6 +201,57 @@ describe('buildView', () => {
     expect(me.you.exile).toBeNull();
   });
 
+  it("shows a Mass Driver's bundle to its own side all the way, to others where they see it, and never where it goes (§8.5.7)", () => {
+    const sim = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] });
+    const w = sim.world;
+    w.players[2].team = 0;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    placeBuilt(w, 'mass_driver', 0, 64, 60); // beside the Core
+    const from = placeBuilt(w, 'mass_driver', 0, 110, 60);
+    placeBuilt(w, 'geothermal_tap', 0, 113, 60);
+    placeBuilt(w, 'depot', 0, 110, 63).buffer.titanium = 40_000;
+    const events = sim.step();
+    run(sim, 40);
+    const [pr] = w.projectiles;
+    const seen = (pid: number) => buildView(w, pid, createViewerState(w, pid)).projectiles;
+    expect(tileVisible(w, 0, Math.floor(pr.y / SUB_PER_TILE) * w.map.width + Math.floor(pr.x / SUB_PER_TILE))).toBe(false);
+    expect(seen(0)).toEqual([{ id: pr.id, owner: 0, weapon: 'bundle_titanium', x: pr.x, y: pr.y, dir: 8, arcH: expect.any(Number) }]);
+    expect(seen(0)[0].arcH).toBeGreaterThan(20);
+    expect(seen(2)).toEqual(seen(0));
+    expect(seen(1)).toEqual([]);
+    const scout = spawnUnit(w, 'rifleman', 1, 0, 0);
+    scout.fx.scripted = true;
+    placeUnit(scout, Math.floor(pr.x / SUB_PER_TILE), 64);
+    see(w);
+    expect(seen(1)).toEqual(seen(0));
+    // Whoever watches the outpost learns that it fires, not at what.
+    const out = events.find((e) => e.t === 'fx' && e.id === 'bundle_out');
+    expect(out).toEqual({ t: 'fx', id: 'bundle_out', x: from.x, y: from.y, owner: 0 });
+  });
+
+  it('tells you, and only you, what your isolated Grids hold (§8.5.3)', () => {
+    const sim = testSim();
+    const w = sim.world;
+    for (const p of w.players) benchCommander(w, p.id);
+    const outposts = (pid: number) => buildView(w, pid, createViewerState(w, pid)).you.outposts;
+    const home = placeBuilt(w, 'depot', 0, 64, 60); // beside the Core
+    const depot = placeBuilt(w, 'depot', 0, 110, 63);
+    const drill = placeBuilt(w, 'mechanical_drill', 0, 112, 63);
+    placeBuilt(w, 'depot', 0, 130, 63); // empty
+    run(sim, 1);
+    expect(outposts(0)).toEqual([]);
+    depot.buffer = { iron: 120_000, copper: 900 };
+    drill.buffer = { iron: 1_500 };
+    drill.fx.goldBuf = 30_999;
+    expect(depot.gridId).toBe(drill.gridId);
+    expect(home.gridId).not.toBe(depot.gridId);
+    expect(outposts(0)).toEqual([{ gridId: depot.gridId, items: { iron: 121, gold: 30 } }]);
+    expect(outposts(1)).toEqual([]);
+    const v = buildView(w, 0, createViewerState(w, 0));
+    expect(new SnapshotDecoder().decode(new SnapshotEncoder().encode(v, 0).bytes).view.you.outposts).toEqual(v.you.outposts);
+  });
+
   it('shows an Energy Barrier beam as far as the team sees its tiles, and not a tile more (§10.1, D-CLIENT-42)', () => {
     const sim = testSim();
     const w = sim.world;

@@ -18,12 +18,13 @@ import { mainSatisfaction, satisfactionOf } from '../grid';
 import { healBase, mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, statusTick } from '../status';
+import { storeOf } from '../store';
 import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, overBarriers, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
 import { modifyStat } from '../traits';
 import type { Entity, Projectile, Structure, Unit, World } from '../types';
 import { rankDamagePct } from '../veterancy';
 import { areEnemies, emit, getEntity, newId, pvpAllowed, teamOf, vox } from '../world';
-import { storeOf } from './economy';
+import { bundleDown, landBundle } from './massdriver';
 
 const PPM = 1_000_000;
 const MT = 1000; // milli-ticks per tick
@@ -387,6 +388,20 @@ function rateOf(sat: number): number {
   return Math.floor(sat / MT);
 }
 
+/** The nearest enemy Mass Driver bundle (§8.5.7) that `reach` says is close enough. */
+function nearestBundle(world: World, s: Structure, reach: (pr: Projectile) => boolean): Projectile | null {
+  let best: Projectile | null = null;
+  let bd = 0;
+  for (const pr of world.projectiles) {
+    if (!pr.cargo || pr.hp <= 0 || !areEnemies(world, s.owner, pr.owner) || !pvpAllowed(world, s.owner, pr.owner)) continue;
+    const d2 = (pr.x - s.x) ** 2 + (pr.y - s.y) ** 2;
+    if ((best && d2 >= bd) || !reach(pr)) continue;
+    best = pr;
+    bd = d2;
+  }
+  return best;
+}
+
 function turretTick(world: World, s: Structure, d: StructureDef): void {
   const w = d.turret!;
   const sat = s.owner >= 0 && !s.derelict ? satisfactionOf(world, s) : 0;
@@ -409,34 +424,47 @@ function turretTick(world: World, s: Structure, d: StructureDef): void {
     t = findTarget(world, s, s.x, s.y, r, s.targeting, (e) => weaponCanHit(w, e) && inWeaponRange(world, s, w, e));
     s.targetId = t ? t.id : 0;
   }
+  // Flak with nothing else to do shoots Mass Driver bundles down (§8.5.7).
+  const bundle = !t && w.damageType === 'flak' ? nearestBundle(world, s, (pr) => pointInWeaponRange(world, s, w, pr.x, pr.y)) : null;
+  if (bundle) s.targetId = bundle.id;
+  const at = t ?? bundle;
   let rate = rateOf(sat);
   // Coolant: 0.5 water/s from the Grid while engaged → +30% fire rate (§10.2).
-  if (t && s.coolant) {
+  if (at && s.coolant) {
     const st = storeOf(world, s);
     if (st && st.take('water', DEFENSES.coolantWaterPerTick)) rate = Math.floor((rate * DEFENSES.coolantFireRatePct) / 100);
   }
   // Cooldowns carry fractional remainders across shots but never bank credit while idle (D-COMBAT-4).
   if (s.cooldown > 0) s.cooldown -= rate;
-  if (!t) {
+  if (!at) {
     if (s.cooldown < 0) s.cooldown = 0;
     s.chargeTicks = 0;
     return;
   }
-  s.fx.aim = atan2Int(t.y - s.y, t.x - s.x);
+  s.fx.aim = atan2Int(at.y - s.y, at.x - s.x);
   if (w.chargeTicks) {
     const need = w.chargeTicks * MT;
     if (s.chargeTicks < need) s.chargeTicks = Math.min(need, s.chargeTicks + rate);
     if (s.chargeTicks < need) return;
   }
   if (s.cooldown > 0) return;
-  const p = aimPoint(t);
-  fire(world, s, w, weaponKey(s, 0), t, p.x, p.y, structureDamagePct(world, s, d), false);
+  const multPct = structureDamagePct(world, s, d);
+  if (t) {
+    const p = aimPoint(t);
+    fire(world, s, w, weaponKey(s, 0), t, p.x, p.y, multPct, false);
+  } else if (bundle) {
+    // (At once, where aircraft get a shell to dodge: a bundle can't.)
+    emit(world, { t: 'fx', id: w.id, x: s.x, y: s.y, x2: bundle.x, y2: bundle.y, owner: s.owner });
+    emit(world, { t: 'fx', id: 'flak_burst', x: bundle.x, y: bundle.y, owner: s.owner });
+    bundle.hp -= Math.floor((w.damage * multPct) / 100);
+    if (bundle.hp <= 0) bundleDown(world, bundle, s.owner);
+  }
   s.cooldown += w.cooldownTicks * MT;
   s.chargeTicks = 0;
   s.fx.lastFired = world.tick;
 }
 
-/** Point Defense: shoot down the nearest interceptable enemy projectile in range (§10.2). */
+/** Point Defense: shoot down the nearest interceptable enemy projectile in range (§10.2), Mass Driver bundles last. */
 function pointDefenseTick(world: World, s: Structure): void {
   const sat = s.owner >= 0 && !s.derelict ? satisfactionOf(world, s) : 0;
   if (sat <= 0 || !canAct(s)) {
@@ -449,7 +477,7 @@ function pointDefenseTick(world: World, s: Structure): void {
   let best: Projectile | null = null;
   let bd = 0;
   for (const pr of world.projectiles) {
-    if (!pr.interceptable || pr.hp <= 0 || !areEnemies(world, s.owner, pr.owner)) continue;
+    if (!pr.interceptable || pr.cargo || pr.hp <= 0 || !areEnemies(world, s.owner, pr.owner)) continue;
     const dx = pr.x - s.x;
     const dy = pr.y - s.y;
     const d2 = dx * dx + dy * dy;
@@ -457,10 +485,12 @@ function pointDefenseTick(world: World, s: Structure): void {
     best = pr;
     bd = d2;
   }
+  best ??= nearestBundle(world, s, (pr) => (pr.x - s.x) ** 2 + (pr.y - s.y) ** 2 <= r2);
   s.targetId = best ? best.id : 0;
   if (!best && s.cooldown < 0) s.cooldown = 0;
   if (!best || s.cooldown > 0) return;
   best.hp = 0;
+  if (best.cargo) bundleDown(world, best, s.owner);
   s.cooldown += DEFENSES.pointDefenseCooldownTicks * MT;
   s.fx.aim = atan2Int(best.y - s.y, best.x - s.x);
   emit(world, { t: 'fx', id: 'intercept', x: s.x, y: s.y, x2: best.x, y2: best.y, owner: s.owner });
@@ -657,7 +687,8 @@ function advance(world: World, pr: Projectile): boolean {
     if (pr.ttl <= 0) {
       pr.x = pr.tx;
       pr.y = pr.ty;
-      land(world, pr);
+      if (pr.cargo) landBundle(world, pr);
+      else land(world, pr);
       return true;
     }
     const done = pr.totalTicks - pr.ttl;

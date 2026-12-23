@@ -46,8 +46,8 @@ const GHOST = schema(
   { id: 0, def: '', owner: 0, tx: 0, ty: 0, w: 0, h: 0, hp: 0, maxHp: 0, state: 'active', seenTick: 0, stale: false },
 );
 const PROJECTILE = schema(
-  [['x', N], ['y', N], ['arcH', N], ['dir', N], ['tx', N], ['ty', N], ['owner', N], ['weapon', S]],
-  { id: 0, owner: 0, weapon: '', x: 0, y: 0, dir: 0, arcH: 0, tx: 0, ty: 0 },
+  [['x', N], ['y', N], ['arcH', N], ['dir', N], ['owner', N], ['weapon', S]],
+  { id: 0, owner: 0, weapon: '', x: 0, y: 0, dir: 0, arcH: 0 },
 );
 const PICKUP = schema(
   [['claim', N], ['x', N], ['y', N], ['beacon', B], ['relic', B], ['landTick', N], ['kind', S]],

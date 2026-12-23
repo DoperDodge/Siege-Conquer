@@ -119,7 +119,7 @@ export function view(tick: number): ViewSnapshot {
     queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
     buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
     buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
-    relics: [], pings: [], locatorNextTick: -1, locatorPaused: false, sweepReadyTick: 0, smoke: [], veils: [], beams: [], superweapon: null,
+    relics: [], pings: [], locatorNextTick: -1, locatorPaused: false, sweepReadyTick: 0, smoke: [], veils: [], beams: [], outposts: [], superweapon: null,
     relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, exileUsed: false, salvage: null, chronoUntil: 0, naniteUntil: 0,
     stats: { kills: 0, unitsLost: 0, structuresKilled: 0, structuresLost: 0, cashEarned: 0 }, drop: null, summary: null,
   } as unknown as PrivateState;

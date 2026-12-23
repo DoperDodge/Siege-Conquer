@@ -134,7 +134,7 @@ Sections, each prefixed by a presence bitmask:
 | header | tick (varuint delta), ack seq, phase, clocks, night, winner, exposure, changed top-level scalars only |
 | players | changed rows only (alive, placement, connected, wanted) |
 | units, structures, ghosts, pickups | `leave` ids, then `enter` records (all fields), then `update` records: id + field bitmask + changed fields. Positions are zigzag deltas from the previous value. |
-| projectiles | full set each frame (they are short-lived): enter/leave + position deltas |
+| projectiles | full set each frame (they are short-lived): enter/leave + position deltas. Where a shot will land is not sent. |
 | fog | when it changed: run-length list over tiles whose state changed (skip, run, 2-bit states) |
 | buildable / severed | when changed: XOR against the previous bitset, run-length coded |
 | tilePatches | varint list |
@@ -148,7 +148,8 @@ its team sees now, ghosts of structures it saw, its own private state. The snaps
 `buildView` output, so the codec cannot add knowledge. The **no-leak test** decodes every frame sent to
 every client in a bot match and asserts that each unit, structure, projectile and pickup in it is either
 the client's own or allied, or visible to the client's team at that tick (ghosts must match a structure
-the team has seen).
+the team has seen). Of the projectiles, only Mass Driver bundles are sent to their own side out of sight;
+every other shot, an own one included, only while it is in view.
 
 **Spectating (§13.10, D-BR-28).** A player who is out gets somebody else's view: the snapshot is what
 `buildView` gives the player in `you.pid`, live or some time back (D-NET-25), so a spectator never knows

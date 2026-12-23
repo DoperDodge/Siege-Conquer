@@ -170,6 +170,22 @@ export const ECON = {
   rebuildGhostSec: 180,
 };
 
+/** Mass Driver (§8.5.7, §9.4). */
+export const MASS_DRIVER = {
+  /** Tiles, middle to middle. */
+  range: 60,
+  /** Items in a bundle, one bundle every `everySec` (× power satisfaction). */
+  bundle: 40,
+  everySec: 2,
+  bundleHp: 50,
+  // EXT (D-ECON-11): numbers the plan leaves open.
+  speedTilesPerSec: 10,
+  /** Percent of its load that goes to whoever shoots a bundle down. */
+  piracyPct: 50,
+  /** "Supply bundle lost." at most this often. */
+  alertSec: 15,
+};
+
 /** Material base values in $ (§8.4). Water is not tradable (null). Aetherite sell-only. */
 export const MATERIAL_VALUE: Record<MaterialId, number | null> = {
   copper: 1,

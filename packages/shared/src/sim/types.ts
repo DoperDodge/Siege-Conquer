@@ -436,7 +436,12 @@ export interface Projectile {
   forced?: boolean;
   /** Fired from or at an aircraft: Energy Barriers don't stop it (§10.1). Arcing shells pass over them anyway. */
   high?: boolean;
+  /** A Mass Driver's bundle (§8.5.7): what the driver `target` catches. It does no damage. */
+  cargo?: { mat: CargoId; milli: number };
 }
+
+/** What a Mass Driver sends. */
+export type CargoId = MaterialId | 'gold';
 
 /** 'relic': a Relic waiting on the ground (a cache relic nobody had room for, a cleared Relic Site, D-BR-6). */
 export type PickupKind = 'wreck' | 'loot' | 'cache' | 'vault' | 'coins' | 'derelict_salvage' | 'relic';

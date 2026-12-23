@@ -7,7 +7,7 @@ import type { MaterialId } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { satisfactionOf } from './grid';
 import { addCash, addMaterial } from './resources';
-import { storeOf } from './systems/economy';
+import { storeOf } from './store';
 import { forUnitsInRadius } from './spatial';
 import { canAct } from './status';
 import type { Pickup, PickupKind, Structure, World } from './types';
