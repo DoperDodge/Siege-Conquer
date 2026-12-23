@@ -15,7 +15,7 @@
 //   the end of the match (any device) → finale.ts (letterbox, title, gold coins) + feeds;
 //   desktop, tablet, phone and spectating → the status strip and the Exile's arrow (status.ts);
 //   all → tooltip, info card, joystick, scoreboard (popups.ts); the aim strip / card and the Signal Scrambler's
-//     player picker (aim.ts).
+//     player picker (aim.ts); the trade window (trade.ts).
 //
 // Input: the HUD owns its pointers (pointer.ts listens on app.canvas). The input module calls
 // hitTest(sx, sy) on pointerdown and ignores the press when it is true, so hitTest is true exactly over
@@ -58,6 +58,7 @@ import { Sidebar } from './sidebar';
 import { SpectateHud } from './spectate';
 import { ExileArrow, StatusStrip } from './status';
 import { TopBar } from './topbar';
+import { TradeWindow } from './trade';
 import type { UiPointerState } from './widgets';
 
 /** What the HUD is for now: the match, the drop phase and the landing (§4.1, §4.4), spectating (§13.10), or the end (§3.3). */
@@ -89,6 +90,7 @@ interface CommonParts {
   scoreboard: Scoreboard;
   aim: AimBar;
   picker: PlayerPicker;
+  trade: TradeWindow;
 }
 
 export class HudImpl implements Hud {
@@ -230,6 +232,7 @@ export class HudImpl implements Hud {
     else if (l.kind === 'phone') c.aim.layout(l.aim, 'card', l.mirrored);
     else c.aim.layout(l.aim, l.kind === 'tablet' ? 'touch' : 'mouse');
     c.picker.layout(l.popupArea, st.layout !== 'desktop');
+    c.trade.layout(l.popupArea, st.layout);
     this.pointer?.refreshHover();
   }
 
@@ -277,6 +280,7 @@ export class HudImpl implements Hud {
       scoreboard: new Scoreboard(ctx),
       aim: new AimBar(ctx),
       picker: new PlayerPicker(ctx),
+      trade: new TradeWindow(ctx),
       info: new InfoCard(ctx),
       joystick: new Joystick(ctx),
       tooltip: new Tooltip(ctx),
@@ -367,6 +371,7 @@ export class HudImpl implements Hud {
     c.scoreboard.update(now);
     c.aim.update(now);
     c.picker.update(now);
+    c.trade.update();
     c.info.update(now);
     c.joystick.update();
     const buttons = ctx.buttons;

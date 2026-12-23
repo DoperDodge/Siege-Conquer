@@ -89,6 +89,17 @@ describe('selection actions: Core upgrade (§9.3)', () => {
   });
 });
 
+describe('selection actions: the Exchange (§8.8)', () => {
+  it('offers its trade window once it stands, to its owner', () => {
+    const at = (owner: number, state: StructureView['state'] = 'active') => selectionActions(world({ structures: [struct(60, owner, 'exchange', 12, 4, 2, 2, { state })] }), [60]);
+    expect(at(0)).toHaveLength(1);
+    expect(at(0)[0]).toMatchObject({ kind: 'trade', label: 'TRADE', reason: '', intent: { t: 'Trade' } });
+    expect(at(0, 'building')[0]).toMatchObject({ kind: 'trade', reason: 'NOT BUILT YET' });
+    expect(at(0, 'plan')).toEqual([]);
+    expect(at(1)).toEqual([]);
+  });
+});
+
 describe('selection actions: research', () => {
   const lab = struct(60, 0, 'tech_lab', 12, 4, 3, 3);
 

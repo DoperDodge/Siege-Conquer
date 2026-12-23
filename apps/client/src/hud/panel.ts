@@ -23,6 +23,8 @@ export const STYLE = {
   /** An inset standing on its own over the map: a closed ring, or its edges are lost in the shroud. */
   frame: { outline: P.ink, light: P.slate, dark: P.slate, fill: P.ink, cut: true },
   button: { outline: P.ink, light: P.lavGrey, dark: P.ink, fill: P.slate, cut: true },
+  /** Something to read that can be pressed too: raised like a button, dark like a panel. */
+  readout: { outline: P.ink, light: P.lavGrey, dark: P.ink, fill: P.night, cut: true },
   hover: { outline: P.ink, light: P.steel, dark: P.ink, fill: P.lavGrey, cut: true },
   pressed: { outline: P.ink, light: P.ink, dark: P.slate, fill: P.night, cut: true },
   active: { outline: P.ink, light: P.sky, dark: P.navy, fill: P.indigo, cut: true },
@@ -43,6 +45,8 @@ export const INK = {
   white: P.white,
   accent: P.yellow,
   good: P.brightGreen,
+  /** The same on a button, whose grey is lighter than a panel. */
+  gain: P.lime,
   bad: P.salmon,
   warn: P.amber,
   info: P.sky,

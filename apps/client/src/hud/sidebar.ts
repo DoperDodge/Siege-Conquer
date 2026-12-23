@@ -1,6 +1,6 @@
 // Desktop / tablet C&C sidebar (§18.2, §18.3), 128 HUD px wide on the right edge:
 //   radar (Comms Array rule, radar.ts) · credits counter ticking toward the bank + income rate ·
-//   materials strip (4 most-used, ▸more expands the full list with rates) · segmented vertical power bar
+//   materials strip (4 most-used, ▸more expands the full list with rates; a press on one trades it) · segmented vertical power bar
 //   (generation level + demand marker; yellow 75–99 %, flashing red < 75 %) · Repair / Sell / Grid ·
 //   8 tabs (F1–F8, §17.1) · 2-column cameo grid with ▲▼ (wheel → SidebarScroll from the input module,
 //   drag inside the grid, state.sidebar.scroll clamped here).
@@ -15,9 +15,10 @@ import { powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtCredits, fmtRate, fmtShort, powerModel, tabItems, tickCounter, topMaterials, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE } from './panel';
 import { Radar } from './radar';
-import { Region, Z_BUTTON, Z_POPUP, type TooltipSpec } from './regions';
+import { Region, Z_BUTTON, Z_POPUP, Z_POPUP_BUTTON, type TooltipSpec } from './regions';
 import { PixelText } from './text';
 import { sharedIcon } from './textures';
+import { materialTooltip } from './trade';
 import { PanelBox, type Button } from './widgets';
 
 export const TAB_NAMES: Record<SidebarTab, string> = {
@@ -42,10 +43,13 @@ export class Sidebar {
   private readonly rate = new PixelText({ color: INK.good, align: 'right' });
   private readonly matIcons: Sprite[] = [];
   private readonly matText: PixelText[] = [];
+  private readonly creditsRegion: Region;
+  /** A press on a material opens the trade window on it (D-CLIENT-48). */
+  private readonly matRegions: Region[] = [];
   private readonly more: Button;
   private readonly listBg: PanelBox;
   private readonly list = new Container();
-  private readonly listRows: { icon: Sprite; name: PixelText; amount: PixelText; rate: PixelText }[] = [];
+  private readonly listRows: { icon: Sprite; name: PixelText; amount: PixelText; rate: PixelText; region: Region }[] = [];
   private readonly power = new Graphics();
   private readonly powerRegion: Region;
   private readonly buttons: Button[];
@@ -92,6 +96,9 @@ export class Sidebar {
     });
     this.view.addChild(this.radar.view);
     this.view.addChild(this.cash, this.rate);
+    // The money opens the trade window (D-CLIENT-48).
+    this.creditsRegion = ctx.regions.add(new Region('credits', { tap: () => ctx.emit({ t: 'Trade' }) }));
+    this.creditsRegion.z = Z_BUTTON;
     for (let i = 0; i < 4; i++) {
       const s = new Sprite();
       s.eventMode = 'none';
@@ -99,6 +106,7 @@ export class Sidebar {
       this.matIcons.push(s);
       this.matText.push(t);
       this.view.addChild(s, t);
+      this.matRegions.push(this.materialRegion(`material-${i}`, () => this.mats[i], Z_BUTTON));
     }
     this.more = ctx.button(this.view, {
       name: 'materials-more',
@@ -106,6 +114,8 @@ export class Sidebar {
       tap: () => {
         this.listOpen = !this.listOpen;
         this.listAt = -1e9;
+        // They open in the same place.
+        if (this.listOpen) ctx.emit({ t: 'Trade', open: false });
       },
       tooltip: () => ({ title: this.listOpen ? 'HIDE MATERIALS' : 'ALL MATERIALS', lines: [{ text: 'Full list with rates (+/-/s).', color: INK.dim }] }),
     });
@@ -115,7 +125,13 @@ export class Sidebar {
     for (let i = 0; i < MATERIALS.length; i++) {
       const icon = new Sprite(sharedIcon(MATERIALS[i]) ?? undefined);
       icon.eventMode = 'none';
-      const row = { icon, name: new PixelText({ color: INK.text }), amount: new PixelText({ color: INK.white, align: 'right' }), rate: new PixelText({ color: INK.dim, align: 'right' }) };
+      const row = {
+        icon,
+        name: new PixelText({ color: INK.text }),
+        amount: new PixelText({ color: INK.white, align: 'right' }),
+        rate: new PixelText({ color: INK.dim, align: 'right' }),
+        region: this.materialRegion(`materials-${MATERIALS[i]}`, () => MATERIALS[i], Z_POPUP_BUTTON),
+      };
       row.name.setText(MATERIAL_SHORT[MATERIALS[i]]);
       this.list.addChild(icon, row.name, row.amount, row.rate);
       this.listRows.push(row);
@@ -162,16 +178,39 @@ export class Sidebar {
     this.powerRegion.z = Z_BUTTON;
   }
 
+  private materialRegion(name: string, which: () => MaterialId | undefined, z: number): Region {
+    const { ctx } = this;
+    const r = ctx.regions.add(
+      new Region(name, {
+        tap: () => {
+          const material = which();
+          if (!material) return;
+          this.listOpen = false;
+          ctx.emit({ t: 'Trade', material });
+        },
+        tooltip: () => {
+          const m = which();
+          // The trade window beside it says all of that, and the tooltip would lie over it.
+          return m && !ctx.st.trade ? materialTooltip(ctx.client.view!.you, m) : null;
+        },
+      }),
+    );
+    r.z = z;
+    return r;
+  }
+
   layout(l: SidebarLayout): void {
     this.l = l;
     this.bg.set(l.back);
     this.radar.layout(l.radar);
+    this.creditsRegion.setRect(l.credits);
     this.cash.position.set(l.credits.x + 1, l.credits.y + 2);
     this.rate.position.set(l.credits.x + l.credits.w - 1, l.credits.y + 2);
     const slot = Math.floor(l.materials.w / 4);
     for (let i = 0; i < 4; i++) {
       this.matIcons[i].position.set(l.materials.x + i * slot, l.materials.y + 1);
-      this.matText[i].position.set(l.materials.x + i * slot + 10, l.materials.y + 2);
+      this.matText[i].position.set(l.materials.x + i * slot + 8, l.materials.y + 2); // "1.2K" fills the slot
+      this.matRegions[i].set(l.materials.x + i * slot, l.materials.y, slot, l.materials.h, !!this.mats[i]);
     }
     this.more.setRect(l.more);
     this.buttons.forEach((b, i) => b.setRect(l.buttons[i]));
@@ -220,6 +259,7 @@ export class Sidebar {
       const id = this.mats[i];
       const icon = this.matIcons[i];
       const txt = this.matText[i];
+      this.matRegions[i].active = !!id;
       if (!id) {
         icon.visible = false;
         if (this.matKeys[i] !== -2) txt.setText(i === 0 ? 'NO MATERIALS' : '', INK.dim);
@@ -280,8 +320,11 @@ export class Sidebar {
   }
 
   private updateList(now: number): void {
+    // It opens where the trade window does.
+    if (this.ctx.st.trade) this.listOpen = false;
     const open = this.listOpen;
     this.list.visible = open;
+    for (const row of this.listRows) row.region.active = open && row.region.w > 0;
     if (!open) {
       this.listBg.set(null);
       return;
@@ -299,6 +342,7 @@ export class Sidebar {
       row.name.position.set(lr.x + 13, y + 1);
       row.amount.position.set(lr.x + 72, y + 1);
       row.rate.position.set(lr.x + lr.w - 3, y + 1);
+      row.region.set(lr.x + 1, y - 1, lr.w - 2, 9);
       const amount = Math.floor(you.materials[id] / 1000);
       const rate = you.materialRates[id];
       row.name.setColor(amount > 0 || rate !== 0 ? INK.text : INK.dim);

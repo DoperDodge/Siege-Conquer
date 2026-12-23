@@ -7,7 +7,7 @@ import { PLAIN, benchCommander, core, player, run, testSim, weaponsFree, wire } 
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure } from '../../sim/types';
 import { removeStructure } from '../../sim/world';
-import { exchangePrice } from '../../sim/systems/economy';
+import { exchangePrice } from '../../sim/exchange';
 import { armyValue, dpsOf, fightLossPct, isArmyDef, strength, turretDps, turretDpsOn, turretWorth } from '../army';
 import { billFor } from '../growth';
 import { army, botSim, peek } from './helpers';

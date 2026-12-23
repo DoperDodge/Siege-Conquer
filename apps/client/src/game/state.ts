@@ -5,7 +5,7 @@
 // Units: camera x/y are world px (native pixels, integers); zoom is the integer native→physical
 // pixel scale 1..6, or 0 = Tactical View (§18.1, §18.6). Screen sizes are physical pixels.
 
-import type { SidebarTab } from '@fallpoint/shared';
+import type { MaterialId, SidebarTab } from '@fallpoint/shared';
 import { PX_PER_TILE, type PlanSpec } from '@fallpoint/shared';
 import type { MedalId } from '@fallpoint/shared/data/medals';
 import type { PlacementPreview } from '@fallpoint/shared/net/index';
@@ -172,6 +172,8 @@ export interface ClientState {
   aim: AimState | null;
   /** Signal Scrambler (§13.3): the player picker is open for this relic slot, else null. */
   picker: { slot: 0 | 1; relic: string } | null;
+  /** The trade window (§8.8, hud/trade.ts) is open on this material, else null. */
+  trade: { material: MaterialId } | null;
   overlays: { grid: boolean; tactical: boolean; ranges: boolean; scoreboard: boolean };
   alerts: AlertEntry[];
   /** Index into `alerts` for repeated Backspace presses (−1 = newest next). */
@@ -241,6 +243,7 @@ export function createClientState(settings: Settings, layout: Layout, screen: Sc
     placement: null,
     aim: null,
     picker: null,
+    trade: null,
     overlays: { grid: false, tactical: false, ranges: false, scoreboard: false },
     alerts: [],
     alertCursor: -1,
@@ -288,6 +291,7 @@ export function putAway(st: ClientState): void {
   st.mode = 'normal';
   st.aim = null;
   st.picker = null;
+  st.trade = null;
   st.infoCard = null;
   st.manualFire = null;
   st.queueToggle = false;

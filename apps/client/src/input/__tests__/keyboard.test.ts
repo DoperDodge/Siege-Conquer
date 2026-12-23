@@ -96,6 +96,7 @@ describe('Commander preset', () => {
       ['F8', {}, { t: 'SidebarTab', tab: 'SPC' }],
       ['KeyJ', {}, { t: 'SetMode', mode: 'repair' }],
       ['KeyK', {}, { t: 'SetMode', mode: 'sell' }],
+      ['KeyI', {}, { t: 'Trade' }], // the trade window (D-CLIENT-48)
       ['Enter', {}, { t: 'OpenChat', team: true }],
       ['Enter', { shift: true }, { t: 'OpenChat', team: false }],
       ['Escape', {}, { t: 'Cancel' }],
@@ -259,6 +260,17 @@ describe('Classic preset (§17.2)', () => {
     t.take();
     t.press('KeyZ', { key: 'w' });
     expect(t.take()).toEqual([{ t: 'QuickBuild', letter: 'W' }]);
+  });
+
+  it('I opens the trade window (D-CLIENT-48), but a cameo with that letter comes first', () => {
+    const t = kb({ preset: 'classic', controller: true });
+    t.press('KeyI', { key: 'i' });
+    expect(t.take()).toEqual([{ t: 'Trade' }]);
+    expect(t.st.trade).not.toBeNull();
+    const { buildables } = t.client.view!.you;
+    buildables.push({ ...buildables[0], id: 'silicon_smelter', kind: 'structure', tab: t.st.sidebar.tab, hotkey: 'I' });
+    t.press('KeyI', { key: 'i' });
+    expect(t.take()).toEqual([{ t: 'QuickBuild', letter: 'I' }]);
   });
 
   it("the SPC tab's power letters work directly too (D-CLIENT-32): S aims Sweep once it's ready", () => {

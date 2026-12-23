@@ -7,30 +7,12 @@ import { PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import { FEED_LINE_H, feedAnchors, hudCanvas, overlaps, phoneClockRect, spectateLayout, type Rect, type SpectateLayout } from '../layout';
 import { radarToWorld } from '../model';
-import type { Region } from '../regions';
 import { statusHeight } from '../status';
-import { FONT_METRICS, textWidth, type PixelText } from '../text';
-import { info, setup } from './helpers';
+import { FONT_METRICS, textWidth } from '../text';
+import { PHONES, SCREENS, WIDE, info, press, region, says, setup, texts, type Setup } from './helpers';
 
 const inside = (o: Rect, r: Rect) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
 const hits = (r: Rect, rs: Rect[]) => rs.some((o) => overlaps(r, o));
-
-/** PC and iPad canvases, then phones between their strips (docs/DECISIONS.md D-CLIENT-37), lying down and upright. */
-const WIDE: [string, Layout, number, number][] = [
-  ['PC', 'desktop', 640, 360],
-  ['PC 4:3', 'desktop', 682, 512],
-  ['iPad', 'tablet', 796, 531],
-  ['iPad upright', 'tablet', 683, 910],
-];
-const PHONES: [string, Layout, number, number][] = [
-  ['iPhone 13 lying down', 'phone', 450, 197],
-  ['iPhone SE lying down', 'phone', 444, 220],
-  ['Pixel lying down', 'phone', 570, 270],
-  ['iPhone 13', 'phone', 234, 398],
-  ['iPhone 13 app', 'phone', 234, 457],
-  ['iPhone 13 mini', 'phone', 225, 377],
-  ['Galaxy S7', 'phone', 205, 320],
-];
 
 /** What is always there, but for the clock controls and CHAT: offline matches have the first, online ones the second. */
 const fixed = (l: SpectateLayout): Rect[] => [l.controls.menu, l.minimap, l.stats, l.prev, l.name, l.next, l.follow, l.map];
@@ -136,14 +118,6 @@ describe('layout', () => {
 });
 
 // ------------------------------------------------------------------------------------------ the overlay
-const SCREENS = [
-  ['desktop', 1920, 1080, 3],
-  ['tablet', 2388, 1593, 3],
-  ['phone', 2250, 985, 5],
-  ['phone', 1170, 1990, 5],
-  ['phone', 985, 1600, 5],
-] as const;
-type Setup = ReturnType<typeof setup>;
 
 const LONG = 'WWWWWWWWWWWWWWWW';
 const at = (behind = 0): WatchOption[] => [{ player: 1, behind: 0 }, ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((player) => ({ player, behind }))];
@@ -173,32 +147,6 @@ function out(s: Setup, pid: number, o: Partial<SpectateView> = {}, more: (v: Vie
   s.frame(0);
 }
 
-/** Texts on the HUD and where they are (HUD px). */
-function texts(s: Setup): { text: string; r: Rect }[] {
-  const g = s.hud.layout!.canvas;
-  const list: { text: string; r: Rect }[] = [];
-  const walk = (c: Container) => {
-    if (!c.visible) return;
-    const t = c as PixelText;
-    if ('textW' in c && t.text) {
-      const b = c.getBounds();
-      list.push({ text: t.text, r: { x: (b.x - g.ox) / g.scale, y: (b.y - g.oy) / g.scale, w: b.width / g.scale, h: b.height / g.scale } });
-    } else for (const ch of c.children) walk(ch as Container);
-  };
-  walk(s.hud.root);
-  return list;
-}
-const says = (s: Setup, text: string) => texts(s).some((t) => t.text === text);
-const region = (s: Setup, name: string): Region => {
-  const r = (s.hud.regions as unknown as { list: Region[] }).list.find((x) => x.name === name);
-  if (!r) throw new Error(`no region ${name}`);
-  return r;
-};
-const press = (s: Setup, name: string, o: Record<string, unknown> = {}) => {
-  const r = region(s, name);
-  expect(r.active, name).toBe(true);
-  s.click({ x: r.x, y: r.y, w: r.w, h: r.h }, o);
-};
 const watched = (s: Setup): SpectateLayout => s.hud.layout as SpectateLayout;
 
 describe('the screen', () => {

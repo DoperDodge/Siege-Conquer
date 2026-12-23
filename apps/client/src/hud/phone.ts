@@ -6,7 +6,7 @@
 //   column on the far right, selected-item info row with cost + hotkey (tap = Build 1, long-press = 5);
 //   bottom-left clusters as pixel icons: [Q][E](+LOCK) · [BREAK][ROTATE][DIAG] · [X][PAUSE][UNITS][OK]
 //   → SetMode sell, Rotate, ToggleDiagonal, CancelPlans, QueuePause plans, SetMode command, ConfirmPlans;
-//   cash + income and a compact power bar under them; a compact command card (bottom centre) while own
+//   cash + income (tap = the trade window, with all your materials) and a compact power bar under them; a compact command card (bottom centre) while own
 //   units are selected or command mode is on. Settings.leftHanded mirrors everything (layout.ts).
 //   Over the whole map (Tactical View, D-CLIENT-46; two fingers together, or TACTICAL beside the full map) the build
 //   panel and the minimap are away, and [×] leads back.
@@ -19,12 +19,12 @@ import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText, powerRowTexts } from './cameos';
 import { defName, type HudCtx } from './context';
-import { TABS, clampScroll, maxScroll, phoneClockRect, phoneCommandRect, phoneCountAt, rowRects, type PhoneLayout, type Rect } from './layout';
+import { TABS, clampScroll, maxScroll, phoneCashTap, phoneClockRect, phoneCommandRect, phoneCountAt, rowRects, type PhoneLayout, type Rect } from './layout';
 import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE, Solid, drawPanel } from './panel';
 import { Radar } from './radar';
-import { Region, Z_POPUP, Z_POPUP_BUTTON } from './regions';
+import { Region, Z_BUTTON, Z_POPUP, Z_POPUP_BUTTON } from './regions';
 import { CommanderBar, ownUnitsSelected, useRelic } from './selection';
 import { TAB_NAMES } from './sidebar';
 import { fitWidth, PixelText, textWidth } from './text';
@@ -182,7 +182,7 @@ export class PhoneHud {
     this.ok = ctx.button(v, { name: 'confirm-plans', icon: icon('check'), iconScale: 2, tap: () => ctx.emit({ t: 'ConfirmPlans' }) });
 
     // ---- cash + power ----
-    this.cashBg = new PanelBox(ctx.regions, 'cash', STYLE.panel);
+    this.cashBg = new PanelBox(ctx.regions, 'cash', STYLE.readout, Z_BUTTON, { tap: () => ctx.emit({ t: 'Trade' }) });
     this.powerBg = new PanelBox(ctx.regions, 'power', STYLE.panel);
     this.powerLabel.setText('PWR');
     v.addChild(this.cashBg.view, this.cash, this.rate, this.powerBg.view, this.powerLabel, this.powerBar);
@@ -336,6 +336,7 @@ export class PhoneHud {
     this.ok.setRect(c.ok);
     // Cash + power.
     this.cashBg.set(l.cash);
+    this.cashBg.region.setRect(phoneCashTap(l));
     this.cash.position.set(l.cash.x + 3, l.cash.y + 2);
     this.rate.position.set(l.cash.x + l.cash.w - 3, l.cash.y + 2);
     this.powerBg.set(l.power);

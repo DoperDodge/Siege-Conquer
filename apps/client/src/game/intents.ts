@@ -8,10 +8,11 @@
 //  - screen px = physical (backing-store) pixels: CSS px × devicePixelRatio.
 // Positions in Commands sent to the sim are sub-units (world px × 256); the controller converts.
 
-import type { SidebarTab } from '@fallpoint/shared';
+import type { MaterialId, SidebarTab } from '@fallpoint/shared';
 import type { QueueCategory, Stance } from '@fallpoint/shared';
 import type { StructureView } from '@fallpoint/shared/net/index';
 import type { InputMode } from './state';
+import type { Bundle } from './trade';
 
 export type AbilitySlot = 'Q' | 'E' | 'T' | 'Z' | 'X' | 'C';
 export type OverlayId = 'grid' | 'tactical' | 'ranges' | 'scoreboard';
@@ -77,6 +78,10 @@ export type Intent =
   | { t: 'Config'; key: 'targeting'; ids?: number[]; value?: StructureView['targeting'] }
   /** Core tier upgrade ('core' / 'core_cancel') or research on its host structure (Sweep, Detection Suite...). */
   | { t: 'Upgrade'; upgrade: string; id?: number }
+  /** The trade window (§8.8): opened, shut or the other way round; with a material, open on that one. */
+  | { t: 'Trade'; open?: boolean; material?: MaterialId }
+  /** Buy or sell this much of the material picked there (what doesn't go through now isn't sent). */
+  | { t: 'Exchange'; buy: boolean; bundle: Bundle }
   /** Pause/resume building (phone ⏸) or a production category. */
   | { t: 'QueuePause'; cat: QueueCategory | 'plans'; paused: boolean }
   // ---- commander (§7, §17.1, §17.4) -----------------------------------------------------------

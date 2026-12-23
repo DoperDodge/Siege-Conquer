@@ -3,7 +3,7 @@
 // camera follow & clamping, placement preview, and expiry of markers/banners/alerts.
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
-import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type PlanSpec } from '@fallpoint/shared';
+import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
@@ -21,6 +21,7 @@ import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
+import { tradeOffer } from './trade';
 
 const FLY_MAX = 1024;
 /** Follow-camera flight: dead zone and full-speed distance in world px. */
@@ -96,6 +97,8 @@ export class GameController {
   private outY = 0;
   /** Scratch for checking a fire point (the shown preview stays untouched). */
   private readonly fireOut: AimPreview = emptyPreview();
+  /** What the trade window opens on: the material picked last. */
+  private tradeMaterial: MaterialId = 'copper';
 
   constructor(
     private readonly client: GameClient,
@@ -242,6 +245,7 @@ export class GameController {
       st.mode = 'normal';
       st.aim = null;
       st.picker = null;
+      st.trade = null;
       setSelection(st, []);
       return;
     }
@@ -755,6 +759,20 @@ export class GameController {
       case 'Upgrade':
         c.send(i.id === undefined ? { t: 'upgrade', upgrade: i.upgrade } : { t: 'upgrade', upgrade: i.upgrade, id: i.id });
         return;
+      case 'Trade': {
+        if (i.material) this.tradeMaterial = i.material;
+        st.trade = (i.open ?? (!!i.material || !st.trade)) ? { material: this.tradeMaterial } : null;
+        if (st.trade) st.picker = null;
+        return;
+      }
+      case 'Exchange': {
+        const v = c.view;
+        if (!st.trade || !v) return;
+        const { material } = st.trade;
+        const o = tradeOffer(v.you, material, i.buy, i.bundle);
+        if (o.ok) c.send({ t: 'exchange', material, amount: o.units, buy: i.buy });
+        return;
+      }
       case 'Build':
         return this.build(i);
       case 'QuickBuild': {
@@ -1189,6 +1207,7 @@ export class GameController {
     st.placement = { defId: b.id, rot: 0, lineStart: null, confirm: st.layout === 'phone', diagonal: false, ghosts: keepGhosts, preview: null, linePreview: [] };
     st.mode = 'place';
     st.aim = null;
+    st.trade = null;
   }
 
   private placePlan(i: IntentOf<'PlacePlan'>): void {
@@ -1261,6 +1280,7 @@ export class GameController {
       if (st.aim) this.setMode('normal');
       if (i.player === undefined) {
         st.picker = st.picker?.slot === i.slot ? null : { slot: i.slot, relic: id };
+        st.trade = null;
         return;
       }
       st.picker = null;
@@ -1283,6 +1303,7 @@ export class GameController {
     const st = this.st;
     st.placement = null;
     st.picker = null;
+    st.trade = null;
     st.aim = aimState(t, st.layout === 'desktop' ? null : { x: st.camera.x, y: st.camera.y });
     st.mode = 'aim';
     this.updateAim();
@@ -1420,6 +1441,10 @@ export class GameController {
   private cancel(): void {
     const c = this.client;
     const st = this.st;
+    if (st.trade) {
+      st.trade = null;
+      return;
+    }
     if (st.placement?.lineStart) {
       st.placement.lineStart = null;
       return;

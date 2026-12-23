@@ -2,8 +2,8 @@
 // (steel, silicon, circuits): what the Bank lacks comes from the Exchange (§8.8), so the price of a step is its cash
 // plus what the missing materials cost there.
 import type { MaterialId } from '../data/types';
+import { exchangePrice } from '../sim/exchange';
 import type { MilliCost } from '../sim/resources';
-import { exchangePrice } from '../sim/systems/economy';
 
 /** What something takes out of the cash (milli-$), purchases included, and what to buy first (whole units). */
 export interface Bill {

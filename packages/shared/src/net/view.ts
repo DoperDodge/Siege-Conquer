@@ -37,11 +37,12 @@ import type { WatchOption } from '../sim/royale/spectate';
 import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { voteTally } from '../sim/royale/vote';
 import { matchSec, queueCategoryFor } from '../sim/world';
+import { tradePrices, type TradePrices } from '../sim/exchange';
 import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 16;
+export const VIEW_VERSION = 17;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -410,6 +411,8 @@ export interface PrivateState {
   materialRates: Record<MaterialId, number>;
   storageCap: number;
   waterCap: number;
+  /** What your Exchange pays and asks per unit, in milli-$ (§8.8); null without a finished one. */
+  trade: TradePrices | null;
   power: PowerView;
   supply: { used: number; cap: number };
   harvesters: number;
@@ -1323,6 +1326,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     materialRates,
     storageCap: p.storageCap,
     waterCap: p.waterCap,
+    trade: tradePrices(world, p),
     power,
     supply: { used: p.supplyUsed, cap: p.supplyCap },
     harvesters: p.harvesters,

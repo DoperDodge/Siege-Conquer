@@ -4,11 +4,12 @@
 // (§8.3), Mass Drivers (massdriver.ts), Harvesters (harvest.ts), Exchange trades (§8.8).
 // Command handlers: exchange (and harvest, in harvest.ts).
 
-import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, MATERIAL_VALUE, SURGE } from '../../data/constants';
+import { CORE_TIERS, CORE_WATER_STORAGE, DAY_NIGHT, DEFENSES, ECON, SURGE } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { MaterialId, StructureDef } from '../../data/types';
 import { MILLI } from '../../math/fixed';
+import { exchangePrice, hasExchange } from '../exchange';
 import { allGrids, ensureGrids, mainGrid } from '../grid';
 import { adjacentRubberTrees } from '../placerules';
 import { addCash, addMaterial } from '../resources';
@@ -420,25 +421,10 @@ export function economy(world: World): void {
   if (world.tick % (ECON.veinHeartRegrowSec * 20) === 0) regrow(world);
 }
 
-// ------------------------------------------------------------------------------------------ Exchange (§8.8)
-/** Price per unit in milli-$ (sell 60% / buy 150% of base value), or null if not tradable that way. */
-export function exchangePrice(mat: MaterialId, buy: boolean): number | null {
-  const v = MATERIAL_VALUE[mat];
-  if (v === null || v === undefined) return null;
-  if (buy && mat === 'aetherite') return null;
-  return Math.round(v * (buy ? ECON.exchangeBuyFrac : ECON.exchangeSellFrac) * MILLI);
-}
-
-export function hasExchange(world: World, pid: number): boolean {
-  for (const s of world.structures.values()) {
-    if (s.owner === pid && s.state === 'active' && structureRole(s.def) === 'exchange') return true;
-  }
-  return false;
-}
-
+// ------------------------------------------------------------------------------------------ Exchange (§8.8, exchange.ts)
 defineCommand('exchange', (world, pid, cmd) => {
   const p = world.players[pid];
-  if (!p.alive || !(cmd.material in p.materials) || !hasExchange(world, pid)) return;
+  if (!p.alive || !(cmd.material in p.materials) || !hasExchange(p)) return;
   const price = exchangePrice(cmd.material, !!cmd.buy);
   if (price === null) return;
   let units = Math.max(0, Math.floor(cmd.amount));

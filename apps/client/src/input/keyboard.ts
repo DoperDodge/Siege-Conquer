@@ -297,6 +297,8 @@ export class KeyboardAdapter {
         return this.toggleMode('repair');
       case 'sell_mode':
         return this.toggleMode('sell');
+      case 'trade':
+        return emit({ t: 'Trade' });
       case 'stop':
         return emit({ t: 'UnitOrder', order: 'stop' });
       case 'hold':
@@ -321,7 +323,7 @@ export class KeyboardAdapter {
         return;
       case 'cancel':
         // Esc: drop a held smart cast, then a box drag, then the controller's chain
-        // (line → placement → mode → chat → menu, D-CLIENT-15).
+        // (trade window → line → placement → mode → chat → menu, D-CLIENT-15, D-CLIENT-48).
         if (this.releaseCasts.size) {
           this.releaseCasts.clear();
           return;
@@ -368,7 +370,7 @@ export class KeyboardAdapter {
     if (when === 'units') return hasUnitSelection(this.ctx.client);
     if (when === 'placing') return !!this.ctx.st.placement;
     if (when === 'cargo') return selectionHasCargo(this.ctx.client, this.ctx.st.selection);
-    return true;
+    return when !== 'spare';
   }
 
   private tabHasHotkey(letter: string): boolean {

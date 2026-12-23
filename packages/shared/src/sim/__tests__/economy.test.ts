@@ -3,7 +3,7 @@ import { Ore, T } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { mainGrid, onMainGrid } from '../grid';
 import { placeBuilt } from '../systems/construction';
-import { exchangePrice } from '../systems/economy';
+import { exchangePrice } from '../exchange';
 import type { World } from '../types';
 import { removeStructure, spawnUnit } from '../world';
 import { core, player, run, testSim, wire } from './helpers';

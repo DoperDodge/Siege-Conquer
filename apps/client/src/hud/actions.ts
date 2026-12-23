@@ -1,6 +1,6 @@
 // Selection actions in the HUD (D-CLIENT-30): tooltip and status text shared by the desktop / tablet selection
 // panel, and the phone's structure card. Phones have no selection panel (§17.4), so tapping one of your structures
-// that has something to offer (the Core upgrade, research, Coolant / Water Boost, a garrison to empty) shows this
+// that has something to offer (the Core upgrade, research, trade, Coolant / Water Boost, a garrison to empty) shows this
 // card in the command card's spot: a title, then one row per action with a big labelled button and its cost or state.
 import { Container } from 'pixi.js';
 import { P } from '@fallpoint/shared/data/palette';
@@ -47,6 +47,8 @@ export function actionLine(a: SelAction): { text: string; color: number; short?:
     }
     case 'research':
       return a.reason ? { text: `${a.label}: ${a.reason}`, color: INK.bad } : { text: `${a.label}: ${costText(a.cost!)}`, color: INK.accent };
+    case 'trade':
+      return a.reason ? { text: a.reason, color: INK.bad } : { text: 'SELL AND BUY MATERIALS', color: INK.text };
     case 'coolant':
     case 'water': {
       const name = a.kind === 'coolant' ? 'COOLANT' : 'WATER BOOST';
@@ -71,7 +73,8 @@ export interface LeadLines {
 
 /**
  * The selection panel's detail text for a structure's actions: the Core upgrade first, then a garrison, research (one
- * line per option, or the one reason they share), else its settings (toggles and cycles, one line each, two at most).
+ * line per option, or the one reason they share), the Exchange, else its settings (toggles and cycles, one line each,
+ * two at most).
  */
 export function leadLine(actions: readonly SelAction[]): LeadLines | null {
   const core = actions.find((a) => a.kind === 'core' || a.kind === 'core_cancel');
@@ -83,6 +86,8 @@ export function leadLine(actions: readonly SelAction[]): LeadLines | null {
     if (rs.every((a) => a.reason === rs[0].reason) && rs[0].reason) return { lines: [{ text: rs[0].reason, color: INK.bad }], progress: -1 };
     return { lines: rs.slice(0, 2).map((a) => ({ text: `${a.label}: ${a.reason || costText(a.cost!)}`, color: a.reason ? INK.bad : INK.accent })), progress: -1 };
   }
+  const trade = actions.find((a) => a.kind === 'trade');
+  if (trade) return { lines: [actionLine(trade)], progress: -1 };
   const settings = actions.filter((a) => SETTINGS.has(a.kind)).slice(0, 2);
   return settings.length ? { lines: settings.map(actionLine), progress: -1 } : null;
 }

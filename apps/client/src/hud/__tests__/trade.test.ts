@@ -1,0 +1,281 @@
+// The trade window (§8.8, D-CLIENT-48): its place on every screen, what it says, what its buttons do and what opens it.
+import { MATERIALS, MATERIAL_SHORT, type Command, type MaterialId } from '@fallpoint/shared';
+import type { PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
+import { exchangePrice } from '@fallpoint/shared/sim/exchange';
+import { describe, expect, it } from 'vitest';
+import { PHONE_MIN_SHORT } from '../../game/layout';
+import type { Layout } from '../../game/settings';
+import { computeLayout, overlaps, phoneCashTap, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
+import { INK, STYLE } from '../panel';
+import { textWidth } from '../text';
+import { tradeLayout } from '../trade';
+import { contrast } from './contrast';
+import { PHONES, SCREENS, WIDE, b, press, region, says, setup, struct, texts, type Setup } from './helpers';
+
+const inside = (o: Rect, r: Rect) => r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h;
+
+describe('layout', () => {
+  function rules(layout: Layout, W: number, H: number): string[] {
+    const { popupArea } = computeLayout({ screenW: W, screenH: H, hudScale: 1, layout, leftHanded: false });
+    const l = tradeLayout(popupArea, layout);
+    const parts = [l.head, l.close, ...l.cells, l.detail, ...l.buttons];
+    const bad: string[] = [];
+    const rule = (ok: boolean, name: string) => ok || bad.push(name);
+    rule(inside(popupArea, l.rect), 'on the screen');
+    rule(parts.every((r) => inside(l.rect, r) && [r.x, r.y, r.w, r.h].every(Number.isInteger)), 'inside');
+    rule(!parts.some((r, i) => parts.slice(i + 1).some((o) => overlaps(r, o))), 'apart');
+    rule(l.cells.length === MATERIALS.length && l.buttons.length === 6, 'complete');
+    rule(l.buttons.every((r) => inside(l.desk, r)), 'desk');
+    // An icon and a short name; "SELL 100": with the button's border.
+    rule(l.cells.every((r) => r.w >= 8 + 2 + textWidth('H2O') + 6), 'names fit');
+    rule(l.buttons.every((r) => r.w >= textWidth('SELL 100') + 5), 'labels fit');
+    if (layout !== 'desktop') rule([...l.cells, ...l.buttons].every((r) => r.w >= 33 && r.h >= 26) && l.close.w >= 20 && l.close.h >= 20, 'big enough for a finger');
+    return bad;
+  }
+
+  for (const [name, layout, W, H] of [...WIDE, ...PHONES]) it(`${name} ${W}×${H}`, () => expect(rules(layout, W, H)).toEqual([]));
+
+  /** Every canvas a phone can have, lying down and upright. */
+  function* phones(): Generator<[number, number]> {
+    for (let W = 362; W <= 640; W += 3) for (let H = PHONE_MIN_SHORT; H <= Math.min(290, (W * 9) / 16); H += 5) yield [W, H];
+    for (let W = PHONE_MIN_SHORT; W <= 275; W += 3) for (let H = Math.ceil(Math.max(320, W * 1.45)); H <= 580; H += 5) yield [W, H];
+  }
+
+  it('every canvas a phone can have', () => {
+    const bad: string[] = [];
+    for (const [W, H] of phones()) for (const r of rules('phone', W, H)) bad.push(`${W}x${H}: ${r}`);
+    expect(bad).toEqual([]);
+  });
+
+  it('the money on a phone, which opens it, takes the gaps around it for the finger, but no button', () => {
+    const bad: string[] = [];
+    for (const leftHanded of [false, true]) {
+      for (const [W, H] of phones()) {
+        const l = computeLayout({ screenW: W, screenH: H, hudScale: 1, layout: 'phone', leftHanded }) as PhoneLayout;
+        const r = phoneCashTap(l);
+        const c = l.clusters;
+        const others = [l.buildPanel, l.minimap, l.menu, l.relic, c.q, c.e, c.lock, c.brk, c.rot, c.diag, c.x, c.pause, c.units, c.ok];
+        if (r.h < 16 || !inside(r, l.cash) || !inside(l.canvas.full, r) || others.some((o) => overlaps(o, r))) bad.push(`${W}x${H}${leftHanded ? ' left' : ''}: ${JSON.stringify(r)}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+});
+
+// ------------------------------------------------------------------------------------------ the window
+const TOUCH = { pointerType: 'touch' };
+const PRICES = { sell: {}, buy: {} } as NonNullable<PrivateState['trade']>;
+for (const m of MATERIALS) {
+  const [sell, buy] = [exchangePrice(m, false), exchangePrice(m, true)];
+  if (sell !== null) PRICES.sell[m] = sell;
+  if (buy !== null) PRICES.buy[m] = buy;
+}
+const EXCHANGE = 61;
+const all = (n: number) => Object.fromEntries(MATERIALS.map((m) => [m, n])) as Record<MaterialId, number>;
+
+/** The next snapshot: this much in store (whole units), an Exchange of yours that stands, and whatever else changes. */
+function market(s: Setup, have: Partial<Record<MaterialId, number>>, you: Partial<PrivateState> = {}, more: (v: ViewSnapshot) => void = () => {}): void {
+  const last = s.client.view!;
+  const v: ViewSnapshot = {
+    ...last,
+    tick: last.tick + 1,
+    events: [],
+    structures: [...last.structures.filter((x) => x.id !== EXCHANGE), struct(EXCHANGE, 0, 'exchange', 24, 4, 2, 2)],
+    you: { ...last.you, materials: Object.fromEntries(MATERIALS.map((m) => [m, (have[m] ?? 0) * 1000])) as Record<MaterialId, number>, storageCap: 1_500_000, waterCap: 500_000, trade: PRICES, ...you },
+  };
+  more(v);
+  s.t.views.emit(v);
+  s.frame(0);
+}
+const open = (s: Setup, material?: MaterialId) => {
+  s.client.intents.emit({ t: 'Trade', open: true, material });
+  s.frame();
+};
+const windowOf = (s: Setup) => s.hud['common']!.trade;
+const reads = (s: Setup) => texts(s, windowOf(s)['view']).map((t) => t.text);
+const trades = (s: Setup) => s.t.sent.filter((c: Command) => c.t === 'exchange');
+const button = (s: Setup, name: string) => s.hud.ctx.buttons.find((x) => x.region.name === name)!;
+
+describe('the trade window', () => {
+  it('shows all you have, and what the Exchange gives and takes for the material picked', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      market(s, { copper: 1240, iron: 12, aetherite: 30 }, { materialRates: { ...all(0), copper: 3200 } });
+      expect(reads(s)).toEqual([]);
+      open(s);
+      const t = reads(s);
+      for (const x of ['EXCHANGE', '$4,350', ...MATERIALS.map((m) => MATERIAL_SHORT[m]), '1.2K', '12', '30', 'COPPER 1,240/1,500', '+3.2/s']) expect(t, `${layout} ${x}`).toContain(x);
+      expect(t.slice(-12)).toEqual(['SELL 10', '+$6', 'SELL 100', '+$60', 'SELL MAX', '+$744', 'BUY 10', '-$15', 'BUY 100', '-$150', 'BUY MAX', '-$390']);
+      open(s, 'aetherite');
+      expect(reads(s).slice(-12)).toEqual(['SELL 10', '+$150', 'SELL 100', '+$1,500', 'SELL MAX', '+$450', 'BUY 10', 'NOT SOLD', 'BUY 100', 'NOT SOLD', 'BUY MAX', 'NOT SOLD']);
+      expect(['sell-10', 'sell-100', 'sell-max', 'buy-10', 'buy-100', 'buy-max'].map((n) => button(s, `trade-${n}`).disabled)).toEqual([false, true, false, true, true, true]);
+      s.hud.destroy();
+    }
+  });
+
+  it('every text stays inside and off its neighbours, with the longest there are', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      for (const [n, cap] of [[12_345, 12_500], [0, 1500], [1500, 1500]]) {
+        for (const m of MATERIALS) {
+          market(s, all(n), { cash: 12_345_678_000, storageCap: cap * 1000, waterCap: cap * 1000, materialRates: all(-123_000) });
+          open(s, m);
+          const { rect } = windowOf(s);
+          const pane = { x: rect!.x + 3, y: rect!.y + 3, w: rect!.w - 6, h: rect!.h - 6 };
+          const list = texts(s, windowOf(s)['view']);
+          for (const t of list) expect(inside(pane, t.r), `${layout} ${m} ${n} "${t.text}"`).toBe(true);
+          for (let i = 0; i < list.length; i++) for (let k = i + 1; k < list.length; k++) expect(overlaps(list[i].r, list[k].r), `${layout} ${m} ${n} "${list[i].text}" / "${list[k].text}"`).toBe(false);
+          for (const x of s.hud.ctx.buttons.filter((o) => o.visible && /^trade-/.test(o.region.name))) {
+            const own = texts(s, x.view);
+            for (const t of own) expect(t.r.x >= x.rect.x + 2 && t.r.x + t.r.w <= x.rect.x + x.rect.w - 2, `${layout} ${m} ${n} "${t.text}" on ${x.region.name}`).toBe(true);
+          }
+        }
+      }
+      s.hud.destroy();
+    }
+  });
+
+  it('amounts and prices stand out from their buttons', () => {
+    const s = setup('desktop', 1920, 1080, 1, 3);
+    market(s, { copper: 1500, iron: 12 }); // one full, one not
+    open(s, 'iron');
+    const on = s.hud.ctx.buttons.filter((x) => x.visible && /^trade-/.test(x.region.name) && !x.disabled && !x.muted && x['sub']);
+    expect(on.length).toBeGreaterThan(4);
+    for (const x of on) expect(contrast(x['subColor'], (x.active ? STYLE.active : STYLE.button).fill), x.region.name).toBeGreaterThan(4);
+    s.hud.destroy();
+  });
+
+  it('a press picks a material, trades it, and shuts the window', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      const how = layout === 'desktop' ? {} : TOUCH;
+      market(s, { copper: 250, steel: 40 });
+      open(s);
+      press(s, 'trade-sell-100', how);
+      press(s, 'trade-steel', how);
+      expect(s.state.trade).toEqual({ material: 'steel' });
+      expect([button(s, 'trade-steel').active, button(s, 'trade-copper').active]).toEqual([true, false]);
+      press(s, 'trade-sell-max', how);
+      press(s, 'trade-sell-100', how); // only 40 there
+      press(s, 'trade-buy-10', how);
+      expect(trades(s)).toEqual([
+        { t: 'exchange', material: 'copper', amount: 100, buy: false },
+        { t: 'exchange', material: 'steel', amount: 40, buy: false },
+        { t: 'exchange', material: 'steel', amount: 10, buy: true },
+      ]);
+      press(s, 'trade-close', how);
+      expect([s.state.trade, windowOf(s).rect, region(s, 'trade-steel').active]).toEqual([null, null, false]);
+      s.hud.destroy();
+    }
+  });
+
+  it('a tap beside it shuts it on a phone; on PC and iPad the map beside it stays in reach', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      market(s, {});
+      open(s);
+      const { rect } = windowOf(s);
+      const beside = { x: rect!.x - 7, y: rect!.y + 20, w: 2, h: 2 };
+      const p = s.phys(beside);
+      expect(s.hud.hitTest(p.x, p.y)).toBe(layout === 'phone');
+      s.click(beside, TOUCH);
+      expect(s.state.trade === null).toBe(layout === 'phone');
+      s.hud.destroy();
+    }
+  });
+
+  it('without an Exchange it is the list of your materials, and offers to build one', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      const none = (o: Partial<StructureView> | null, enabled = true) =>
+        market(s, { copper: 1240 }, { trade: null, buildables: [b('exchange', 'structure', 'CMD', { cost: { cash: 800, materials: { copper: 30 } }, enabled, reason: enabled ? null : 'Requires Core' })] }, (v) => {
+          v.structures = [...v.structures.filter((x) => x.id !== EXCHANGE), ...(o ? [struct(EXCHANGE, 0, 'exchange', 24, 4, 2, 2, o)] : [])];
+        });
+      none(null);
+      open(s);
+      for (const x of ['MATERIALS', 'COPPER 1,240/1,500', 'BUILD AN EXCHANGE', '$800 Cu30']) expect(reads(s), `${layout} ${x}`).toContain(x);
+      expect(region(s, 'trade-sell-10').active).toBe(false);
+      none(null, false);
+      expect(reads(s)).toContain('REQUIRES CORE');
+      expect(button(s, 'trade-build').disabled).toBe(true);
+      // One on its way needs no second.
+      for (const state of ['plan', 'building'] as const) {
+        none({ state });
+        expect(reads(s)).toContain('YOUR EXCHANGE IS BEING BUILT.');
+        expect(region(s, 'trade-build').active).toBe(false);
+      }
+      none(null);
+      press(s, 'trade-build', layout === 'desktop' ? {} : TOUCH);
+      expect([s.state.placement?.defId, s.state.trade]).toEqual(['exchange', null]);
+      s.hud.destroy();
+    }
+  });
+});
+
+describe('what opens it', () => {
+  it('TRADE on the Exchange', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      market(s, {});
+      s.client.intents.emit({ t: 'Select', id: EXCHANGE });
+      s.frame();
+      expect(says(s, 'TRADE')).toBe(true);
+      press(s, layout === 'phone' ? 'struct-action-0' : 'sel-action-0', layout === 'desktop' ? {} : TOUCH);
+      expect(s.state.trade).toEqual({ material: 'copper' });
+      s.hud.destroy();
+    }
+  });
+
+  it('your money', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      market(s, {});
+      const how = layout === 'desktop' ? {} : TOUCH;
+      if (layout === 'phone') {
+        const { x, y, w: rw, h: rh } = region(s, 'cash');
+        expect({ x, y, w: rw, h: rh }).toEqual(phoneCashTap(s.hud.layout as PhoneLayout));
+        press(s, 'cash', how);
+      } else press(s, 'credits', how);
+      expect(s.state.trade, layout).toEqual({ material: 'copper' });
+      s.hud.destroy();
+    }
+  });
+
+  it('on PC and iPad a material in the sidebar, or in the list of all', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      if (layout === 'phone') continue;
+      const s = setup(layout, w, h, 1, scale);
+      const how = layout === 'desktop' ? {} : TOUCH;
+      market(s, { iron: 30, coal: 20 });
+      s.frame(600); // the strip ranks its materials twice a second
+      const tip = region(s, 'material-1').tooltip!;
+      expect(tip()).toEqual({ title: 'COAL', lines: [{ text: 'C: 20 of 1,500 in store, 0/s', color: INK.text }, { text: 'Click to sell or buy it.', color: INK.dim }] });
+      press(s, 'material-1', how);
+      expect(s.state.trade).toEqual({ material: 'coal' });
+      expect(tip()).toBeNull(); // it would lie over the window, which says all that
+      expect(region(s, 'material-2').active).toBe(false); // two materials, two places
+      // The list lies where the window opens: one makes way for the other.
+      const list = (s.hud.layout as DesktopLayout).materialsList;
+      expect(overlaps(list, windowOf(s).rect!)).toBe(true);
+      press(s, 'materials-more', how);
+      expect([s.state.trade, region(s, 'materials-steel').active]).toEqual([null, true]);
+      press(s, 'materials-steel', how);
+      expect([s.state.trade, region(s, 'materials-list').active, region(s, 'materials-steel').active]).toEqual([{ material: 'steel' }, false, false]);
+      s.hud.destroy();
+    }
+  });
+});
+
+it('the materials in the sidebar: a thousand and more stays off the next icon', () => {
+  const s = setup('desktop', 1920, 1080, 1, 3);
+  market(s, { copper: 1240, iron: 1310, coal: 1480, sand: 1500 });
+  s.frame(600);
+  const bar = s.hud['desktop']!.sidebar;
+  const { materials } = (s.hud.layout as DesktopLayout).sidebar;
+  for (let i = 0; i < 4; i++) {
+    const [icon, amount] = [bar['matIcons'][i], bar['matText'][i]];
+    expect(amount.text).toMatch(/^1\.\dK$/);
+    expect(amount.x).toBeGreaterThanOrEqual(icon.x + 8);
+    expect(amount.x + amount.textW).toBeLessThanOrEqual(i < 3 ? bar['matIcons'][i + 1].x : materials.x + materials.w);
+  }
+});

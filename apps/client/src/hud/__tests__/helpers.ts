@@ -4,6 +4,7 @@ import '@fallpoint/shared';
 import { MATERIALS, defaultSettings, type Command, type MaterialId } from '@fallpoint/shared';
 import { FOG_VISIBLE, SF, UF, type BuildableView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, type Application } from 'pixi.js';
+import { expect } from 'vitest';
 import { GameClient } from '../../game/client';
 import { GameController } from '../../game/controller';
 import type { Intent } from '../../game/intents';
@@ -13,10 +14,37 @@ import { createClientState } from '../../game/state';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { createHud, type HudImpl } from '../index';
 import type { Rect } from '../layout';
+import type { Region } from '../regions';
+import type { PixelText } from '../text';
 
 const W = 64;
 const H = 64;
 export const PX = 256;
+
+/** PC and iPad canvases (HUD px), then phones between their strips (docs/DECISIONS.md D-CLIENT-37), lying down and upright. */
+export const WIDE: readonly [string, Layout, number, number][] = [
+  ['PC', 'desktop', 640, 360],
+  ['PC 4:3', 'desktop', 682, 512],
+  ['iPad', 'tablet', 796, 531],
+  ['iPad upright', 'tablet', 683, 910],
+];
+export const PHONES: readonly [string, Layout, number, number][] = [
+  ['iPhone 13 lying down', 'phone', 450, 197],
+  ['iPhone SE lying down', 'phone', 444, 220],
+  ['Pixel lying down', 'phone', 570, 270],
+  ['iPhone 13', 'phone', 234, 398],
+  ['iPhone 13 app', 'phone', 234, 457],
+  ['iPhone 13 mini', 'phone', 225, 377],
+  ['Galaxy S7', 'phone', 205, 320],
+];
+/** Some of them for `setup`: layout, physical px and HUD scale. */
+export const SCREENS = [
+  ['desktop', 1920, 1080, 3],
+  ['tablet', 2388, 1593, 3],
+  ['phone', 2250, 985, 5],
+  ['phone', 1170, 1990, 5],
+  ['phone', 985, 1600, 5],
+] as const;
 
 export class FakeTransport implements MatchTransport {
   readonly kind = 'local' as const;
@@ -112,7 +140,7 @@ export function view(tick: number): ViewSnapshot {
   const materials = zeros();
   materials.copper = 300_000;
   const you = {
-    pid: 0, alive: true, placement: 0, cash: 4_350_000, cashRate: 42_000, materials, materialRates: zeros(), storageCap: 0, waterCap: 0,
+    pid: 0, alive: true, placement: 0, cash: 4_350_000, cashRate: 42_000, materials, materialRates: zeros(), storageCap: 0, waterCap: 0, trade: null,
     power: { gen: 100_000, demand: 50_000, stored: 0, cap: 0, satisfaction: 1000 }, supply: { used: 4, cap: 20 }, harvesters: 0,
     coreTier: 1, coreId: 50, coreUpgrade: null, commanderId: 1, commanderRespawnTick: -1, commanderDeaths: 0,
     abilities: { boost: 0, flare: 100, signature: 0, payload: 0 }, signature: 'x', cmdr: { assist: true, priority: 0, mineTile: -1 },
@@ -175,4 +203,36 @@ export function setup(layout: Layout = 'desktop', w = 1280, h = 720, dpr = 1, hu
     frame();
   };
   return { t, client, ctl, state, hud, canvas, app, history, frame, at, phys, click, advance: (ms: number) => (now += ms), now: () => now };
+}
+
+export type Setup = ReturnType<typeof setup>;
+
+/** Texts on the HUD, or in one part of it, and where they are (HUD px). */
+export function texts(s: Setup, from: Container = s.hud.root): { text: string; r: Rect }[] {
+  const g = s.hud.layout!.canvas;
+  const list: { text: string; r: Rect }[] = [];
+  const walk = (c: Container) => {
+    if (!c.visible) return;
+    const t = c as PixelText;
+    if ('textW' in c && t.text) {
+      const at = c.getBounds();
+      list.push({ text: t.text, r: { x: (at.x - g.ox) / g.scale, y: (at.y - g.oy) / g.scale, w: at.width / g.scale, h: at.height / g.scale } });
+    } else for (const ch of c.children) walk(ch as Container);
+  };
+  walk(from);
+  return list;
+}
+
+export const says = (s: Setup, text: string): boolean => texts(s).some((t) => t.text === text);
+
+export function region(s: Setup, name: string): Region {
+  const r = (s.hud.regions as unknown as { list: Region[] }).list.find((x) => x.name === name);
+  if (!r) throw new Error(`no region ${name}`);
+  return r;
+}
+
+export function press(s: Setup, name: string, o: Record<string, unknown> = {}): void {
+  const r = region(s, name);
+  expect(r.active, name).toBe(true);
+  s.click({ x: r.x, y: r.y, w: r.w, h: r.h }, o);
 }

@@ -2,6 +2,7 @@
 //  - Unload (§11.9): own transports with passengers (the Skylifter) and buildings your infantry garrison;
 //  - the Core tier upgrade (§9.3): cost, "Requires Tech Lab", progress while it builds, cancel (refunds what was paid);
 //  - Comms / Locator Array research (Sweep, Detection Suite, Phased Array, Deep Scan);
+//  - the Exchange's trade window (§8.8);
 //  - the water toggles: Water Boost on drills (§8.3) and Coolant on turrets (§8.9), so water has a use before the
 //    Steam Turbine.
 // Pure rules over the client view, shared by the desktop / tablet selection panel and the phone's structure card.
@@ -33,11 +34,11 @@ export interface ActionWorld {
   readonly structures: ReadonlyMap<number, StructureView>;
 }
 
-export type ActionKind = 'unload' | 'core' | 'core_cancel' | 'research' | 'coolant' | 'water' | 'power' | 'priority' | 'targeting';
+export type ActionKind = 'unload' | 'core' | 'core_cancel' | 'research' | 'trade' | 'coolant' | 'water' | 'power' | 'priority' | 'targeting';
 
 export interface SelAction {
   kind: ActionKind;
-  /** Stable per button: 'unload', 'core', 'coolant', 'water', 'power', 'priority', 'targeting', 'research:<id>'. */
+  /** Stable per button: 'unload', 'core', 'trade', 'coolant', 'water', 'power', 'priority', 'targeting', 'research:<id>'. */
   key: string;
   /** Button label (fits a ~56 px slot). */
   label: string;
@@ -283,6 +284,12 @@ export function structureActions(w: ActionWorld, s: StructureView, out: SelActio
     a.desc = u.desc;
     a.brief = u.brief.toUpperCase();
     a.reason = s.state !== 'active' ? 'NOT BUILT YET' : techReason(w, u.tier) || shortfall(v, u.cost);
+    out.push(a);
+  }
+  if (role === 'exchange') {
+    const a = action('trade', 'trade', 'TRADE', 'EXCHANGE', { t: 'Trade' });
+    a.desc = 'Sell materials for cash, or buy the ones you lack.';
+    a.reason = s.state !== 'active' ? 'NOT BUILT YET' : '';
     out.push(a);
   }
   // Water toggles, turret targeting, crafter power and priority.

@@ -23,8 +23,11 @@ interface ActionSpec {
   readonly label: string;
   readonly group: BindingGroup;
   readonly kind: ActionKind;
-  /** Only meaningful with own units selected / while placing (Classic cameo letters fall through otherwise, §17.2). */
-  readonly when?: 'units' | 'placing' | 'cargo';
+  /**
+   * Only meaningful with own units selected / while placing (Classic cameo letters fall through otherwise, §17.2);
+   * 'spare' = always, but a cameo letter comes first there.
+   */
+  readonly when?: 'units' | 'placing' | 'cargo' | 'spare';
 }
 
 export const ACTIONS = [
@@ -82,6 +85,7 @@ export const ACTIONS = [
   { id: 'rotate', label: 'Rotate placement', group: 'building', kind: 'press', when: 'placing' },
   { id: 'repair_mode', label: 'Repair mode', group: 'building', kind: 'press' },
   { id: 'sell_mode', label: 'Sell mode', group: 'building', kind: 'press' },
+  { id: 'trade', label: 'Materials / Exchange', group: 'building', kind: 'press', when: 'spare' },
   { id: 'chat_team', label: 'Chat: team', group: 'interface', kind: 'press' },
   { id: 'chat_all', label: 'Chat: all', group: 'interface', kind: 'press' },
   { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'interface', kind: 'press' },
@@ -157,6 +161,7 @@ const COMMON: TableSpec = {
   rotate: 'KeyR',
   repair_mode: 'KeyJ',
   sell_mode: 'KeyK',
+  trade: 'KeyI',
   chat_team: 'Enter',
   chat_all: 'Shift+Enter',
   scoreboard: 'Tab',

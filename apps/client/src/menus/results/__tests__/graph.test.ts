@@ -1,10 +1,11 @@
 // The post-match graph's picture (§3.3, D-CLIENT-36): everything inside its frame, the picked player's line on top, a
 // cross where someone fell, and a crosshair that stops where there is something to read.
-import { MASTER_PALETTE, P, PLAYER_RAMPS } from '@fallpoint/shared/data/palette';
+import { P, PLAYER_RAMPS } from '@fallpoint/shared/data/palette';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import { describe, expect, it } from 'vitest';
 import { metricSeries, resultRows, type Metric } from '../../../game/postmatch';
 import { makeResults, type MadePlayer } from '../../../game/__tests__/results';
+import { contrast } from '../../../hud/__tests__/contrast';
 import { drawGraph, graphBox, lineColor, stopAt, xOf, yOf, type GraphInput } from '../graph';
 
 function inputOf(players: MadePlayer[], o: { sec?: number; metric?: Metric; grace?: number } = {}): GraphInput {
@@ -21,16 +22,6 @@ const count = (img: IndexedImage, c: number, x0 = 0, x1 = img.w) => {
   return n;
 };
 const army = (f: (sec: number) => number) => (sec: number): [number, number, number] => [0, 0, f(sec)];
-
-/** WCAG contrast of two palette colours. */
-function contrast(a: number, b: number): number {
-  const lum = (i: number) => {
-    const ch = [16, 8, 0].map((s) => ((MASTER_PALETTE[i] >> s) & 255) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
-  };
-  const [hi, lo] = [lum(a), lum(b)].sort((p, q) => q - p);
-  return (hi + 0.05) / (lo + 0.05);
-}
 
 describe('line colours', () => {
   it('gives every player colour a line of its own that stands out from the ground', () => {

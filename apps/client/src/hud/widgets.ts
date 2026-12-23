@@ -40,6 +40,10 @@ export class Button {
   private readonly icon: Sprite | null;
   private readonly hot: PixelText | null;
   private readonly badge: PixelText;
+  /** A second line under the label. */
+  private sub: PixelText | null = null;
+  private subColor: number = INK.dim;
+  private subY = 0;
   private readonly dim = new Sprite();
   private wipe: Sprite | null = null;
   private readonly iconScale: number;
@@ -133,6 +137,20 @@ export class Button {
     this.badge.setText(text, color);
   }
 
+  /** A second line under the label (what it costs, how much there is); '' takes it away. */
+  setSub(text: string, color: number = INK.dim): void {
+    if (!this.sub) {
+      if (!text) return;
+      this.sub = new PixelText({ align: 'center' });
+      this.view.addChild(this.sub);
+    }
+    if (color !== this.subColor) {
+      this.subColor = color;
+      this.styleKey = -1;
+    }
+    if (this.sub.setText(text)) this.layoutContent();
+  }
+
   /** Cooldown remaining 0..1 (0 = ready): dithered clock wipe over the button (§18.7). */
   setCooldown(remaining: number): void {
     const step = remaining <= 0 ? -1 : Math.max(0, Math.min(WIPE_STEPS - 1, Math.floor((1 - remaining) * WIPE_STEPS)));
@@ -155,6 +173,10 @@ export class Button {
   private layoutContent(): void {
     const { w, h } = this.r;
     let lx = Math.floor(w / 2);
+    // With a second line the first one, and the icon in it, make room for that.
+    const capH = FONT_METRICS[this.label?.font ?? 'body'].capH;
+    const lineH = FONT_METRICS.body.capH + 2;
+    const up = this.sub?.text ? lineH : 0;
     if (this.icon && this.icon.visible) {
       const iw = this.icon.texture.width * this.iconScale;
       const ih = this.icon.texture.height * this.iconScale;
@@ -164,13 +186,15 @@ export class Button {
         this.iconX = x0;
         lx = x0 + iw + 2 + Math.floor(this.label.textW / 2);
       } else this.iconX = Math.floor((w - iw) / 2);
-      this.iconY = Math.floor((h - ih) / 2);
+      this.iconY = Math.floor((h - up - ih) / 2);
       this.icon.position.set(this.iconX, this.iconY);
     }
     if (this.label) {
-      this.labelY = Math.floor((h - FONT_METRICS[this.label.font].capH) / 2);
+      this.labelY = Math.floor((h - up - capH) / 2);
       this.label.position.set(lx, this.labelY);
     }
+    this.subY = Math.floor((h - up - capH) / 2) + capH + 2;
+    this.sub?.position.set(Math.floor(w / 2), this.subY);
     if (this.hot) this.hot.position.set(2, 2);
     this.badge.position.set(w - 2, h - 9);
     if (w > 2 && h > 2) {
@@ -191,10 +215,12 @@ export class Button {
     drawPanel(this.bg, 0, 0, this.r.w, this.r.h, STYLE[name]);
     this.label?.setColor(this.disabled ? INK.off : this.active ? INK.accent : this.muted ? INK.dim : INK.text);
     this.hot?.setColor(this.disabled ? INK.off : INK.accent);
+    this.sub?.setColor(this.disabled ? INK.off : this.subColor);
     this.dim.visible = this.disabled;
     // Pressed buttons shift their content down-right by one pixel (classic bevel press).
     const off = pressed ? 1 : 0;
     if (this.label) this.label.position.y = this.labelY + off;
+    if (this.sub) this.sub.position.y = this.subY + off;
     if (this.icon) this.icon.position.set(this.iconX + off, this.iconY + off);
   }
 }

@@ -464,6 +464,17 @@ export interface PhoneLayout {
   popupArea: Rect;
 }
 
+/**
+ * Where a finger opens the trade window from the money (D-CLIENT-48): the line itself is thin, so the gaps around it
+ * count too, or the power where that sits on top of it.
+ */
+export function phoneCashTap(l: Pick<PhoneLayout, 'cash' | 'power' | 'canvas'>): Rect {
+  const { cash, power, canvas } = l;
+  const top = power.y < cash.y ? power.y : cash.y - 3;
+  const bottom = Math.min(cash.y + cash.h + 3, canvas.full.y + canvas.full.h);
+  return rect(cash.x, top, cash.w, bottom - top);
+}
+
 export interface PhoneClusters {
   q: Rect;
   e: Rect;

@@ -36,8 +36,8 @@ import { relaunchClosed, relaunchCost, relaunchDescending } from '../sim/royale/
 import type { Command } from '../sim/commands';
 import { mainGridPower, onMainGrid } from '../sim/grid';
 import { footprintOf, needsGrid, nodeReaches } from '../sim/placerules';
+import { exchangePrice } from '../sim/exchange';
 import { coreUpgradeBlocked, coreUpgradeCost } from '../sim/systems/construction';
-import { exchangePrice } from '../sim/systems/economy';
 import { goldTiles } from '../sim/systems/harvest';
 import { coreRadius } from '../sim/systems/matchflow';
 import { costFor } from '../sim/resources';
