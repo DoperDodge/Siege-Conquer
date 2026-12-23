@@ -24,7 +24,23 @@ class SeenTracker {
 describe('MatchCore interest management', () => {
   it('never sends a client anything it cannot see (no-leak fog test, §25.1)', () => {
     const tracker = new SeenTracker();
-    const stats = { frames: 0, units: 0, structures: 0, ghosts: 0, projectiles: 0, pickups: 0, enemyUnits: 0, fogChecks: 0, ownVeils: 0, enemyVeils: 0 };
+    const stats = { frames: 0, units: 0, structures: 0, ghosts: 0, projectiles: 0, pickups: 0, enemyUnits: 0, fogChecks: 0, ownVeils: 0, enemyVeils: 0, enemyFx: 0, cutFx: 0 };
+    // What the two teams saw in the last few ticks with effects: a frame brings the events of all ticks since the last one.
+    const lately: { tick: number; seen: Uint8Array[] }[] = [];
+    const remember = (w: World) => {
+      while (lately.length && lately[0].tick <= w.tick - 4) lately.shift();
+      if (!w.events.some((e) => e.t === 'fx')) return;
+      const seen = [0, 1].map((team) => {
+        const out = new Uint8Array(w.map.width * w.map.height);
+        for (let i = 0; i < out.length; i++) if (tileVisible(w, team, i)) out[i] = 1;
+        return out;
+      });
+      lately.push({ tick: w.tick, seen });
+    };
+    const sawLately = (w: World, team: number, x: number, y: number) => {
+      const tile = Math.floor(y / SUB_PER_TILE) * w.map.width + Math.floor(x / SUB_PER_TILE);
+      return tileVisible(w, team, tile) || lately.some((l) => l.seen[team][tile] === 1);
+    };
     const check = (seat: Seat, kind: 'init' | 'full' | 'delta', w: World) => {
       const pid = seat.pid;
       const team = w.players[pid].team;
@@ -71,6 +87,13 @@ describe('MatchCore interest management', () => {
         expect(ownBundle || subVisibleTo(w, team, pr.x, pr.y), `projectile ${pr.id} in fog`).toBe(true);
         stats.projectiles++;
       }
+      for (const e of v.events) {
+        if (e.t !== 'fx' || e.id === 'veil_shatter' || e.id === 'exposure') continue;
+        if (e.owner !== undefined && w.players[e.owner]?.team === team) continue;
+        for (const [x, y] of [[e.x, e.y], [e.x2 ?? e.x, e.y2 ?? e.y]]) expect(sawLately(w, team, x, y), `${e.id} of p${e.owner} at ${x / SUB_PER_TILE},${y / SUB_PER_TILE} in fog`).toBe(true);
+        stats.enemyFx++;
+        if (e.cut) stats.cutFx++;
+      }
       for (const pk of v.pickups) {
         expect(pk.beacon || subVisibleTo(w, team, pk.x, pk.y), `pickup ${pk.id} in fog`).toBe(true);
         stats.pickups++;
@@ -115,8 +138,19 @@ describe('MatchCore interest management', () => {
         lookout = u.id;
       }
       if (t === 140) h.core.world.units.get(lookout)!.hp = 0;
+      // An attack out of the fog on both: Titans hit from further off than a building sees, artillery from further still.
+      if (t === 4500) {
+        const w = h.core.world;
+        const mid = (w.map.width * SUB_PER_TILE) / 2;
+        for (const pid of [0, 1]) {
+          const c = w.structures.get(w.players[pid].coreId)!;
+          const units = ['titan_walker', 'titan_walker', 'artillery_truck', 'artillery_truck'].map((def, k) => spawnUnit(w, def, 2, c.x + (c.x > mid ? -20 : 20) * SUB_PER_TILE, c.y + (2 * k - 3) * SUB_PER_TILE).id);
+          h.core.sim.command(2, { t: 'move', units, x: c.x, y: c.y, attackMove: true });
+        }
+      }
       h.step();
       tracker.update(h.core.world);
+      remember(h.core.world);
     }
     const w = h.core.world;
     const secs = w.tick / 20;
@@ -125,6 +159,8 @@ describe('MatchCore interest management', () => {
     expect(h.rejected).toBe(0);
     expect(stats.enemyUnits).toBeGreaterThan(100); // the armies did meet
     expect(stats.ghosts).toBeGreaterThan(0);
+    expect(stats.enemyFx).toBeGreaterThan(100);
+    expect(stats.cutFx).toBeGreaterThan(0);
     expect(stats.ownVeils).toBeGreaterThan(100);
     expect(stats.enemyVeils).toBeGreaterThan(100); // the one seen from outside
     expect(stats.enemyVeils).toBeLessThan(stats.ownVeils); // the others stay a secret

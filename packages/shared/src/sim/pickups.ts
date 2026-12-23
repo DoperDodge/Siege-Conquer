@@ -162,7 +162,7 @@ function salvagerTick(world: World, s: Structure): void {
     for (const [m, v] of Object.entries(best.materials)) store.put(m as MaterialId, v ?? 0, s, 'craft');
     emit(world, { t: 'fx', id: 'pickup', x: best.x, y: best.y, owner: s.owner });
   }
-  emit(world, { t: 'fx', id: 'salvage', x: s.x, y: s.y, x2: best.x, y2: best.y, owner: s.owner });
+  emit(world, { t: 'fx', id: 'salvage', x: s.x, y: s.y, owner: s.owner });
 }
 
 /** Expire old pickups and run Salvagers. Called from deaths() each tick. */

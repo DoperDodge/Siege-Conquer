@@ -18,9 +18,9 @@
 
 import { CORE_RADIUS, CORE_RADIUS_WORLDSCAR, CORE_TIERS, ECON, MATERIALS } from '../data/constants';
 import '../data/maps';
-import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef } from '../data/registry';
+import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef, weaponById } from '../data/registry';
 import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
-import { MILLI, SUB_PER_TILE } from '../math/fixed';
+import { isqrt, MILLI, SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
 import { beams, beamTileAt } from '../sim/beams';
 import type { LobbySettings } from '../sim/settings';
@@ -38,7 +38,7 @@ import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { matchSec, queueCategoryFor } from '../sim/world';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 12;
+export const VIEW_VERSION = 13;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -318,7 +318,10 @@ export interface MuffledEvent {
   y: number;
   big?: boolean;
 }
-export type ViewEvent = SimEvent | MuffledEvent;
+type FxEvent = Extract<SimEvent, { t: 'fx' }>;
+/** An effect. One between two points of which the viewer sees only one stops where their sight ends: `cut` is that end. */
+export type FxView = FxEvent & { cut?: 'from' | 'to' };
+export type ViewEvent = Exclude<SimEvent, FxEvent> | FxView | MuffledEvent;
 
 export interface PowerView {
   /** Main Grid generation and demand (milli-PU/s). */
@@ -1047,8 +1050,45 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
 const GLOBAL_FX = new Set(['veil_shatter', 'superweapon_launch', 'exposure']);
 
 /**
+ * The last point in sight on the way from (x0, y0), which is in sight, to (x1, y1), which isn't. It goes by steps of a
+ * fixed length, so that it says nothing about how far off the hidden end is.
+ */
+function sightEnd(world: World, team: number, x0: number, y0: number, x1: number, y1: number): [number, number] {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = isqrt(dx * dx + dy * dy) || 1;
+  let end: [number, number] = [x0, y0];
+  for (let d = SUB_PER_TILE / 4; d < len; d += SUB_PER_TILE / 4) {
+    const x = x0 + Math.round((dx * d) / len);
+    const y = y0 + Math.round((dy * d) / len);
+    if (!subVisible(world, team, x, y)) break;
+    end = [x, y];
+  }
+  return end;
+}
+
+/** An effect as `team` sees it (§12.5), or null: nobody learns where in the fog a shot came from or went to. */
+function shownFx(world: World, team: number, e: FxEvent): FxView | null {
+  // Your side's own, to where it was aimed. (A chain picks its own way.)
+  if (e.id !== 'chain' && e.owner !== undefined && world.players[e.owner]?.team === team) return e;
+  const from = subVisible(world, team, e.x, e.y);
+  if (e.x2 === undefined || e.y2 === undefined) return from ? e : null;
+  const to = subVisible(world, team, e.x2, e.y2);
+  if (from && to) return e;
+  if (from) {
+    const [x2, y2] = sightEnd(world, team, e.x, e.y, e.x2, e.y2);
+    return { ...e, x2, y2, cut: 'to' };
+  }
+  // Of a shot whose projectile is seen for itself, or whose rail is, this is only the flash.
+  const w = weaponById(e.id);
+  if (!to || w?.projectile || w?.pierce) return null;
+  const [x, y] = sightEnd(world, team, e.x2, e.y2, e.x, e.y);
+  return { ...e, x, y, cut: 'from' };
+}
+
+/**
  * Filter this tick's events for one viewer (§21.5): VOX/alerts/banners addressed to them; fx only when
- * visible; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
+ * visible, and only as much of them; fogged big sounds become coarse `muffled` events; kill feed for big kills and kills involving
  * the viewer's team; team chat only within the team. In the tick the match ends, every fx and sound (D-BR-27).
  *
  * A spectator (`reader`) sees and hears what the player `pid` does, except that chat is their own to read, and
@@ -1074,9 +1114,11 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
           out.push({ t: 'muffled', id: e.id, x: Math.round(e.x / g) * g, y: Math.round(e.y / g) * g, big: true });
         }
         break;
-      case 'fx':
-        if (over || e.owner === pid || GLOBAL_FX.has(e.id) || subVisible(world, team, e.x, e.y) || (e.x2 !== undefined && e.y2 !== undefined && subVisible(world, team, e.x2, e.y2))) out.push(e);
+      case 'fx': {
+        const fx = over || GLOBAL_FX.has(e.id) ? e : shownFx(world, team, e);
+        if (fx) out.push(fx);
         break;
+      }
       case 'kill': {
         const involved = (o: number) => o >= 0 && world.players[o] !== undefined && world.players[o].team === team;
         if (e.big || involved(e.killer) || involved(e.victim)) out.push(e);

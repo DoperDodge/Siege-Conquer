@@ -1,8 +1,8 @@
 // Effects logic (§21.7 step 5, §19.4): explosion choice, scorch fading by dithering, particles, weapon lookup.
 import '@fallpoint/shared';
-import { allUnitDefs } from '@fallpoint/shared';
+import { allUnitDefs, weaponById } from '@fallpoint/shared';
 import { MASTER_COUNT, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
-import { UF } from '@fallpoint/shared/net/index';
+import { UF, type ViewEvent } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { HARVESTER } from '../../input/__tests__/helpers';
 import {
@@ -24,10 +24,9 @@ import {
   shockRadius,
   tracerColors,
   waveRadius,
-  weaponById,
 } from '../effects';
 import { shakeOffset } from '../index';
-import { artFor, paint, renderSetup } from './helpers';
+import { artFor, fx, paint, renderSetup } from './helpers';
 
 describe('explosions and tracers', () => {
   it('picks the large sheet from 1.25 tiles of splash up', () => {
@@ -46,6 +45,51 @@ describe('explosions and tracers', () => {
     const w = allUnitDefs().find((d) => d.weapons.length)!.weapons[0];
     expect(weaponById(w.id)).toBe(w);
     expect(weaponById('death')).toBeUndefined();
+  });
+});
+
+describe('shots that cross the edge of your sight (§12.5, D-NET-29)', () => {
+  const lib = artFor([], true);
+  /** What is drawn at first, above and below the line itself, at either end of a shot from (320, 320) to (448, 320). */
+  function ends(id: string, cut?: 'from' | 'to') {
+    const f = renderSetup(lib);
+    const e = new EffectsLayer();
+    f.push((v) => {
+      v.events = [{ ...fx(id, 20, 20, 1), x2: 28 * 4096, y2: 20 * 4096, cut } as ViewEvent];
+    });
+    e.draw(f.rc, [], 0);
+    f.frame(16); // sparks fly
+    e.draw(f.rc, [], 0);
+    const p = paint(e.layer.container);
+    const at = (x: number) => p.within(x - 12, 300, x + 12, 319) + p.within(x - 12, 321, x + 12, 340);
+    return { start: at(320), end: at(448), line: p.within(340, 320, 430, 320) };
+  }
+
+  it('a flash only where the shooter is seen, a hit only where the target is', () => {
+    const whole = ends('pulse');
+    expect(whole.start).toBeGreaterThan(0);
+    expect(whole.end).toBeGreaterThan(0);
+    expect(whole.line).toBeGreaterThan(20);
+    expect(ends('pulse', 'from')).toEqual({ ...whole, start: 0, end: expect.any(Number) });
+    expect(ends('pulse', 'from').end).toBeGreaterThan(0);
+    expect(ends('pulse', 'to')).toEqual({ ...whole, end: 0 });
+  });
+
+  it('the same for chains, rails and Point Defense', () => {
+    for (const id of ['beam', 'intercept']) {
+      expect(ends(id).end, id).toBeGreaterThan(0);
+      expect(ends(id, 'from').end, id).toBeGreaterThan(0);
+      expect(ends(id, 'to'), id).toEqual({ start: 0, end: 0, line: ends(id).line });
+    }
+    // (A chain is jagged: it is the spark at its end that goes.)
+    expect(ends('chain', 'from').end).toBe(ends('chain').end);
+    expect(ends('chain', 'to').end).toBeLessThan(ends('chain').end);
+  });
+
+  it('of a shell fired into the fog only the flash', () => {
+    const { start, end, line } = ends('howitzer', 'to');
+    expect(start).toBeGreaterThan(0);
+    expect([end, line]).toEqual([0, 0]);
   });
 });
 

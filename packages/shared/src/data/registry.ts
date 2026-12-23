@@ -1,13 +1,15 @@
 // Content registry: merges common data with faction modules and answers lookups.
 // Faction modules call registerFaction(...) at import time (see data/factions/all.ts).
 
-import type { FactionDef, FactionId, StructureDef, UnitDef, MapDef } from './types';
+import type { FactionDef, FactionId, StructureDef, UnitDef, MapDef, WeaponDef } from './types';
 import { COMMON_STRUCTURES } from './structures';
 import { COMMON_UNITS, COMMANDER_DEFS } from './units';
 import { FACTIONS } from './factions';
 
 const unitMap = new Map<string, UnitDef>();
 const structureMap = new Map<string, StructureDef>();
+/** Every weapon by id, made when first asked for. */
+let weaponMap: Map<string, WeaponDef> | null = null;
 const mapDefs = new Map<string, MapDef>();
 
 for (const u of COMMON_UNITS) unitMap.set(u.id, u);
@@ -26,6 +28,7 @@ export function registerFaction(c: FactionContent): void {
   for (const u of c.units ?? []) unitMap.set(u.id, u);
   for (const s of c.structures ?? []) structureMap.set(s.id, s);
   if (c.patch) Object.assign(FACTIONS[c.faction], c.patch);
+  weaponMap = null;
 }
 
 export function registerMap(def: MapDef): void {
@@ -56,6 +59,16 @@ export function allUnitDefs(): UnitDef[] {
 }
 export function allStructureDefs(): StructureDef[] {
   return [...structureMap.values()];
+}
+
+/** The weapon of a unit or a turret by its id, if there is one. */
+export function weaponById(id: string): WeaponDef | undefined {
+  if (!weaponMap) {
+    weaponMap = new Map();
+    for (const u of unitMap.values()) for (const w of u.weapons) if (!weaponMap.has(w.id)) weaponMap.set(w.id, w);
+    for (const { turret: w } of structureMap.values()) if (w && !weaponMap.has(w.id)) weaponMap.set(w.id, w);
+  }
+  return weaponMap.get(id);
 }
 
 export function hasMapDef(id: string): boolean {

@@ -138,7 +138,7 @@ Sections, each prefixed by a presence bitmask:
 | fog | when it changed: run-length list over tiles whose state changed (skip, run, 2-bit states) |
 | buildable / severed | when changed: XOR against the previous bitset, run-length coded |
 | tilePatches | varint list |
-| events | value codec list |
+| events | value codec list. An `fx` between two points of which the viewer sees only one is cut where their sight ends; `cut` (`from` or `to`) names that end (D-NET-29) |
 | you (private) | top-level keys whose value changed, value-coded; `buildables` diffs per entry |
 
 ## 6. Interest management (§21.5)
@@ -146,9 +146,9 @@ Sections, each prefixed by a presence bitmask:
 `net/view.ts` `buildView` is the only source of what a client may know: own entities, entities on tiles
 its team sees now, ghosts of structures it saw, its own private state. The snapshotter only encodes
 `buildView` output, so the codec cannot add knowledge. The **no-leak test** decodes every frame sent to
-every client in a bot match and asserts that each unit, structure, projectile and pickup in it is either
-the client's own or allied, or visible to the client's team at that tick (ghosts must match a structure
-the team has seen). Of the projectiles, only Mass Driver bundles are sent to their own side out of sight;
+every client in a bot match and asserts that each unit, structure, projectile, pickup and point of an
+effect in it is either the client's own or allied, or visible to the client's team at that tick (ghosts
+must match a structure the team has seen). Of the projectiles, only Mass Driver bundles are sent to their own side out of sight;
 every other shot, an own one included, only while it is in view.
 
 **Spectating (§13.10, D-BR-28).** A player who is out gets somebody else's view: the snapshot is what

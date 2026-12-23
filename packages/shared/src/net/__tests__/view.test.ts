@@ -7,6 +7,7 @@ import { benchCommander, placeUnit, run, see, testSim, weaponsFree, wire } from 
 import { beams } from '../../sim/beams';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
+import type { SimEvent, World } from '../../sim/types';
 import { spawnCache, spawnLoot } from '../../sim/pickups';
 import { placeBuilt } from '../../sim/systems/construction';
 import { tileVisible } from '../../sim/visibility';
@@ -228,6 +229,107 @@ describe('buildView', () => {
     // Whoever watches the outpost learns that it fires, not at what.
     const out = events.find((e) => e.t === 'fx' && e.id === 'bundle_out');
     expect(out).toEqual({ t: 'fx', id: 'bundle_out', x: from.x, y: from.y, owner: 0 });
+  });
+
+  describe('effects between two points: shots, chains, rails, interceptions (§12.5, §21.5)', () => {
+    /** Player 1 has one pair of eyes, at the middle of tile (100, 100); player 2 is on player 0's side. */
+    const field = () => {
+      const sim = testSim({ factions: ['bulwark', 'voltwrights', 'starfall'] });
+      const w = sim.world;
+      w.players[2].team = 0;
+      weaponsFree(w);
+      for (const p of w.players) benchCommander(w, p.id);
+      const eye = spawnUnit(w, 'rifleman', 1, 0, 0);
+      eye.fx.scripted = true;
+      placeUnit(eye, 100, 100);
+      see(w);
+      return { sim, w, eye };
+    };
+    const sub = (tiles: number) => Math.round(tiles * SUB_PER_TILE);
+    const fx = (id: string, owner: number, x: number, y: number, x2: number, y2: number): SimEvent => ({ t: 'fx', id, x: sub(x), y: sub(y), x2: sub(x2), y2: sub(y2), owner });
+    const sees = (w: World, team: number, x: number, y: number) => tileVisible(w, team, Math.floor(y / SUB_PER_TILE) * w.map.width + Math.floor(x / SUB_PER_TILE));
+    const shown = (w: World, pid: number, e: SimEvent) => filterEvents(w, pid, w.players[pid].team, [e])[0] as Extract<SimEvent, { t: 'fx' }> & { cut?: string };
+
+    it('a shot out of the fog comes from the edge of sight, and doesn’t tell from how far', () => {
+      const { w } = field();
+      const near = shown(w, 1, fx('rifle', 0, 111.5, 100.5, 100.5, 100.5));
+      expect(near).toEqual({ t: 'fx', id: 'rifle', x: expect.any(Number), y: sub(100.5), x2: sub(100.5), y2: sub(100.5), owner: 0, cut: 'from' });
+      expect(sees(w, 1, near.x, near.y)).toBe(true);
+      expect(sees(w, 1, near.x + sub(0.26), near.y)).toBe(false);
+      for (const x of [112.3, 118.5, 125.9]) expect(shown(w, 1, fx('rifle', 0, x, 100.5, 100.5, 100.5))).toEqual(near);
+      // From aside: still on the way to the shooter, and in sight.
+      const skew = shown(w, 1, fx('rifle', 0, 112.5, 108.5, 100.5, 100.5));
+      expect(sees(w, 1, skew.x, skew.y)).toBe(true);
+      expect(skew.x).toBeGreaterThan(sub(102));
+      expect(Math.abs((skew.y - sub(100.5)) / (skew.x - sub(100.5)) - 8 / 12)).toBeLessThan(0.001);
+    });
+
+    it('a shot into the fog shows which way it goes, not what it is fired at', () => {
+      const { w } = field();
+      const far = shown(w, 1, fx('rifle', 0, 103.5, 100.5, 116.5, 100.5));
+      expect(far).toEqual({ t: 'fx', id: 'rifle', x: sub(103.5), y: sub(100.5), x2: expect.any(Number), y2: sub(100.5), owner: 0, cut: 'to' });
+      expect(sees(w, 1, far.x2!, far.y2!)).toBe(true);
+      expect(far).toEqual(shown(w, 1, fx('rifle', 0, 103.5, 100.5, 121, 100.5)));
+      // A shell or a rail is seen for itself: of the shot only the flash.
+      expect(shown(w, 1, fx('howitzer', 0, 103.5, 100.5, 116.5, 100.5))).toEqual({ ...far, id: 'howitzer' });
+      expect(shown(w, 1, fx('howitzer', 0, 116.5, 100.5, 100.5, 100.5))).toBeUndefined();
+      expect(shown(w, 1, fx('rail', 0, 116.5, 100.5, 100.5, 100.5))).toBeUndefined();
+    });
+
+    it('both ends in sight: all of it; neither: nothing', () => {
+      const { w } = field();
+      const both = fx('rifle', 0, 103.5, 100.5, 98.5, 102.5);
+      expect(shown(w, 1, both)).toEqual(both);
+      expect(shown(w, 1, fx('rifle', 0, 112.5, 100.5, 112.5, 96.5))).toBeUndefined();
+      // ...even when it crosses what the eyes see.
+      expect(shown(w, 1, fx('rifle', 0, 112.5, 100.5, 88.5, 100.5))).toBeUndefined();
+    });
+
+    it('your side’s own shots are shown to the end; where a chain jumps on to is not yours to know', () => {
+      const { w } = field();
+      const own = fx('rifle', 0, 112.5, 100.5, 118.5, 100.5); // far from anything that team 0 sees
+      expect(sees(w, 0, sub(118.5), sub(100.5))).toBe(false);
+      expect(shown(w, 0, own)).toEqual(own);
+      expect(shown(w, 2, own)).toEqual(own);
+      const chain = fx('chain', 1, 103.5, 100.5, 116.5, 100.5);
+      expect(shown(w, 1, chain)).toMatchObject({ x: sub(103.5), cut: 'to' });
+      expect(shown(w, 1, fx('chain', 1, 116.5, 100.5, 117.5, 100.5))).toBeUndefined();
+    });
+
+    it('in a fight: neither artillery nor a Titan in the fog gives its spot away', () => {
+      const { sim, w } = field();
+      const depot = placeBuilt(w, 'depot', 1, 140, 100);
+      depot.hp = depot.maxHp = 90_000;
+      const gun = spawnUnit(w, 'artillery_truck', 0, 0, 0);
+      placeUnit(gun, 154, 100);
+      const titan = spawnUnit(w, 'titan_walker', 0, 0, 0); // hits at once, from further off than a Depot sees
+      placeUnit(titan, 141, 109);
+      const scout = spawnUnit(w, 'scout_bike', 0, 0, 0);
+      scout.fx.scripted = true;
+      placeUnit(scout, 148, 101);
+      see(w);
+      for (const u of [gun, titan]) {
+        expect(sees(w, 1, u.x, u.y)).toBe(false);
+        sim.command(0, { t: 'attack', units: [u.id], target: depot.id });
+      }
+      const got: Extract<SimEvent, { t: 'fx' }>[] = [];
+      let shells = 0;
+      for (let i = 0; i < 20 * 14; i++) {
+        const events = sim.step();
+        for (const e of filterEvents(w, 1, 1, events)) {
+          if (e.t !== 'fx') continue;
+          got.push(e);
+          for (const [x, y] of [[e.x, e.y], [e.x2 ?? e.x, e.y2 ?? e.y]]) expect(sees(w, 1, x, y), `${e.id} at ${x / SUB_PER_TILE},${y / SUB_PER_TILE}`).toBe(true);
+        }
+        shells += buildView(w, 1, createViewerState(w, 1)).projectiles.length;
+      }
+      expect(depot.hp).toBeLessThan(depot.maxHp);
+      expect(shells).toBeGreaterThan(0); // they are seen when they come in
+      expect(got.filter((e) => e.id === 'howitzer')).toEqual([]);
+      const shots = got.filter((e) => e.id === 'titan_cannon');
+      expect(shots.length).toBeGreaterThan(2);
+      for (const e of shots) expect(e).toMatchObject({ cut: 'from', x2: depot.x, y2: depot.y });
+    });
   });
 
   it('tells you, and only you, what your isolated Grids hold (§8.5.3)', () => {
