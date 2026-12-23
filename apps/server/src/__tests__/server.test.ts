@@ -374,6 +374,67 @@ describe('game server', () => {
     await a.state((l) => l.slots[1].kind === 'open', 5000);
   });
 
+  it('a socket that closes while its lobby is being opened leaves no ghost', async () => {
+    const store = new MemoryStore();
+    const { url, s } = await server('S1', store);
+    const a = await connect(url, { name: 'Ann' });
+    // The store is slow: the lobby is there only after Ann's socket has closed.
+    const real = store.acquire.bind(store);
+    store.acquire = async (...args) => {
+      await new Promise((r) => setTimeout(r, 300));
+      return real(...args);
+    };
+    a.send({ t: 'LOBBY_CREATE', name: 'Ghost ship' });
+    await new Promise((r) => setTimeout(r, 60));
+    a.cut();
+    const b = await connect(url, { name: 'Bo' });
+    await b.until('the lobby is there', () => s.lobbies.count === 1);
+    // Ann's slot opens after the member grace, and the empty lobby closes.
+    await b.until('the lobby is gone', () => s.lobbies.count === 0, 6000);
+  });
+
+  it('goes back to the same lobby for a rematch (§3.3)', async () => {
+    const { url, s } = await server('S1', new MemoryStore());
+    const { a: a1, b, matchId } = await startMatch(url);
+    let a = a1;
+    const first = lobbyOf(a);
+    a.send({ t: 'REMATCH', matchId });
+    expect((await a.next('ERROR')).code).toBe('in_match'); // they still play
+    const c = await connect(url, { name: 'Cy' });
+    // Both give up: the bot wins, and the match is over.
+    for (const x of [a, b]) x.commands([{ t: 'surrender' }]);
+    await Promise.all([a, b].map((x) => x.until('the match is over', () => x.view?.phase === 'ended')));
+    c.send({ t: 'REMATCH', matchId });
+    expect((await c.next('ERROR')).code).toBe('not_found'); // not one of them
+
+    b.send({ t: 'REMATCH', matchId });
+    const l = await b.state((x) => x.slots[0].held === true);
+    expect(l).toMatchObject({ id: first.id, code: first.code, you: 1 });
+    expect(l.slots.map((x) => [x.kind, x.name])).toEqual([['human', 'Ann'], ['human', 'Bo'], ['bot', first.slots[2].name]]);
+    expect((await a.seen('REMATCH')).names).toEqual(['Bo']);
+    expect(s.host.status()[0].connected).toBe(1); // Bo has left the results, Ann still looks at them
+    // Ann's link breaks for a moment: that gives her slot away, but back at the results she hears that Bo waits.
+    a.cut();
+    await b.state((x) => x.slots[0].kind === 'open' && x.slots[1].host);
+    a = await connect(url, { session: a.session! });
+    a.send({ t: 'REJOIN', matchId, playerId: 0, token: '' });
+    expect((await a.seen('REMATCH')).names).toEqual(['Bo']);
+    a.send({ t: 'REMATCH', matchId });
+    await b.state((x) => x.slots[0].kind === 'human' && x.slots[0].connected);
+    // Everybody ready: the next match, with a new id.
+    const started = [a, b].map((x) => x.next('MATCH_START'));
+    a.send({ t: 'LOBBY_READY', ready: true });
+    b.send({ t: 'LOBBY_READY', ready: true });
+    const [sa, sb] = await Promise.all(started);
+    expect(sa.matchId).toBe(sb.matchId);
+    expect(sa.matchId).not.toBe(matchId);
+    // Too late for somebody who comes back to the old results now.
+    await a.until('the next match runs', () => a.view?.phase === 'grace');
+    const late = await connect(url, { session: b.session! });
+    late.send({ t: 'REMATCH', matchId });
+    expect((await late.next('ERROR')).code).toBe('in_match');
+  });
+
   it('refuses old clients and kicks abusive ones', async () => {
     const { url } = await server('S1', new MemoryStore());
     const old = await connect(url, { v: 0 });

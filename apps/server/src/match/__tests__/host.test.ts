@@ -178,9 +178,9 @@ function meta(): MatchMeta {
     matchId: ID,
     createdAt: 1,
     init: humanMatchInit(77),
-    lobbyId: null,
+    lobby: null,
     endedAt: null,
-    seats: HUMANS.map((pid) => ({ pid, name: `P${pid}`, sessionKey: `s${pid}`, tokenHash: '' })),
+    seats: HUMANS.map((pid) => ({ pid, slot: pid, name: `P${pid}`, sessionKey: `s${pid}`, tokenHash: '' })),
   };
 }
 

@@ -258,8 +258,8 @@ function Shell({ L, head, actions, children }: { L: ResultsLayout; head: ReactNo
   );
   const bar = (
     <nav className={rail ? 'fp-rrail' : 'fp-rfoot'} style={rail ? { width: L.railW * s } : { height: L.footH * s }} aria-label="What next">
-      {actions.map((a) => (
-        <BarButton key={a.label} label={a.label} onClick={a.onClick} primary={a.primary} stack={L.mode === 'portrait' || rail} />
+      {actions.map((a, i) => (
+        <BarButton key={i} label={a.label} onClick={a.onClick} primary={a.primary} stack={L.mode === 'portrait' || rail} />
       ))}
     </nav>
   );

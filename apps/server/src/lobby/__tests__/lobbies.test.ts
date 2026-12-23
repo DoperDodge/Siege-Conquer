@@ -7,7 +7,7 @@ import { silentLog } from '../../log';
 import { keys, MemoryStore } from '../../persist/store';
 import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
 import { defaultSettings, type LobbySettings } from '@fallpoint/shared/sim/settings';
-import { buildMatch, LobbyManager, type StartRequest } from '../lobbies';
+import { buildMatch, LobbyManager, type LobbyResult, type RematchSeat, type StartRequest } from '../lobbies';
 import { initialSettings, quickSettings, sanitizeSettings } from '../settings';
 
 class Rig {
@@ -439,6 +439,200 @@ describe('lobbies', () => {
     await flush();
     expect(rig.starts).toHaveLength(1);
     expect(rig.starts[0].init.settings.mode).toBe('classic');
+  });
+});
+
+describe('rematch (§3.3)', () => {
+  /** Ann hosts Bo and Cy with a password, a bot sits in the fourth slot; their match runs, then it is over. */
+  async function played(rig: Rig, m: LobbyManager) {
+    expect(await m.create('ann', 'Ann', 'Friday night', { maxPlayers: 4, fog: 'off', mapId: 'scrapyard_bowl', visibility: 'public' }, 'hunter2')).toEqual({ ok: true });
+    const code = rig.state('ann').code;
+    for (const s of ['bo', 'cy']) expect(await m.join(s, s, code, 'hunter2')).toEqual({ ok: true });
+    await m.hostAction('ann', { action: 'add_bot', slot: 3, level: 'hard' });
+    m.slot('ann', { faction: 'brood', color: 9 });
+    m.slot('bo', { faction: 'plunder' });
+    m.chat('ann', 'glhf');
+    await startNow(rig, m, ['ann', 'bo', 'cy']);
+    const req = rig.starts.at(-1)!;
+    expect(m.count).toBe(0);
+    expect(req.humans.map((h) => [h.pid, h.slot, h.session])).toEqual([[0, 0, 'ann'], [1, 1, 'bo'], [2, 2, 'cy']]);
+    rig.sent.clear();
+    rig.t += 20 * 60_000;
+    const seats = (...who: string[]): RematchSeat[] => req.humans.filter((h) => who.includes(h.session)).map(({ slot, session, name }) => ({ slot, session, name }));
+    /** `who` asks while `here` are at the results. */
+    const ask = (who: string, ...here: string[]): Promise<LobbyResult> => m.rematch(who, who, 'm1', req.lobby, seats(...here));
+    return { code, id: req.lobby.id, ask };
+  }
+
+  it('opens the same lobby again and keeps the slots of those still at the results', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { code, id, ask } = await played(rig, m);
+    // Bo asks first; Ann looks at the results, Cy is gone.
+    expect(await ask('bo', 'ann', 'bo')).toEqual({ ok: true });
+    const l = rig.state('bo');
+    expect(l).toMatchObject({ id, code, name: 'Friday night', hasPassword: true, you: 1, countdownMs: null, settings: { fog: 'off', mapId: 'scrapyard_bowl', maxPlayers: 4 } });
+    expect(l.slots.map((s) => [s.kind, s.name, s.faction, s.connected, s.held ?? false, s.ready])).toEqual([
+      ['human', 'Ann', 'brood', false, true, false],
+      ['human', 'bo', 'plunder', true, false, false],
+      ['open', '', 'random', true, false, false],
+      ['bot', expect.stringMatching(/AI/), 'random', true, false, true],
+    ]);
+    expect(l.slots[0].host).toBe(true); // it is still Ann's lobby
+    expect(l.chat.map((c) => c.text)).not.toContain('glhf');
+    expect(rig.last('ann')).toEqual({ t: 'REMATCH', matchId: 'm1', names: ['bo'] });
+    expect(rig.lobbyOf.get('bo')).toBe(id);
+    expect(m.lobbyOf('ann')).toBeNull();
+    expect((await m.list()).map((r) => [r.code, r.players])).toEqual([[code, 3]]);
+    // Everybody who is there is ready, but Ann may still come.
+    m.ready('bo', true);
+    expect(rig.state('bo').countdownMs).toBeNull();
+
+    // Cy comes back after all: no password needed, the slot was free again.
+    expect(await ask('cy', 'ann')).toEqual({ ok: true });
+    expect(rig.state('cy').you).toBe(2);
+    expect(rig.last('ann')).toEqual({ t: 'REMATCH', matchId: 'm1', names: ['bo', 'cy'] });
+    // Ann finds her slot as it was, and starts the next match.
+    expect(await ask('ann', 'ann')).toEqual({ ok: true });
+    expect(rig.state('ann').slots[0]).toMatchObject({ kind: 'human', name: 'ann', faction: 'brood', color: 9, connected: true, host: true });
+    expect(rig.state('ann').slots[0].held).toBeUndefined();
+    await startNow(rig, m, ['ann', 'cy']);
+    expect(rig.starts).toHaveLength(2);
+    expect(rig.starts[1].lobby.id).toBe(id);
+  });
+
+  it('tells somebody whose link is back who waits', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { id, ask } = await played(rig, m);
+    await ask('bo', 'ann', 'bo');
+    m.disconnected('ann');
+    await ask('cy', 'cy');
+    expect(rig.last('ann')).toMatchObject({ names: ['bo'] }); // the last word before the link broke
+    m.watch('ann', 'm1', id);
+    expect(rig.last('ann')).toEqual({ t: 'REMATCH', matchId: 'm1', names: ['cy', 'bo'] }); // Cy got Ann's slot
+    m.leave('cy', 'left');
+    expect(rig.last('ann')).toMatchObject({ names: ['bo'] });
+    // Not somebody who is in the lobby already, and nobody hears of a lobby that isn't open.
+    m.watch('bo', 'm1', id);
+    expect(rig.last('bo')?.t).toBe('LOBBY_STATE');
+    m.watch('dan', 'm1', 'l_gone');
+    expect(rig.last('dan')).toBeUndefined();
+  });
+
+  it('frees a kept slot when its player leaves the results, or after a minute', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { code, ask } = await played(rig, m);
+    await ask('bo', 'ann', 'bo', 'cy');
+    m.ready('bo', true);
+    // Nobody else gets a kept slot.
+    expect(await m.join('dan', 'dan', code, 'hunter2')).toMatchObject({ ok: false, code: 'full' });
+    // Ann leaves the results: the slot is free, and Bo runs the lobby now.
+    m.release('ann');
+    expect(rig.state('bo').slots.map((s) => s.kind)).toEqual(['open', 'human', 'human', 'bot']);
+    expect(rig.state('bo').slots[1].host).toBe(true);
+    expect(rig.state('bo').countdownMs).toBeNull(); // Cy may still come
+    // A minute later the lobby stops waiting for Cy: whoever is there is ready.
+    rig.t += 59_000;
+    m.tick();
+    expect(rig.state('bo').slots[2].held).toBe(true);
+    rig.t += 1_000;
+    m.tick();
+    expect(rig.state('bo').slots[2].kind).toBe('open');
+    expect(rig.state('bo').countdownMs).toBe(5000);
+    // Cy can still come, like anybody who knows the lobby.
+    expect(await ask('cy', 'cy')).toEqual({ ok: true });
+    expect(rig.state('cy').you).toBe(0);
+  });
+
+  it('tells those at the results who waits, for as long as they are there', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { ask } = await played(rig, m);
+    const waiting = (s: string) => rig.sent.get(s)!.flatMap((x) => (x.t === 'REMATCH' ? [x.names] : [])).at(-1);
+    await ask('bo', 'ann', 'bo', 'cy');
+    expect(waiting('ann')).toEqual(['bo']);
+    // The slots are free after a minute; the news goes on.
+    rig.t += 60_000;
+    m.tick();
+    await ask('cy', 'ann', 'cy');
+    expect(rig.state('bo').slots.map((s) => s.name)).toEqual(['cy', 'bo', '', expect.stringMatching(/AI/)]);
+    expect(waiting('ann')).toEqual(['cy', 'bo']);
+    m.disconnected('cy');
+    expect(waiting('ann')).toEqual(['bo']);
+    m.connected('cy');
+    // Their match starts: nobody waits any more.
+    await startNow(rig, m, ['bo', 'cy']);
+    expect(rig.starts).toHaveLength(2);
+    expect(waiting('ann')).toEqual([]);
+    // Whoever leaves the results hears nothing.
+    expect(waiting('cy')).toEqual(['bo']);
+  });
+
+  it('opens it once when two ask at the same moment, and not while they play again', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { ask } = await played(rig, m);
+    expect(await Promise.all([ask('bo', 'ann', 'bo', 'cy'), ask('cy', 'ann', 'bo', 'cy')])).toEqual([{ ok: true }, { ok: true }]);
+    expect(m.count).toBe(1);
+    expect(rig.state('bo').slots.filter((s) => s.kind === 'human' && s.connected).map((s) => s.name)).toEqual(['bo', 'cy']);
+    m.release('ann');
+    const gate = deferred();
+    rig.gate = gate.promise;
+    await startNow(rig, m, ['bo', 'cy']);
+    expect(await ask('ann')).toMatchObject({ ok: false, code: 'in_match' });
+    gate.resolve();
+  });
+
+  it('lets the host turn a kept slot away', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { ask } = await played(rig, m);
+    await ask('ann', 'ann', 'bo');
+    expect(await m.hostAction('ann', { action: 'transfer', slot: 1 })).toMatchObject({ ok: false }); // Bo isn't there
+    expect(await m.hostAction('ann', { action: 'kick', slot: 1 })).toEqual({ ok: true });
+    expect(rig.state('ann').slots[1].kind).toBe('open');
+    expect(rig.last('bo')).toEqual({ t: 'REMATCH', matchId: 'm1', names: [] });
+    expect(await ask('bo', 'bo')).toMatchObject({ ok: false, code: 'not_found' });
+  });
+
+  it('takes another code when somebody else has the old one, and a password still works', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    const { code, ask } = await played(rig, m);
+    await rig.store.setIfAbsent(keys.code(code), 'l_other', 60_000);
+    await ask('ann', 'ann');
+    const l = rig.state('ann');
+    expect(l.code).not.toBe(code);
+    expect(await m.join('dan', 'dan', l.code, 'nope')).toMatchObject({ ok: false, code: 'wrong_password' });
+    expect(await m.join('dan', 'dan', l.code, 'hunter2')).toEqual({ ok: true });
+  });
+
+  it('gives a Quick Play lobby another minute to fill', async () => {
+    const rig = new Rig();
+    const m = rig.manager();
+    await m.quickPlay('ann', 'ann', 'royale');
+    await startNow(rig, m, ['ann']);
+    const req = rig.starts[0];
+    rig.t += 20 * 60_000;
+    await m.rematch('ann', 'ann', 'm1', req.lobby, req.humans);
+    expect(rig.state('ann').quick).toEqual({ startsInMs: 60_000 });
+    expect(await m.quickPlay('bo', 'bo', 'royale')).toEqual({ ok: true });
+    expect(rig.state('bo').id).toBe(req.lobby.id);
+  });
+
+  it('forgets kept slots when the lobby moves to another instance', async () => {
+    const rig = new Rig();
+    const a = rig.manager('A');
+    const { ask } = await played(rig, a);
+    await ask('bo', 'ann', 'bo');
+    await a.drain();
+    const b = rig.manager('B');
+    await b.adopt();
+    b.connected('bo');
+    expect(rig.state('bo').slots.map((s) => s.kind)).toEqual(['open', 'human', 'open', 'bot']);
+    expect(rig.state('bo').slots[1].host).toBe(true);
   });
 });
 

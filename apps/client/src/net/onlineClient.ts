@@ -25,7 +25,12 @@ export function online(): OnlineService {
   return svc;
 }
 
-/** Re-render on every OnlineState change. */
-export function useOnline(s: OnlineService): OnlineState {
-  return useSyncExternalStore(s.subscribe, s.getSnapshot);
+const never = () => () => {};
+const nothing = () => null;
+
+/** Re-render on every OnlineState change (null: offline, nothing to follow). */
+export function useOnline(s: OnlineService): OnlineState;
+export function useOnline(s: OnlineService | null): OnlineState | null;
+export function useOnline(s: OnlineService | null): OnlineState | null {
+  return useSyncExternalStore(s ? s.subscribe : never, s ? s.getSnapshot : nothing);
 }

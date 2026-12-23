@@ -167,6 +167,21 @@ export function slotLabel(s: LobbySlot): string {
   }
 }
 
+/** What else a row says about its player. */
+export function slotTags(l: LobbyState, s: LobbySlot): string {
+  if (s.kind !== 'human' && s.kind !== 'bot') return '';
+  const link = s.held ? 'At the results' : s.connected ? '' : 'Link lost';
+  return [s.host && !l.quick ? 'Host' : '', link, l.settings.teams === 'ffa' ? '' : `Team ${s.team + 1}`].filter(Boolean).join('  ');
+}
+
+/** The button at the results of an online match (§3.3): how many are back in the lobby already. */
+export const rematchLabel = (names: readonly string[]): string => (names.length ? `Rematch (${names.length})` : 'Rematch');
+
+export function rematchNews(names: readonly string[]): string {
+  if (names.length === 1) return `${names[0]} wants a rematch`;
+  return `${names.length === 2 ? names.join(' and ') : `${names.length} players`} want a rematch`;
+}
+
 export interface LobbyCounts {
   players: number;
   humans: number;
@@ -197,6 +212,8 @@ export function lobbyStatus(l: LobbyState): string {
   const fill = l.settings.fillBots !== 'off';
   const total = fill ? c.players + c.open : c.players;
   if (total < 2) return fill ? 'Open a slot for a bot or a player' : 'Waiting for players (add a bot to play now)';
+  const late = l.slots.filter((s) => s.held);
+  if (late.length && c.ready + late.length === c.humans) return `Waiting for ${late.length === 1 ? late[0].name : `${late.length} players`}`;
   if (c.ready < c.humans) return `${c.ready} of ${c.humans} ready`;
   return 'Everyone is ready';
 }

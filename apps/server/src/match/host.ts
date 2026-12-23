@@ -8,6 +8,7 @@ import { Worker } from 'node:worker_threads';
 import type { Command, MatchInit } from '@fallpoint/shared';
 import { NET } from '@fallpoint/shared/data/net';
 import { CLOSE, type ServerMsg } from '@fallpoint/shared/net/protocol';
+import type { LobbyRec } from '../lobby/lobbies';
 import { keys, type Store } from '../persist/store';
 import { hashToken, newToken } from '../tokens';
 import type { MatchSetup } from './core';
@@ -15,6 +16,8 @@ import { MatchRunner, realClock, type FromMatch, type MatchBoot, type MatchStats
 
 export interface SeatMeta {
   pid: number;
+  /** Their slot in the lobby. */
+  slot: number;
   name: string;
   /** Session that owns the seat (a handoff moves it). */
   sessionKey: string;
@@ -28,7 +31,8 @@ export interface MatchMeta {
   createdAt: number;
   init: MatchInit;
   seats: SeatMeta[];
-  lobbyId: string | null;
+  /** The lobby it came from as it stood at the start, without its chat: a rematch opens it again (§3.3). */
+  lobby: LobbyRec | null;
   endedAt: number | null;
 }
 
@@ -482,6 +486,16 @@ export class MatchHost {
 
   seatOf(conn: number): { matchId: string; pid: number } | null {
     return this.conns.get(conn) ?? null;
+  }
+
+  /** The players connected to a match that runs here (or lingers after its end). */
+  present(matchId: string): number[] {
+    return [...(this.running.get(matchId)?.seatConn.keys() ?? [])];
+  }
+
+  /** Whether a match from this lobby is being played here. */
+  playing(lobbyId: string): boolean {
+    return [...this.running.values()].some((r) => r.meta.lobby?.id === lobbyId && r.meta.endedAt === null && !r.stopRequested);
   }
 
   /** A client's CMD frame: `seq` numbers its first command, `count` is how many it held (some may be dropped). */

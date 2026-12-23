@@ -158,6 +158,9 @@ describe('whose view it is', () => {
     expect(t.st.killFeed).toHaveLength(0);
     t.see(1, {}, lost(1));
     expect(t.st.killFeed).toMatchObject([{ victim: 1, what: 'presence' }]);
+    // Whoever goes after the end has only left the results.
+    t.see(0, {}, (v) => { v.phase = 'ended'; lost(2)(v); });
+    expect(t.st.killFeed).toHaveLength(1);
   });
 
   it('is yours again when the match ends, and the last explosion takes over', () => {

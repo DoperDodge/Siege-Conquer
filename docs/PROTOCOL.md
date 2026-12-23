@@ -73,6 +73,12 @@ The server answers with `LOBBY_STATE` (whole room, after every change) and `LOBB
   60 s after it opened with bots in the empty slots, provided a human is connected. Quick Play lobbies
   have no host: `LOBBY_HOST` answers `not_host`. Their `LOBBY_STATE` carries `quick: {startsInMs}` and no
   force-start time; their browser rows carry `quick: true` and no host name.
+- **Rematch** (`REMATCH {matchId}`, §3.3, D-NET-28): from the results of a finished match back to the lobby it
+  came from. The first who asks opens it again (same id, settings, password and bots, the same code if nobody
+  has it by now); the answer is a `LOBBY_STATE`, and the seat in the old match is given up. Players still at the
+  results keep their slot for 60 s (`held: true` in their row) and get `REMATCH {matchId, names}` whenever the
+  list of those who wait changes. `ERROR`: `in_match` (the match isn't over, or the others already play again),
+  `not_found` (long over, or not one of its players), `full`.
 
 ## 4. Match start
 
@@ -214,7 +220,7 @@ JSON (text frames):
 |---|---|
 | `HELLO`, `PONG`, `SET_NAME` | `WELCOME`, `VERSION_MISMATCH`, `PING`, `ERROR {code, msg}`, `WARNING {msg}` |
 | `LOBBY_LIST`, `LOBBY_CREATE`, `LOBBY_JOIN`, `QUICK_PLAY`, `LOBBY_LEAVE`, `LOBBY_SLOT`, `LOBBY_READY`, `LOBBY_CHAT`, `LOBBY_HOST` | `LOBBY_LIST`, `LOBBY_STATE`, `LOBBY_CHAT`, `LOBBY_LEFT {reason}` |
-| `REJOIN`, `LOADED`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH` | `MATCH_START`, `MATCH_LOADING {matchId, waiting}`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE` |
+| `REJOIN`, `LOADED`, `HANDOFF_CREATE`, `HANDOFF_CLAIM`, `LEAVE_MATCH`, `REMATCH {matchId}` | `MATCH_START`, `MATCH_LOADING {matchId, waiting}`, `HANDOFF_CODE`, `SERVER_MOVING`, `MATCH_GONE`, `REMATCH {matchId, names}` |
 
 The match result itself travels in snapshots (phase `ended`, `winnerTeam`, placements); `MATCH_GONE` is
 sent when the server stops a match (5 min after the end, or when nobody is left in it, D-NET-15).

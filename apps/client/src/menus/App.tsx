@@ -96,10 +96,10 @@ export function App({ launch }: { launch: UrlLaunch }) {
     if (!seat) return;
     setScreen((cur) => (cur.k === 'match' || (cur.k === 'remote' && cur.matchId === seat) ? cur : { k: 'remote', matchId: seat, source: { kind: 'remote', svc, matchId: seat }, id: ++matchSeq }));
   }, [seat, svc]);
-  // A lobby (e.g. after a reconnect) shows the lobby room.
+  // A lobby (e.g. after a reconnect, or from the results by Rematch) shows the lobby room.
   const inLobby = st.lobby !== null;
   useEffect(() => {
-    if (inLobby) setScreen((cur) => (cur.k === 'main' ? { k: 'online' } : cur));
+    if (inLobby) setScreen((cur) => (cur.k === 'main' || cur.k === 'remote' ? { k: 'online' } : cur));
   }, [inLobby]);
   useEffect(() => {
     flag(screen.k === 'online' || screen.k === 'remote');

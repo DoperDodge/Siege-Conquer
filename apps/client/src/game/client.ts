@@ -409,7 +409,8 @@ export class GameClient {
     // ---- events → queue + HUD lists ----
     for (const e of v.events) {
       this.pendingEvents.push(e);
-      this.applyEventToState(e, now);
+      // Whoever goes once it's over has only left the results.
+      if (e.t !== 'presence' || v.phase !== 'ended') this.applyEventToState(e, now);
     }
     const summed = !this.summary && !!v.you.summary;
     if (summed) this.summary = v.you.summary;

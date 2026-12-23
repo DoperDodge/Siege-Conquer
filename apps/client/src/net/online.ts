@@ -73,6 +73,10 @@ export interface OnlineState {
   loading: number[] | null;
   /** True while a REJOIN for `match` (or the stored seat) is in flight. */
   rejoining: boolean;
+  /** At the results of a match: who waits in its lobby for a rematch (§3.3). */
+  rematch: { matchId: string; names: string[] } | null;
+  /** The match we asked to go back from to its lobby, until the server answers. */
+  rematching: string | null;
   /** MATCH_GONE for the match we were in or asked for. */
   gone: string | null;
   handoff: { code: string; expiresAt: number } | null;
@@ -163,6 +167,8 @@ export class OnlineService {
       match: null,
       loading: null,
       rejoining: false,
+      rematch: null,
+      rematching: null,
       gone: null,
       handoff: null,
       error: null,
@@ -451,8 +457,10 @@ export class OnlineService {
     switch (m.t) {
       case 'WELCOME': {
         saveSessionKey(m.session, this.store);
-        this.set({ link: 'online', attempts: 0, retryAt: null, session: m.session, name: m.name, rejoin: m.rejoin, moving: false, warning: null });
-        if (this.want) this.sendRejoin();
+        // (The news about a rematch stopped with the old connection.)
+        this.set({ link: 'online', attempts: 0, retryAt: null, session: m.session, name: m.name, rejoin: m.rejoin, rematch: null, moving: false, warning: null });
+        if (this.st.rematching) this.send({ t: 'REMATCH', matchId: this.st.rematching });
+        else if (this.want) this.sendRejoin();
         else if (this.expectSeat && m.rejoin) this.rejoinOffered();
         break;
       }
@@ -467,7 +475,7 @@ export class OnlineService {
       case 'ERROR':
         if (this.st.rejoining && (m.code === 'unavailable' || m.code === 'rate_limited')) this.retryRejoin();
         else if (this.st.rejoining && (m.code === 'bad_token' || m.code === 'expired')) this.giveUpSeat(this.want?.matchId ?? null);
-        this.set({ error: { code: m.code, msg: m.msg, at: now } });
+        this.set({ error: { code: m.code, msg: m.msg, at: now }, rematching: null });
         break;
       case 'WARNING':
         this.set({ warning: m.msg });
@@ -476,8 +484,14 @@ export class OnlineService {
         this.set({ lobbies: m.lobbies });
         break;
       case 'LOBBY_STATE':
+        if (this.st.rematching) this.dropSeat();
+        // In a match already: a last word from the lobby that started it.
+        if (this.st.match) break;
         this.expectSeat = false;
         this.set({ lobby: m.lobby, lobbyLeft: null });
+        break;
+      case 'REMATCH':
+        this.set({ rematch: m.names.length ? { matchId: m.matchId, names: m.names } : null });
         break;
       case 'LOBBY_CHAT': {
         const l = this.st.lobby;
@@ -502,6 +516,8 @@ export class OnlineService {
           match: { matchId: m.matchId, playerId: m.playerId },
           loading: same ? this.st.loading : null,
           rejoining: false,
+          rematch: null,
+          rematching: null,
           gone: null,
           rejoin: null,
           lobby: null,
@@ -636,15 +652,28 @@ export class OnlineService {
     const stored = loadStoredMatch(this.store);
     if (stored) saveStoredMatch({ ...stored, left: true, savedAt: this.now() }, this.store);
     this.want = null;
-    this.noMatch();
+    this.noMatch({ rematch: null, rematching: null });
   }
 
   /** Forget a seat for good (match over, "Forget" on the banner). */
   forgetMatch(): void {
     this.send({ t: 'LEAVE_MATCH' });
+    this.dropSeat();
+  }
+
+  /**
+   * Rematch (§3.3): from the results of a match back to its lobby. LOBBY_STATE follows, or an ERROR. Without a
+   * connection it is asked as soon as there is one.
+   */
+  rematch(matchId: string): void {
+    this.set({ rematching: matchId, error: null, warning: null });
+    this.send({ t: 'REMATCH', matchId });
+  }
+
+  private dropSeat(): void {
     clearStoredMatch(this.store);
     this.want = null;
-    this.noMatch({ gone: null });
+    this.noMatch({ gone: null, rematch: null, rematching: null });
   }
 
   private noMatch(patch: Partial<OnlineState> = {}): void {

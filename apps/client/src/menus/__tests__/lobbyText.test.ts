@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultSettings } from '@fallpoint/shared/sim/settings';
 import type { LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
 import { cleanNickname } from '../OnlineScreen';
-import { clock, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, settingRows, slotLabel, takenFactions } from '../lobbyText';
+import { clock, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, rematchLabel, rematchNews, settingRows, slotLabel, slotTags, takenFactions } from '../lobbyText';
 import { wrapLines } from '../pixel';
 
 function slot(index: number, o: Partial<LobbySlot> = {}): LobbySlot {
@@ -64,6 +64,21 @@ describe('lobby text', () => {
     const two = lobby([slot(0, { kind: 'human', name: 'ann', ready: true }), slot(1, { kind: 'human', name: 'bo' })]);
     expect(lobbyStatus(two)).toBe('1 of 2 ready');
     expect(lobbyStatus({ ...two, countdownMs: 3200 })).toBe('Starting in 4');
+  });
+
+  it('says who wants a rematch and whom it waits for (§3.3)', () => {
+    expect([rematchLabel([]), rematchLabel(['Ann']), rematchLabel(['Ann', 'Bo'])]).toEqual(['Rematch', 'Rematch (1)', 'Rematch (2)']);
+    expect([rematchNews(['Ann']), rematchNews(['Ann', 'Bo']), rematchNews(['Ann', 'Bo', 'Cy'])]).toEqual(['Ann wants a rematch', 'Ann and Bo want a rematch', '3 players want a rematch']);
+    const human = (i: number, name: string, o: Partial<LobbySlot> = {}) => slot(i, { kind: 'human', name, ready: true, ...o });
+    const late = { ready: false, connected: false, held: true as const };
+    const l = lobby([human(0, 'Ann', { host: true }), human(1, 'Bo', { ready: false }), human(2, 'Cy', late), human(3, 'Dan', late)]);
+    expect(lobbyStatus(l)).toBe('1 of 4 ready');
+    l.slots[1].ready = true;
+    expect(lobbyStatus(l)).toBe('Waiting for 2 players');
+    l.slots[3] = slot(3);
+    expect(lobbyStatus(l)).toBe('Waiting for Cy');
+    expect(l.slots.map((s) => slotTags(l, s))).toEqual(['Host', '', 'At the results', '']);
+    expect(slotTags(lobby([], { settings: defaultSettings({ teams: '2s' }) }), human(3, 'Dan', { connected: false, team: 1 }))).toBe('Link lost  Team 2');
   });
 
   it('builds share links and cleans nicknames', () => {

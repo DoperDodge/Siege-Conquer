@@ -256,6 +256,47 @@ describe('online client', () => {
     expect(a.status?.net?.gone).toBe('replaced');
   });
 
+  it('goes from the results back to the lobby for a rematch, even through a cut (§3.3)', async () => {
+    const one = await gameServer('S1', await memoryStore());
+    const ra = await relay(one.port);
+    const rb = await relay(one.port);
+    const ann = player('Ann', ra);
+    const boStorage = new MemStorage();
+    const bo = player('Bo', rb, boStorage);
+    const { matchId, a, b } = await startMatch(ann, bo);
+    // Nobody goes back while the match runs.
+    bo.rematch(matchId);
+    await until('refused', () => bo.state.error?.code === 'in_match');
+    expect(bo.state).toMatchObject({ match: { matchId }, rematching: null });
+    a.t.send({ t: 'surrender' });
+    b.t.send({ t: 'surrender' });
+    await until('the match is over', () => a.view!.phase === 'ended' && b.view!.phase === 'ended');
+
+    bo.rematch(matchId);
+    expect(bo.state).toMatchObject({ rematching: matchId, error: null });
+    await until('Bo in the lobby', () => bo.state.lobby !== null);
+    expect(bo.state).toMatchObject({ match: null, rematching: null, gone: null });
+    expect(loadStoredMatch(boStorage)).toBeNull(); // no Rejoin banner for a match that is over
+    await until('Ann hears of it', () => ann.state.rematch !== null);
+    expect(ann.state).toMatchObject({ rematch: { matchId, names: ['Bo'] }, match: { matchId }, lobby: null });
+    expect(bo.state.lobby!.slots[0]).toMatchObject({ name: 'Ann', held: true });
+
+    // Ann says yes while her network is down: she gets to the lobby, not to the results once more.
+    ra.cut();
+    await until('Ann reconnecting', () => ann.state.link === 'reconnecting');
+    ann.rematch(matchId);
+    ra.restore();
+    await until('Ann in the lobby', () => ann.state.lobby !== null);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ann.state).toMatchObject({ match: null, rematch: null, rematching: null });
+    expect(bo.state.lobby!.slots.map((s) => [s.kind, s.connected])).toEqual([['human', true], ['human', true], ['bot', true]]);
+    ann.setReady(true);
+    bo.setReady(true);
+    await until('the next match', () => ann.state.match !== null && bo.state.match !== null);
+    expect(ann.state.match!.matchId).not.toBe(matchId);
+    expect(ann.state.lobby).toBeNull();
+  });
+
   it('resumes every player within 5 s of a redeploy, with nothing lost', async () => {
     const store = await memoryStore();
     const one = await gameServer('S1', store);

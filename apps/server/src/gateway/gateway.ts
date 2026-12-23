@@ -1,5 +1,5 @@
 // Gateway: the WebSocket side of the server (§22.2–22.4). Handshake and version check, heartbeat with RTT,
-// rate limits and strikes, the JSON control messages (lobbies, REJOIN, handoff, leaving), CMD frames into
+// rate limits and strikes, the JSON control messages (lobbies, REJOIN, handoff, leaving, REMATCH), CMD frames into
 // the match host, and frames out with backpressure: a slow connection drops to 5 Hz snapshots and a stuck
 // one is cut (the client reconnects and gets a FULL_SYNC). One live connection per session.
 import type { RawData, WebSocket } from 'ws';
@@ -371,14 +371,14 @@ export class Gateway {
         return this.send(c, { t: 'LOBBY_LIST', lobbies: await this.lobbies.list() });
       case 'LOBBY_CREATE':
         if (inMatch) return this.error(c, 'in_match', 'Leave your match first');
-        return this.reply(c, await this.lobbies.create(sid, c.session.rec.name, m.name, m.settings, m.password));
+        return this.entered(c, await this.lobbies.create(sid, c.session.rec.name, m.name, m.settings, m.password));
       case 'LOBBY_JOIN':
         if (inMatch) return this.error(c, 'in_match', 'Leave your match first');
         if (!c.codes.take(this.now())) return this.error(c, 'rate_limited', 'Too many attempts: wait a little');
-        return this.reply(c, await this.lobbies.join(sid, c.session.rec.name, m.code, m.password));
+        return this.entered(c, await this.lobbies.join(sid, c.session.rec.name, m.code, m.password));
       case 'QUICK_PLAY':
         if (inMatch) return this.error(c, 'in_match', 'Leave your match first');
-        return this.reply(c, await this.lobbies.quickPlay(sid, c.session.rec.name, m.mode));
+        return this.entered(c, await this.lobbies.quickPlay(sid, c.session.rec.name, m.mode));
       case 'LOBBY_LEAVE':
         return this.reply(c, this.lobbies.leave(sid, 'left'));
       case 'LOBBY_SLOT':
@@ -403,10 +403,12 @@ export class Gateway {
       case 'LEAVE_MATCH': {
         // The seat stays in the match on Autopilot (§22.4); the session stops offering it (WELCOME.rejoin), so only
         // the token the client kept can take it back.
-        this.d.host.detach(c.id);
-        if (c.session?.rec.match) this.setMatch(sid, null);
+        this.leaveMatch(c);
+        this.lobbies.release(sid);
         return;
       }
+      case 'REMATCH':
+        return this.rematch(c, m.matchId);
       default:
         this.error(c, 'bad_message', 'Unknown message');
         return this.strike(c, 1, 'unknown message');
@@ -415,6 +417,37 @@ export class Gateway {
 
   private reply(c: Conn, r: LobbyResult): void {
     if (!r.ok) this.error(c, r.code, r.msg);
+  }
+
+  /** The answer to a join, however long it took: a socket that closed meanwhile leaves a member who is offline. */
+  private entered(c: Conn, r: LobbyResult): void {
+    const sid = c.session!.id;
+    if (r.ok && !this.bySession.has(sid)) this.lobbies.disconnected(sid);
+    this.reply(c, r);
+  }
+
+  private leaveMatch(c: Conn): void {
+    this.d.host.detach(c.id);
+    if (c.session?.rec.match) this.setMatch(c.session.id, null);
+  }
+
+  /** Rematch (§3.3): a player of a finished match goes back to the lobby it came from. */
+  private async rematch(c: Conn, raw: unknown): Promise<void> {
+    const { host } = this.d;
+    const { id: sid, rec } = c.session!;
+    const matchId = str(raw, 64);
+    if (!matchId) return this.strike(c, 1, 'bad rematch');
+    const seat = host.seatOf(c.id);
+    if (seat && seat.matchId !== matchId) return this.error(c, 'in_match', 'Leave your match first');
+    const meta = await host.readMeta(matchId);
+    if (!meta?.lobby || !meta.seats.some((s) => s.sessionKey === sid)) return this.error(c, 'not_found', 'That match is long over');
+    if (meta.endedAt === null) return this.error(c, 'in_match', 'The match is not over yet');
+    if (host.playing(meta.lobby.id)) return this.error(c, 'in_match', 'The others are already playing again');
+    const here = host.present(matchId);
+    const kept = meta.seats.filter((s) => here.includes(s.pid)).map((s) => ({ slot: s.slot, session: s.sessionKey, name: s.name }));
+    const r = await this.lobbies.rematch(sid, rec.name, matchId, meta.lobby, kept);
+    if (r.ok) this.leaveMatch(c);
+    this.entered(c, r);
   }
 
   private async hello(c: Conn, m: Extract<ClientMsg, { t: 'HELLO' }>): Promise<void> {
@@ -473,7 +506,9 @@ export class Gateway {
       this.strike(c, 2, 'bad token');
       return this.error(c, 'bad_token', 'That seat is not yours');
     }
-    if (await this.seat(c, matchId, pid)) this.counters.rejoins++;
+    if (!(await this.seat(c, matchId, pid))) return;
+    this.counters.rejoins++;
+    if (meta.endedAt !== null && meta.lobby) this.lobbies.watch(sid, matchId, meta.lobby.id);
   }
 
   private async openMatch(c: Conn, matchId: string): Promise<MatchMeta | null> {
@@ -606,9 +641,9 @@ export class Gateway {
       matchId,
       createdAt: this.now(),
       init: req.init,
-      lobbyId: req.lobby.id,
+      lobby: structuredClone({ ...req.lobby, chat: [] }),
       endedAt: null,
-      seats: req.humans.map((h) => ({ pid: h.pid, name: h.name, sessionKey: h.session, tokenHash: '' })),
+      seats: req.humans.map((h) => ({ pid: h.pid, slot: h.slot, name: h.name, sessionKey: h.session, tokenHash: '' })),
     };
     await this.d.host.create(meta, { matchId, init: req.init, humans: req.humans.map((h) => h.pid) });
     for (const h of req.humans) {

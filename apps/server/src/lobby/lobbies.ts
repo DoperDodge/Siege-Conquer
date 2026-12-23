@@ -1,7 +1,7 @@
 // Lobbies (§22.3, §18.8): create, browse, join by code or link, slots (faction, color, team), ready check
 // with a 5 s countdown, host tools (kick, bots, lock, transfer, settings, force start after 30 s with ≥ 2
-// ready), chat, host migration, and the start. A lobby lives in its owning instance's memory, mirrored to
-// the store under a lease so the browser sees every instance's lobbies and a redeploy keeps them.
+// ready), chat, host migration, the start, and opening again for a rematch. A lobby lives in its owning instance's
+// memory, mirrored to the store under a lease so the browser sees every instance's lobbies and a redeploy keeps them.
 // Members are sessions; the gateway maps them to connections.
 import { FACTION_IDS, mapDef, type FactionId, type MatchInit, type PlayerInit } from '@fallpoint/shared';
 import { BOT_LEVELS, type BotLevel } from '@fallpoint/shared/data/ai';
@@ -28,6 +28,8 @@ export interface SlotRec {
   botLevel: BotLevel | null;
   /** A human whose connection dropped is removed at this time unless back first. */
   dropAt: number | null;
+  /** Kept until `dropAt` for a player who is still at the results of the last match: not a member yet (§3.3 Rematch). */
+  held?: true;
 }
 
 /** What the store mirrors (JSON). */
@@ -55,6 +57,8 @@ interface Live {
   rec: LobbyRec;
   countdownEndsAt: number | null;
   starting: boolean;
+  /** After a rematch opened it: who is still at the results of which match (session → match id). They hear who waits. */
+  watching: Map<string, string>;
 }
 
 export interface LobbyTiming {
@@ -68,8 +72,15 @@ export interface LobbyTiming {
 export interface StartRequest {
   lobby: LobbyRec;
   init: MatchInit;
-  /** Human seats: player id, session, name. */
-  humans: { pid: number; session: string; name: string }[];
+  /** Human seats: player id, slot in the lobby, session, name. */
+  humans: ({ pid: number } & RematchSeat)[];
+}
+
+/** A player of a match and the slot they had in its lobby. */
+export interface RematchSeat {
+  slot: number;
+  session: string;
+  name: string;
 }
 
 export interface LobbyDeps {
@@ -88,10 +99,11 @@ export interface LobbyDeps {
   start(req: StartRequest): Promise<void>;
 }
 
-export type LobbyResult = { ok: true } | { ok: false; code: ErrorCode; msg: string };
+type Refusal = { ok: false; code: ErrorCode; msg: string };
+export type LobbyResult = { ok: true } | Refusal;
 
 const OK: LobbyResult = { ok: true };
-const fail = (code: ErrorCode, msg: string): LobbyResult => ({ ok: false, code, msg });
+const fail = (code: ErrorCode, msg: string): Refusal => ({ ok: false, code, msg });
 
 const BOT_NAMES = ['Vex', 'Halcyon', 'Rook', 'Marrow', 'Ostrava', 'Kestrel', 'Tarn', 'Brine', 'Quill', 'Sable', 'Juno', 'Cinder'];
 const LOBBY_TTL_MS = 60_000;
@@ -113,6 +125,8 @@ export class LobbyManager {
   private released = false;
   /** Match starts under way (the drain lets them settle before it hands lobbies over). */
   private readonly starts = new Set<Promise<void>>();
+  /** Lobbies being opened again for a rematch, by id: whoever asks meanwhile waits for it. */
+  private readonly reopening = new Map<string, Promise<LobbyResult>>();
   private listCache: { at: number; rows: LobbyRow[] } | null = null;
 
   constructor(private readonly d: LobbyDeps) {
@@ -188,17 +202,9 @@ export class LobbyManager {
     if (!left.ok) return left;
     const now = this.now();
     const id = newId('l');
-    let code = '';
-    for (let i = 0; i < 8 && !code; i++) {
-      const c = newCode();
-      if (!this.byCode.has(c) && (await this.d.store.setIfAbsent(keys.code(c), id, LOBBY_TTL_MS))) code = c;
-    }
-    if (!code) return fail('unavailable', 'Could not allocate a lobby code');
-    if (!(await this.d.store.acquire(keys.lobbyLease(id), this.d.instanceId, NET.leaseTtlMs))) return fail('unavailable', 'Lobby id taken');
-    if (this.draining) {
-      await this.d.store.release(keys.lobbyLease(id), this.d.instanceId).catch(() => {});
-      return fail('unavailable', 'This server is restarting');
-    }
+    const claimed = await this.claim(id);
+    if (!claimed.ok) return claimed;
+    const { code } = claimed;
     const rec: LobbyRec = {
       v: 1,
       id,
@@ -215,14 +221,36 @@ export class LobbyManager {
       ...(quick ? { quick: { startAt: now + this.t.quickFillMs } } : {}),
     };
     rec.slots[0] = { ...openSlot(0), kind: 'human', session, name };
-    const l: Live = { rec, countdownEndsAt: null, starting: false };
-    this.live.set(id, l);
-    this.byCode.set(code, id);
+    const l = this.add(rec);
     this.memberOf.set(session, id);
     this.d.setLobby(session, id);
     this.d.log('lobby_create', { lobbyId: id, code, mode: settings.mode, map: settings.mapId, quick });
     this.changed(l);
     return OK;
+  }
+
+  /** Lobby `id` becomes this instance's: a code (`old` if nobody else has it by now) and the lease. */
+  private async claim(id: string, old?: string): Promise<{ ok: true; code: string } | Refusal> {
+    const { store, instanceId } = this.d;
+    let code = '';
+    for (let i = 0; i < 8 && !code; i++) {
+      const c = i === 0 && old ? old : newCode();
+      if (!this.byCode.has(c) && (await store.setIfAbsent(keys.code(c), id, LOBBY_TTL_MS))) code = c;
+    }
+    if (!code) return fail('unavailable', 'Could not allocate a lobby code');
+    if (!(await store.acquire(keys.lobbyLease(id), instanceId, NET.leaseTtlMs))) return fail('unavailable', 'That lobby is moving between servers: try again');
+    if (this.draining) {
+      await store.release(keys.lobbyLease(id), instanceId).catch(() => {});
+      return fail('unavailable', 'This server is restarting');
+    }
+    return { ok: true, code };
+  }
+
+  private add(rec: LobbyRec): Live {
+    const l: Live = { rec, countdownEndsAt: null, starting: false, watching: new Map() };
+    this.live.set(rec.id, l);
+    this.byCode.set(rec.code, rec.id);
+    return l;
   }
 
   async join(session: string, name: string, rawCode: unknown, password: unknown): Promise<LobbyResult> {
@@ -246,13 +274,76 @@ export class LobbyManager {
     if (r.passwordHash && (typeof password !== 'string' || hashPassword(r.id, password.slice(0, 64)) !== r.passwordHash)) {
       return fail('wrong_password', 'Wrong password');
     }
-    const i = r.slots.findIndex((s) => s.kind === 'open');
+    return this.enter(l, r.slots.findIndex((s) => s.kind === 'open'), session, name);
+  }
+
+  /**
+   * Rematch (§3.3): a player of a finished match goes back to the lobby it came from, `was` as it stood at the start. The
+   * first who asks opens it again; it keeps the slots of those still at the results (`here`) for NET.rematchHoldMs.
+   */
+  async rematch(session: string, name: string, matchId: string, was: LobbyRec, here: readonly RematchSeat[]): Promise<LobbyResult> {
+    if (this.draining) return fail('unavailable', 'This server is restarting');
+    const { id } = was;
+    if (!this.live.has(id)) {
+      let p = this.reopening.get(id);
+      if (!p) {
+        p = this.ensure(id, 0)
+          .then((there) => (there ? OK : this.reopen(was, matchId, here)))
+          .finally(() => this.reopening.delete(id));
+        this.reopening.set(id, p);
+      }
+      const opened = await p;
+      if (!opened.ok) return opened;
+    }
+    const l = this.live.get(id);
+    if (!l) return fail('not_found', 'That lobby is gone');
+    if (this.memberOf.get(session) === id) {
+      this.sendState(l, session);
+      return OK;
+    }
+    if (l.starting) return fail('in_match', 'The rematch is starting without you');
+    const { slots, kicked } = l.rec;
+    if (kicked.includes(session)) return fail('not_found', 'You were removed from that lobby');
+    const kept = slots.findIndex((s) => s.held && s.session === session);
+    return this.enter(l, kept >= 0 ? kept : slots.findIndex((s) => s.kind === 'open'), session, name);
+  }
+
+  private async reopen(was: LobbyRec, matchId: string, here: readonly RematchSeat[]): Promise<LobbyResult> {
+    const claimed = await this.claim(was.id, was.code);
+    if (!claimed.ok) return claimed;
+    const now = this.now();
+    const slots = was.slots.map((s, i): SlotRec => {
+      if (s.kind !== 'human') return { ...s };
+      const p = here.find((x) => x.slot === i);
+      return p ? { ...s, session: p.session, name: p.name, ready: false, dropAt: now + NET.rematchHoldMs, held: true } : openSlot(i);
+    });
+    const l = this.add({
+      ...was,
+      code: claimed.code,
+      createdAt: now,
+      host: slots[was.host]?.kind === 'human' ? was.host : -1,
+      slots,
+      chat: [],
+      kicked: [...was.kicked],
+      emptySince: here.length ? null : now,
+      ...(was.quick ? { quick: { startAt: now + this.t.quickFillMs } } : {}),
+    });
+    for (const p of here) l.watching.set(p.session, matchId);
+    this.d.log('lobby_reopened', { lobbyId: was.id, code: claimed.code, matchId, kept: here.length });
+    return OK;
+  }
+
+  /** Into slot `i`: an open one, or the one kept for this player. */
+  private enter(l: Live, i: number, session: string, name: string): LobbyResult {
     if (i < 0) return fail('full', 'The lobby is full');
     const left = this.leave(session, 'left');
     if (!left.ok) return left;
-    r.slots[i] = { ...openSlot(i), kind: 'human', session, name, color: this.freeColor(r, i) };
+    const r = l.rec;
+    const kept = r.slots[i];
+    r.slots[i] = kept.held ? { ...kept, name, dropAt: null, held: undefined } : { ...openSlot(i), kind: 'human', session, name, color: this.freeColor(r, i) };
     r.emptySince = null;
     if (r.host < 0 || r.slots[r.host]?.kind !== 'human') r.host = i;
+    l.watching.delete(session);
     this.memberOf.set(session, r.id);
     this.d.setLobby(session, r.id);
     this.system(l, `${name} joined`);
@@ -274,22 +365,48 @@ export class LobbyManager {
     this.memberOf.delete(session);
     this.d.setLobby(session, null);
     if (!l) return OK;
-    const r = l.rec;
-    const i = r.slots.findIndex((s) => s.kind === 'human' && s.session === session);
+    const i = l.rec.slots.findIndex((s) => s.kind === 'human' && s.session === session);
     if (notify) this.d.send(session, { t: 'LOBBY_LEFT', reason });
     if (i < 0) return OK;
-    const name = r.slots[i].name;
+    const name = l.rec.slots[i].name;
+    this.vacate(l, i);
+    this.system(l, reason === 'kicked' ? `${name} was removed` : `${name} left`);
+    this.changed(l);
+    return OK;
+  }
+
+  /** A player is back at the results of a match (their link had broken): they hear again who waits in its lobby. */
+  watch(session: string, matchId: string, lobbyId: string): void {
+    const l = this.live.get(lobbyId);
+    if (!l || l.starting || this.memberOf.get(session) === lobbyId) return;
+    l.watching.set(session, matchId);
+    this.tell(l, session, this.waiting(l));
+  }
+
+  /** A player left the results of a match: they hear no more of its lobby, and the slot kept there for them is free. */
+  release(session: string): void {
+    for (const l of this.live.values()) {
+      l.watching.delete(session);
+      const i = l.rec.slots.findIndex((s) => s.held && s.session === session);
+      if (i < 0 || l.starting) continue;
+      this.vacate(l, i);
+      this.changed(l);
+    }
+  }
+
+  /** A human's slot opens. Whoever is still there and ready gets a fresh countdown. */
+  private vacate(l: Live, i: number): void {
+    const r = l.rec;
     r.slots[i] = openSlot(i);
     if (r.host === i) {
-      // Host migration (§22.3): the next human by slot order.
-      r.host = r.slots.findIndex((s) => s.kind === 'human');
+      // Host migration (§22.3): the next human by slot order, somebody who is there if possible.
+      r.host = r.slots.findIndex((s) => s.kind === 'human' && !s.held);
+      if (r.host < 0) r.host = r.slots.findIndex((s) => s.kind === 'human');
       if (r.host >= 0) this.system(l, `${r.slots[r.host].name} is now the host`);
     }
     if (!r.slots.some((s) => s.kind === 'human')) r.emptySince = this.now();
-    this.system(l, reason === 'kicked' ? `${name} was removed` : `${name} left`);
     l.countdownEndsAt = null;
-    this.changed(l);
-    return OK;
+    this.updateCountdown(l);
   }
 
   slot(session: string, o: { faction?: unknown; color?: unknown; team?: unknown }): LobbyResult {
@@ -369,6 +486,12 @@ export class LobbyManager {
         if (!s || s.kind !== 'human' || a.slot === me || !s.session) return fail('invalid', 'Nobody to kick there');
         r.kicked.push(s.session);
         if (r.kicked.length > 64) r.kicked.splice(0, r.kicked.length - 64);
+        if (s.held) {
+          this.tell(l, s.session, []);
+          l.watching.delete(s.session);
+          this.vacate(l, a.slot);
+          break;
+        }
         this.leave(s.session, 'kicked');
         return OK;
       }
@@ -394,7 +517,7 @@ export class LobbyManager {
       }
       case 'transfer': {
         const s = at(a.slot);
-        if (!s || s.kind !== 'human' || a.slot === me) return fail('invalid', 'Nobody to hand the lobby to there');
+        if (!s || s.kind !== 'human' || s.held || a.slot === me) return fail('invalid', 'Nobody to hand the lobby to there');
         r.host = a.slot;
         this.system(l, `${s.name} is now the host`);
         break;
@@ -437,10 +560,10 @@ export class LobbyManager {
     } else this.sendState(l, session);
   }
 
-  /** The session's connection dropped: its slot is kept for the member grace. */
+  /** The session's connection dropped: its slot is kept for the member grace (one kept for a rematch goes at once). */
   disconnected(session: string): void {
     const found = this.member(session);
-    if (!found) return;
+    if (!found) return this.release(session);
     const [l, i] = found;
     l.rec.slots[i].dropAt = this.now() + this.t.memberGraceMs;
     l.rec.slots[i].ready = false;
@@ -475,7 +598,13 @@ export class LobbyManager {
     for (const l of [...this.live.values()]) {
       const r = l.rec;
       if (l.starting) continue;
-      for (const s of r.slots) if (s.kind === 'human' && s.dropAt !== null && now >= s.dropAt && s.session) this.leave(s.session, 'left', false);
+      for (const [i, s] of [...r.slots].entries()) {
+        if (s.kind !== 'human' || s.dropAt === null || now < s.dropAt || !s.session) continue;
+        if (s.held) {
+          this.vacate(l, i);
+          this.changed(l);
+        } else this.leave(s.session, 'left', false);
+      }
       if (r.emptySince !== null && now - r.emptySince >= this.t.emptyTtlMs) {
         void this.close(l, 'closed');
         continue;
@@ -555,8 +684,9 @@ export class LobbyManager {
     rec.slots.forEach((s, i) => {
       if (s.kind !== 'human' || !s.session) return;
       const other = this.memberOf.get(s.session);
-      if (other !== undefined && other !== id) {
-        // They moved on to another lobby while this one had no instance: they aren't coming back to it.
+      if (s.held || (other !== undefined && other !== id)) {
+        // The results they were at went away with their server, or they moved on to another lobby while this one had
+        // no instance: they aren't coming back to it.
         rec.slots[i] = openSlot(i);
         return;
       }
@@ -565,9 +695,7 @@ export class LobbyManager {
     });
     if (rec.host < 0 || rec.slots[rec.host]?.kind !== 'human') rec.host = rec.slots.findIndex((s) => s.kind === 'human');
     if (!rec.slots.some((s) => s.kind === 'human')) rec.emptySince ??= now;
-    const l: Live = { rec, countdownEndsAt: null, starting: false };
-    this.live.set(id, l);
-    this.byCode.set(rec.code, id);
+    const l = this.add(rec);
     for (const s of rec.slots) if (s.kind === 'human' && s.session) this.memberOf.set(s.session, id);
     this.d.log('lobby_adopted', { lobbyId: id });
     this.mirror(l);
@@ -611,6 +739,8 @@ export class LobbyManager {
 
   private async runStart(l: Live): Promise<void> {
     const r = l.rec;
+    // Nobody is taken from the results of the last match into the next one without asking.
+    r.slots.forEach((s, i) => s.held && this.vacate(l, i));
     let built: Omit<StartRequest, 'lobby'>;
     try {
       built = buildMatch(r, this.d.production);
@@ -659,6 +789,7 @@ export class LobbyManager {
   }
 
   private forget(l: Live): void {
+    for (const s of l.watching.keys()) this.tell(l, s, []);
     this.live.delete(l.rec.id);
     if (this.byCode.get(l.rec.code) === l.rec.id) this.byCode.delete(l.rec.code);
     for (const [s, id] of this.memberOf) if (id === l.rec.id) this.memberOf.delete(s);
@@ -673,7 +804,6 @@ export class LobbyManager {
     return i < 0 ? null : [l, i];
   }
 
-  /** All humans ready and at least two players: the countdown runs; anything else stops it. */
   /**
    * All humans ready and at least two players: the countdown runs; anything else stops it. A Quick Play lobby
    * also counts down as soon as every slot holds a connected player.
@@ -739,7 +869,17 @@ export class LobbyManager {
   private changed(l: Live): void {
     this.listCache = null;
     for (const s of l.rec.slots) if (s.kind === 'human' && s.session && s.dropAt === null) this.sendState(l, s.session);
+    for (const s of l.watching.keys()) this.tell(l, s, this.waiting(l));
     this.mirror(l);
+  }
+
+  private waiting(l: Live): string[] {
+    return l.rec.slots.filter((s) => s.kind === 'human' && s.dropAt === null).map((s) => s.name);
+  }
+
+  /** Who waits for a rematch, for somebody still at the results. */
+  private tell(l: Live, session: string, names: string[]): void {
+    this.d.send(session, { t: 'REMATCH', matchId: l.watching.get(session)!, names });
   }
 
   private sendState(l: Live, session: string): void {
@@ -764,6 +904,7 @@ export class LobbyManager {
       host: index === r.host,
       ...(s.botLevel ? { botLevel: s.botLevel } : {}),
       connected: s.kind !== 'human' || s.dropAt === null,
+      ...(s.held ? { held: true } : {}),
     }));
     return {
       id: r.id,
@@ -886,6 +1027,6 @@ export function buildMatch(r: LobbyRec, production: boolean, rnd: () => number =
   const settings: LobbySettings = { ...r.settings, mapId, maxPlayers: n };
   delete settings.password;
   const init: MatchInit = { seed: newSeed(), mapId, settings, players };
-  const humans = seated.flatMap(({ s }, pid) => (s.kind === 'human' && s.session ? [{ pid, session: s.session, name: s.name }] : []));
+  const humans = seated.flatMap(({ s, i }, pid) => (s.kind === 'human' && s.session ? [{ pid, slot: i, session: s.session, name: s.name }] : []));
   return { init, humans };
 }

@@ -27,6 +27,7 @@ import {
   nextFreeColor,
   settingRows,
   slotLabel,
+  slotTags,
   takenFactions,
 } from './lobbyText';
 import { MapThumb } from './MapThumb';
@@ -156,10 +157,9 @@ function ShareCode({ code, hasPassword }: { code: string; hasPassword: boolean }
 function SlotRow({ svc, lobby, slot: s, isHost, botLevel, host }: { svc: OnlineService; lobby: LobbyState; slot: LobbySlot; isHost: boolean; botLevel: BotLevel; host: (a: HostAction) => void }) {
   const mine = s.index === lobby.you;
   const taken = s.kind === 'human' || s.kind === 'bot';
-  const teamed = lobby.settings.teams !== 'ffa';
   const customTeams = lobby.settings.teams === 'custom';
   const nameColor = !taken ? C.dim : mine ? C.accent : s.connected ? C.white : C.dim;
-  const tags = [s.host && !lobby.quick ? 'Host' : '', s.kind === 'human' && !s.connected ? 'Link lost' : '', teamed && taken ? `Team ${s.team + 1}` : ''].filter(Boolean).join('  ');
+  const tags = slotTags(lobby, s);
   const blocked = takenFactions(lobby);
   const factions = FACTION_CHOICES.filter((f) => f === 'random' || !blocked.has(f) || f === s.faction);
   const color = (dir: 1 | -1) => {
@@ -178,7 +178,7 @@ function SlotRow({ svc, lobby, slot: s, isHost, botLevel, host }: { svc: OnlineS
         )}
         <span className="fp-slot-name">
           <PixelText text={`${slotLabel(s)}${mine ? ' (you)' : ''}`.slice(0, 24)} color={nameColor} />
-          {tags && <PixelText text={tags} color={s.kind === 'human' && !s.connected ? C.orange : C.dim} />}
+          {tags && <PixelText text={tags} color={s.kind === 'human' && !s.connected && !s.held ? C.orange : C.dim} />}
         </span>
       </span>
       {taken && (
@@ -192,7 +192,7 @@ function SlotRow({ svc, lobby, slot: s, isHost, botLevel, host }: { svc: OnlineS
         </span>
       )}
       <span className="fp-slot-state">
-        {s.kind === 'human' && <PixelText text={s.ready ? 'Ready' : 'Not ready'} color={s.ready ? C.green : C.dim} />}
+        {s.kind === 'human' && !s.held && <PixelText text={s.ready ? 'Ready' : 'Not ready'} color={s.ready ? C.green : C.dim} />}
         {isHost && s.kind === 'open' && (
           <>
             <Button label="+ Bot" onClick={() => host({ action: 'add_bot', slot: s.index, level: botLevel })} />
@@ -203,7 +203,7 @@ function SlotRow({ svc, lobby, slot: s, isHost, botLevel, host }: { svc: OnlineS
         {isHost && s.kind === 'bot' && <Button label="Remove" onClick={() => host({ action: 'remove_bot', slot: s.index })} />}
         {isHost && s.kind === 'human' && !mine && (
           <>
-            <Button label="Make host" onClick={() => host({ action: 'transfer', slot: s.index })} />
+            {!s.held && <Button label="Make host" onClick={() => host({ action: 'transfer', slot: s.index })} />}
             <Button label="Kick" onClick={() => host({ action: 'kick', slot: s.index })} danger />
           </>
         )}

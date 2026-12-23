@@ -17,11 +17,11 @@ import { useOnline } from '../net/onlineClient';
 import type { LocalMatchConfig } from '../net/protocol';
 import { RemoteTransport } from '../net/remoteTransport';
 import type { MatchTransport, NetStatus } from '../net/transport';
-import { EndScreens } from './EndScreens';
+import { EndScreens, type EndNews } from './EndScreens';
 import { PostMatch, type ResultAction } from './PostMatch';
 import { LoadingScreen } from './LoadingScreen';
-import { handoffLink } from './lobbyText';
-import { OutdatedPanel, useTicker } from './onlineWidgets';
+import { handoffLink, rematchLabel, rematchNews } from './lobbyText';
+import { linkText, OutdatedPanel, useTicker } from './onlineWidgets';
 import { Button, C, Panel, PixelText } from './pixel';
 import { QrCode } from './Qr';
 import { SettingsScreen } from './SettingsScreen';
@@ -63,6 +63,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
   const [mountError, setMountError] = useState<string | null>(null);
   const [drawn, setDrawn] = useState(false);
   const remote = source.kind === 'remote' ? source : null;
+  const online = useOnline(remote?.svc ?? null);
 
   // ---- create transport + client + canvas (once per match) ----
   useEffect(() => {
@@ -142,13 +143,25 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
     onQuit();
   };
 
+  // Rematch (§3.3): offline the same setup again; online back to the lobby, where others may wait already.
+  const rematch = remote ? () => remote.svc.rematch(remote.matchId) : onRematch;
+  const waiting = online?.rematch && online.rematch.matchId === remote?.matchId ? online.rematch.names : [];
+  let news: EndNews | null = null;
+  if (online?.rematching) news = { text: online.link === 'online' ? 'Back to the lobby...' : linkText(online, Infinity).text, lasting: true };
+  else if (online?.error) news = { text: online.error.msg, bad: true };
+  else if (waiting.length) news = { text: rematchNews(waiting) };
+  // What went wrong during the match is no news at the results.
+  useEffect(() => {
+    if (ended) remote?.svc.clearError();
+  }, [ended, remote]);
+
   /** The post-match screen (§3.3), kept while the player looks around. */
   const results = (c: GameClient, f: FinaleState, shown: boolean) => {
     if (!c.info || !c.view) return null;
     const actions: ResultAction[] = [{ label: 'Look around', onClick: () => c.intents.emit({ t: 'PostMatch', show: 'look' }) }];
-    if (onRematch) actions.unshift({ label: 'Rematch', onClick: onRematch, primary: true });
+    if (rematch) actions.unshift({ label: rematchLabel(waiting), onClick: rematch, primary: true });
     if (onSetup) actions.splice(1, 0, { label: 'New setup', onClick: onSetup });
-    actions.push({ label: remote ? 'Leave' : 'Main menu', onClick: remote ? finish : onQuit, primary: !onRematch });
+    actions.push({ label: remote ? 'Leave' : 'Main menu', onClick: remote ? finish : onQuit, primary: !rematch });
     const placement = c.view.you.placement;
     return <PostMatch info={c.info} sum={c.summary} {...finaleTitle(f, c.info, placement)} won={f.won} placement={placement} shown={shown} flash={!settings.reduceFlashing} actions={actions} />;
   };
@@ -238,7 +251,7 @@ export function MatchScreen({ source, settings, onSettingsChange, onQuit, onRema
       )}
       {st?.menuOpen && showSettings && !blocked && <SettingsScreen settings={settings} onChange={onSettingsChange} onBack={() => setShowSettings(false)} overlay />}
       {st?.menuOpen && showHandoff && !blocked && remote && <HandoffPanel svc={remote.svc} onBack={() => setShowHandoff(false)} />}
-      {ended && client && <EndScreens client={client} results={(shown) => results(client, client.state.finale!, shown)} />}
+      {ended && client && <EndScreens client={client} results={(shown) => results(client, client.state.finale!, shown)} news={news} />}
     </div>
   );
 }

@@ -83,6 +83,8 @@ export const NET = {
   maxNameChars: 16,
   /** Open lobbies are kept this long without any member, then closed. */
   emptyLobbyTtlMs: 60_000,
+  /** A lobby that opens again for a rematch (§3.3) keeps the slots of the players still at the results this long. */
+  rematchHoldMs: 60_000,
   /** Persistence (§22.4–22.5): snapshot interval, lease TTL and renewal, command-log flush. */
   matchSnapshotIntervalSec: 15,
   leaseTtlMs: 30_000,

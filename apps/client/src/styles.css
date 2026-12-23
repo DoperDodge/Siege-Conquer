@@ -82,14 +82,15 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 /* A note that does not fit beside its label goes under it (narrow phones). */
 .fp-btn { flex-wrap: wrap; row-gap: var(--px); max-width: calc(100% - var(--px) * 2); }
 .fp-btn.fp-wide { width: calc(100% - var(--px) * 2); }
-.fp-btn:hover:not(:disabled), .fp-arrow:hover, .fp-tab:hover { background: var(--hover); }
+/* Only with a mouse: after a tap a touch screen keeps :hover on whatever is there next. */
+@media (hover: hover) { .fp-btn:hover:not(:disabled), .fp-arrow:hover, .fp-tab:hover { background: var(--hover); } }
 .fp-btn:focus-visible, .fp-arrow:focus-visible, .fp-tab:focus-visible { outline: none; box-shadow: 0 calc(var(--px) * -1) 0 0 var(--accent), 0 var(--px) 0 0 var(--accent), calc(var(--px) * -1) 0 0 0 var(--accent), var(--px) 0 0 0 var(--accent); }
 .fp-btn:active:not(:disabled) { transform: translateY(var(--px)); }
 .fp-btn:disabled { cursor: default; background: var(--panel); }
 .fp-btn.fp-primary { background: var(--accent); }
-.fp-btn.fp-primary:hover { background: var(--orange); }
+@media (hover: hover) { .fp-btn.fp-primary:hover { background: var(--orange); } }
 .fp-btn.fp-danger { background: var(--redDark); }
-.fp-btn.fp-danger:hover { background: var(--red); }
+@media (hover: hover) { .fp-btn.fp-danger:hover { background: var(--red); } }
 .fp-note { opacity: 1; }
 
 .fp-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: calc(var(--px) * 2) calc(var(--px) * 6); min-height: calc(var(--px) * 16); }
@@ -154,7 +155,7 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
   display: flex; align-items: center; gap: calc(var(--px) * 5); background: var(--bg); padding: calc(var(--px) * 3); margin: var(--px);
   box-shadow: 0 calc(var(--px) * -1) 0 0 var(--edge), 0 var(--px) 0 0 var(--edge), calc(var(--px) * -1) 0 0 0 var(--edge), var(--px) 0 0 0 var(--edge);
 }
-.fp-lrow:hover:not(:disabled) { background: var(--hover); }
+@media (hover: hover) { .fp-lrow:hover:not(:disabled) { background: var(--hover); } }
 .fp-lrow:disabled { cursor: default; opacity: 0.6; }
 .fp-lrow:focus-visible { outline: none; box-shadow: 0 0 0 var(--px) var(--accent); }
 .fp-lrow-main { display: flex; flex-direction: column; gap: calc(var(--px) * 2); flex: 1; min-width: 0; }
@@ -175,15 +176,18 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 @media (max-width: 900px) {
   .fp-lobby { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "slots" "chat" "side" "foot"; }
 }
-/* Wide screens: the room fits the window; the slot list and the rules scroll inside their panels. */
+/* Wide screens: the room fits the window; the slots take the height they need, up to what the chat leaves them, and
+   scroll inside their panel beyond that, like the rules. */
 @media (min-width: 901px) {
-  .fp-lobby { height: 100%; grid-template-rows: auto minmax(0, 1fr) auto auto; }
+  .fp-lobby { height: 100%; grid-template-rows: auto minmax(0, max-content) minmax(calc(var(--px) * 70), 1fr) auto; }
   .fp-lobby-slots, .fp-lobby-side { overflow-y: auto; touch-action: pan-y; }
+  .fp-lobby-chat > .fp-col { flex: 1; min-height: 0; }
+  .fp-lobby-chat .fp-chatlog { flex: 1; height: auto; }
   .fp-lobby-foot { position: static; }
 }
 .fp-share { display: inline-flex; align-items: center; gap: calc(var(--px) * 3); flex-wrap: wrap; }
 
-.fp-slot { display: flex; align-items: center; gap: calc(var(--px) * 4); flex-wrap: wrap; padding: calc(var(--px) * 2); background: var(--bg); min-height: calc(var(--px) * 18); }
+.fp-slot { display: flex; flex: none; align-items: center; gap: calc(var(--px) * 4); flex-wrap: wrap; padding: calc(var(--px) * 2); background: var(--bg); min-height: calc(var(--px) * 18); }
 .fp-slot-me { box-shadow: 0 0 0 var(--px) var(--accent); }
 .fp-slot-who { display: flex; align-items: center; gap: calc(var(--px) * 3); flex: 1 1 calc(var(--px) * 110); min-width: 0; }
 .fp-slot-name { display: flex; flex-direction: column; gap: calc(var(--px) * 2); min-width: 0; }
@@ -213,9 +217,9 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 /* min-content: a status too long for the row wraps onto its own line instead of running under the buttons. */
 .fp-status { flex: 1 1 auto; min-width: min-content; display: flex; }
 .fp-btn.fp-ready { min-height: calc(var(--px) * 22); min-width: calc(var(--px) * 80); background: var(--greenDark); }
-.fp-btn.fp-ready:hover { background: var(--green); }
+@media (hover: hover) { .fp-btn.fp-ready:hover { background: var(--green); } }
 .fp-btn.fp-ready.fp-ready-on { background: var(--accent); }
-.fp-btn.fp-ready.fp-ready-on:hover { background: var(--orange); }
+@media (hover: hover) { .fp-btn.fp-ready.fp-ready-on:hover { background: var(--orange); } }
 
 /* LOADING (§3): hides the map until the clock runs. As many columns of players as fit. */
 .fp-loading { position: absolute; inset: 0; z-index: 10; overflow-y: auto; background: var(--bg); }
@@ -234,6 +238,10 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-skip:focus { outline: none; }
 .fp-lookbar { position: absolute; left: var(--safe-l); right: var(--safe-r); bottom: calc(var(--px) * 6 + var(--safe-b)); z-index: 10; display: flex; justify-content: center; pointer-events: none; }
 .fp-lookbar > * { pointer-events: auto; }
+/* News about a rematch, over the buttons of either. */
+.fp-endbar { position: absolute; left: var(--safe-l); right: var(--safe-r); bottom: calc(var(--px) * 42 + var(--safe-b)); z-index: 11; display: flex; justify-content: center; pointer-events: none; }
+.fp-endbar.fp-endlow { bottom: calc(var(--px) * 8 + var(--safe-b)); }
+.fp-endnews { background: var(--panel); border: var(--px) solid var(--accent); padding: calc(var(--px) * 5) calc(var(--px) * 8); }
 
 /* The post-match screen (menus/PostMatch.tsx). results/layout.ts gives every part its size; this is only the look. */
 .fp-results { position: absolute; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; background: var(--bg); outline: none; overflow: hidden; }
@@ -281,7 +289,7 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-rtable .fp-text, .fp-rtable .fp-img { margin-left: auto; }
 .fp-rtable .fp-rleft .fp-text, .fp-rtable .fp-rleft .fp-img { margin-left: 0; }
 .fp-rrow { cursor: pointer; }
-.fp-rrow:hover { background: var(--bg); }
+@media (hover: hover) { .fp-rrow:hover { background: var(--bg); } }
 .fp-rrow.fp-rrow-on { background: var(--hover); }
 .fp-rname { font: inherit; color: inherit; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; gap: calc(var(--px) * 3); width: 100%; }
 .fp-rname:focus { outline: none; }
@@ -318,7 +326,7 @@ canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: bloc
 .fp-rover { position: absolute; left: 0; top: 0; pointer-events: none; }
 .fp-rplay { display: flex; align-items: center; flex: none; height: calc(var(--px) * 15); }
 .fp-rplaybtn { border: 0; padding: 0; margin-right: calc(var(--px) * 4); width: calc(var(--px) * 13); height: calc(var(--px) * 15); display: flex; align-items: center; justify-content: center; background: var(--bg); cursor: pointer; flex: none; }
-.fp-rplaybtn:hover { background: var(--hover); }
+@media (hover: hover) { .fp-rplaybtn:hover { background: var(--hover); } }
 .fp-rplaybtn:focus { outline: none; }
 .fp-rplaybtn:focus-visible { box-shadow: 0 0 0 var(--px) var(--accent); }
 .fp-rshares { height: calc(var(--px) * 6); flex: none; }

@@ -78,7 +78,9 @@ export type ClientMsg =
   | { t: 'LOADED' }
   | { t: 'HANDOFF_CREATE' }
   | { t: 'HANDOFF_CLAIM'; code: string }
-  | { t: 'LEAVE_MATCH' };
+  | { t: 'LEAVE_MATCH' }
+  /** §3.3: from the results of a finished match back to its lobby, which opens again for the first who asks (LOBBY_STATE follows). */
+  | { t: 'REMATCH'; matchId: string };
 
 export interface LobbySlot {
   index: number;
@@ -91,6 +93,8 @@ export interface LobbySlot {
   host: boolean;
   botLevel?: BotLevel;
   connected: boolean;
+  /** Kept for a player of the last match who is still at its results (§3.3 Rematch). */
+  held?: true;
 }
 
 export interface LobbyChatLine {
@@ -169,7 +173,9 @@ export type ServerMsg =
   | { t: 'MATCH_LOADING'; matchId: string; waiting: number[] }
   | { t: 'HANDOFF_CODE'; code: string; expiresInMs: number }
   | { t: 'SERVER_MOVING' }
-  | { t: 'MATCH_GONE'; matchId: string };
+  | { t: 'MATCH_GONE'; matchId: string }
+  /** For those still at the results: who waits in the lobby for a rematch. An empty list: nobody any more. */
+  | { t: 'REMATCH'; matchId: string; names: string[] };
 
 // ------------------------------------------------------------------------------------------ CMD frame
 /** Limits for decoding commands from clients (the sanitizer then enforces each command's shape). */
