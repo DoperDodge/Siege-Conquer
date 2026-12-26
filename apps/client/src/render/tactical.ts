@@ -13,6 +13,7 @@
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
+//  - Smoke clouds (§15.1) as thin grey discs over the tiles nobody on the ground sees through.
 //  - Mass Drivers (§8.5.7): bundles as small squares, and dots that run where your drivers fire (as in overlays.ts);
 //    around one being placed, how far it reaches.
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
@@ -35,8 +36,10 @@ import { blipScale } from '../game/layout';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
+import { ditherDiscImage } from './aim';
 import { ZoneSigns } from './brmarks';
 import { drawRing, type BlipClass, type RenderCtx } from './context';
+import { cloudDisc } from './gadgets';
 import { buildAreaEdges } from './overlays';
 import { stringImage } from './shapes';
 import { SpriteLayer } from './sprites';
@@ -105,6 +108,8 @@ export class TacticalView {
   private night = false;
   private info: unknown = null;
   private readonly blips = new Map<number, Blip>();
+  /** Smoke clouds by radius (in the map's own pixels). */
+  private readonly discs = new Map<number, Texture>();
   private readonly signs = new ZoneSigns();
   private edges: Int32Array = new Int32Array(0);
   private edgeVersion = -1;
@@ -321,6 +326,15 @@ export class TacticalView {
       });
     }
 
+    // Smoke clouds (§15.1): thin discs over the tiles they block.
+    for (const c of view.you.clouds) {
+      const d = cloudDisc(c);
+      const r = Math.round((d.r * ppw) / bu);
+      let t = this.discs.get(r);
+      if (!t) this.discs.set(r, (t = indexedTexture(ditherDiscImage(r, P.mist, 8))));
+      this.place({ tex: t, w: 2 * r + 1, h: 2 * r + 1 }, Math.round(ox + d.x * ppw), Math.round(oy + d.y * ppw), bu, W, H);
+    }
+
     // Battle Smoke (§13.7): grey markers.
     for (const sm of view.you.smoke) {
       if (sm.untilTick <= view.tick) continue;
@@ -483,6 +497,8 @@ export class TacticalView {
     this.data = null;
     for (const b of this.blips.values()) b.tex.destroy(true);
     this.blips.clear();
+    for (const t of this.discs.values()) t.destroy(true);
+    this.discs.clear();
     this.signs.clear();
     this.ctx = null;
   }

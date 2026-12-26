@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { pixelFrame } from '../../game/camera';
 import { blipScale } from '../../game/layout';
 import { cameraAnchor } from '../../game/state';
-import { BARRACKS, CORE, ENEMY, ENEMY_BARRACKS, PLAN, openMap } from '../../input/__tests__/helpers';
+import { BARRACKS, CORE, ENEMY, ENEMY_BARRACKS, PLAN, RIFLE_A, openMap } from '../../input/__tests__/helpers';
 import { BLIP_ART, TacticalView, bakeTacticalTerrain, tacticalTexelIndex, tacticalTileColor } from '../tactical';
 import { computeView } from '../view';
 import { artFor, paint, renderSetup } from './helpers';
@@ -164,6 +164,28 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     const [x0, y0, x1, y1] = [g.originX, g.originY, g.originX + 64 * k, g.originY + 64 * k];
     for (const [x, y] of [[x0 - 1, y0 + 9], [x1, y0 + 9], [x0 + 9, y0 - 1], [x0 + 9, y1], [x0 - 1, y0 - 1], [x1, y1]]) expect(frame.at(x, y)).toBe(P.slate);
     expect(frame.at(x0, y0)).toBe(-1);
+  });
+
+  it('a smoke cloud lies over the tiles it blocks, thin enough to see what is under it, and under the units', () => {
+    const f = open();
+    const cloud = () => f.push((v) => {
+      v.you.clouds = [{ x: 40 * 4096 + 100, y: 20 * 4096 + 4000, r: 4, until: v.tick + 200 }];
+      Object.assign(v.units.find((u) => u.id === RIFLE_A)!, { x: 40.5 * 4096, y: 20.5 * 4096 });
+    });
+    cloud();
+    cloud();
+    f.frame(500); // the newest snapshot is what shows
+    const { k, marks, px, py } = f.look();
+    const [cx, cy, R] = [px(40.5), py(20.5), 4.5 * k];
+    const n = marks.within(cx - R - k / 2, cy - R - k / 2, cx + R + k / 2, cy + R + k / 2, [P.mist]);
+    expect(n / (Math.PI * R * R)).toBeGreaterThan(0.35);
+    expect(n / (Math.PI * R * R)).toBeLessThan(0.65);
+    expect(marks.count(P.mist)).toBe(n);
+    // The corners of its square are free, its rim isn't.
+    const corner = (dx: number, dy: number) => marks.within(cx + dx * 0.85 * R - k / 4, cy + dy * 0.85 * R - k / 4, cx + dx * 0.85 * R + k / 4, cy + dy * 0.85 * R + k / 4, [P.mist]);
+    for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) expect(corner(dx, dy)).toBe(0);
+    for (const [x, y] of [[cx - R + k / 2, cy], [cx + R - k / 2, cy], [cx, cy - R + k / 2], [cx, cy + R - k / 2]]) expect(marks.within(x - k / 2, y - k / 2, x + k / 2, y + k / 2, [P.mist])).toBeGreaterThan(0);
+    expect(marks.at(cx, cy)).toBe(f.rc.ramp(0).indices[2]);
   });
 
   it('rings are as thick as the outlines: a fresh Locator ping is solid, an old one dotted', () => {

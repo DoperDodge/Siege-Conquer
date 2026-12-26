@@ -11,8 +11,9 @@
 //    read as live; the fog pass then darkens them like the ground they stand on.
 //  - Units: body sheet with direction from the 16-way facing (8-way sheets fold it), walk/idle/shoot or move/hover/
 //    thrust frames from the flags at the sheet fps, separate turret layer with its own facing; aircraft and
-//    commanders are lifted by their sheet altitude above their ground shadow (commanders bob 1 px). Stealthed or
-//    burrowed own units are drawn dithered (only their owner receives them at all).
+//    commanders are lifted by their sheet altitude above their ground shadow (commanders bob 1 px). Whatever flies over
+//    a smoke cloud (gadgets.ts), which lies over the fog, is drawn over it in turn: smoke hides only the ground.
+//    Stealthed or burrowed own units are drawn dithered (only their owner receives them at all).
 //  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines). The beams of
 //    Energy Barriers stand on the ground like buildings and sort with the units around them (barriers.ts).
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
@@ -20,7 +21,7 @@
 import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
 import { findFrame, silhouette } from '@fallpoint/shared/art/index';
 import { P } from '@fallpoint/shared/data/palette';
-import { SF, UF } from '@fallpoint/shared/net/index';
+import { SF, UF, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { cacheInbound } from '../game/br';
@@ -28,6 +29,7 @@ import { createAnimChoice, dirOf, loopFrame, phaseOf, sheetDir, structureAnim, u
 import { BarrierBeams } from './barriers';
 import { CORE_CHARGE_MS, CORE_FLASH_MS, wreckCoverage } from './blast';
 import type { RenderCtx } from './context';
+import { cloudDisc } from './gadgets';
 import { SortedDraw, SpriteLayer } from './sprites';
 
 /** Bayer coverage (0..16) for plans, ghosts and stealthed units. */
@@ -67,12 +69,24 @@ export interface SpriteSource {
   emit(ctx: RenderCtx, ground: SortedDraw, air: SortedDraw, shadows: SpriteLayer): number;
 }
 
+/** Does something that flies at (x, y) (world px, as drawn) lie over a smoke cloud, or over its rim? */
+function overSmoke(clouds: ViewSnapshot['you']['clouds'], x: number, y: number): boolean {
+  for (const c of clouds) {
+    const d = cloudDisc(c);
+    if (Math.hypot(d.x - x, d.y - y) < d.r + PX_PER_TILE) return true;
+  }
+  return false;
+}
+
 export class EntityLayers {
   readonly ground = new SpriteLayer();
   readonly shadows = new SpriteLayer();
   readonly air = new SpriteLayer();
+  /** Aircraft and ships over smoke clouds. */
+  readonly high = new SpriteLayer();
   private readonly groundList = new SortedDraw();
   private readonly airList = new SortedDraw();
+  private readonly highList = new SortedDraw();
   private readonly barrelDir = new Map<number, number>();
   /** Cores unfolding after a Relaunch's touchdown or a reboot: id → the tick it started. */
   private readonly unfolds = new Map<number, number>();
@@ -90,7 +104,7 @@ export class EntityLayers {
 
   /** Sprites handed out this frame (stats). */
   get spriteCount(): number {
-    return this.ground.count + this.shadows.count + this.air.count;
+    return this.ground.count + this.shadows.count + this.air.count + this.high.count;
   }
 
   /** New match: ids start over. */
@@ -131,6 +145,7 @@ export class EntityLayers {
     const { client, now } = ctx;
     this.groundList.begin();
     this.airList.begin();
+    this.highList.begin();
     this.shadows.begin();
     this.beamCount = 0;
     this.drawn = 0;
@@ -155,6 +170,9 @@ export class EntityLayers {
     this.air.begin();
     this.airList.flush(this.air);
     this.air.end();
+    this.high.begin();
+    this.highList.flush(this.high);
+    this.high.end();
   }
 
   /** Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold, beams go out. */
@@ -304,11 +322,12 @@ export class EntityLayers {
         const fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(u.id)) : 0;
         const ghostly = (u.flags & (UF.STEALTHED | UF.BURROWED)) !== 0;
         const body = ghostly ? dither.frame(a.body, ch.anim, dir, fi, ramp, STEALTH_COVERAGE) : frames.get(a.body, ch.anim, dir, fi, ramp);
-        const list = a.air ? this.airList : this.groundList;
+        let list = this.groundList;
         if (a.air) {
           lift = a.altitude + (a.blip === 'commander' ? loopFrame(2, 2, now, phaseOf(u.id)) : 0);
           const sh = a.shadow ? frames.get(a.shadow, 'idle', dir, 0, null) : null;
           if (sh) this.shadows.frame(sh, p.x, p.y);
+          list = overSmoke(client.view!.you.clouds, p.x, p.y - lift) ? this.highList : this.airList;
         }
         if (body) list.frame(body, p.x, p.y - lift, p.y);
         if (a.turret) {
@@ -368,6 +387,7 @@ export class EntityLayers {
     this.ground.destroy();
     this.shadows.destroy();
     this.air.destroy();
+    this.high.destroy();
     this.whiteWreck?.destroy(true);
     this.whiteWreck = null;
     this.reset();
