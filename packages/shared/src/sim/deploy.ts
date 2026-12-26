@@ -51,6 +51,7 @@ export function deployTick(world: World, u: Unit): void {
   if (world.tick < c.at) return;
   delete u.fx.deploying;
   u.deployed = c.up;
+  if (c.up) emit(world, { t: 'fx', id: 'set_up', x: u.x, y: u.y, owner: u.owner });
 }
 
 const QUARTER = ANGLE_UNITS / 4;

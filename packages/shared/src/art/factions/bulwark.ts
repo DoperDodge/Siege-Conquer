@@ -164,7 +164,26 @@ function rampartWalker(def: UnitDef): UnitModel {
     bodyAnims: { move: 2 },
     turret,
     barrels: [{ f0: 0, len: 4, r: 0, z: 5, color: P.slate, tip: P.ink }],
+    setUp: { steps: [5, 10, 15, 15].map((wing, i) => rampart(wing, [4, 6, 8, 8][i], i === 3)) },
   };
+}
+
+/** The wall it makes of itself: the hull goes down on its legs, and its piece of wall folds out to both sides; teeth and banners last. */
+function rampart(wing: number, h: number, done: boolean): Voxels {
+  const v = voxels(14, 46, 12);
+  for (const [a, b] of [[15 - wing, 15], [31, 31 + wing]] as const) {
+    stone(v, 2, a, 12, b, 0, h);
+    vbox(v, 5, a, h - 1, 9, b, h, mat(T2)); // the walk along the top
+    if (!done) continue;
+    battlements(v, 2, a, 12, b, h, 3);
+    for (const x of [2, 11]) banner(v, x, a + 5, h - 1, 5, 7, 'y');
+  }
+  if (done) for (const y of [0, 45]) banner(v, 5, y, h - 1, 4, 7);
+  vbox(v, 1, 15, 0, 13, 31, 4, mat(P.lavGrey));
+  vbox(v, 2, 16, 4, 12, 30, 5, mat(T1));
+  vbox(v, 11, 15, 1, 13, 31, Math.max(5, h - 1), mat(P.steel));
+  vbox(v, 12, 15, 2, 13, 31, 3, mat(T3));
+  return v;
 }
 
 /** Siege Crawler: a short carriage on tracks, a spade behind to hold it: the rest is barrel. */
@@ -219,7 +238,37 @@ function bastionColossus(def: UnitDef): UnitModel {
     bodyAnims: { move: 2 },
     turret,
     barrels: [-1, 1].map((r) => ({ f0: 3, len: 7, r, z: 7.5, color: P.lavGrey, tip: P.ink })),
+    setUp: { steps: [6, 8, 10, 12, 12].map((out, i) => fortress(out, [3, 4, 5, 6, 6][i], i === 4)), gunZ: 11 },
   };
+}
+
+/** The fortress it makes of itself: the towers move out to the corners and walls go up between them; in the end a gun stands on each. */
+function fortress(out: number, h: number, done: boolean): Voxels {
+  const v = voxels(34, 34, 14);
+  const [a, b] = [17 - out, 17 + out]; // the middles of the towers
+  vbox(v, a, a, 0, b, b, 1, mat(P.plumGrey));
+  stone(v, 10, 10, 24, 24, 0, 5);
+  vbox(v, 11, 11, 4, 23, 23, 5, mat(T1)); // the great gun stands on this
+  for (const w of [a, b]) {
+    stone(v, a, w - 2, b, w + 2, 0, h);
+    stone(v, w - 2, a, w + 2, b, 0, h);
+  }
+  if (done) {
+    for (const w of [a - 2, b + 1]) {
+      banner(v, 14, w, h - 1, 6, 6);
+      banner(v, w, 14, h - 1, 6, 6, 'y');
+    }
+  }
+  for (const [x, sx] of [[a, -1], [b, 1]] as const) {
+    for (const [y, sy] of [[a, -1], [b, 1]] as const) {
+      stone(v, x - 4, y - 4, x + 4, y + 4, 0, h + 3);
+      vbox(v, x - 4, y - 4, h + 2, x + 4, y + 4, h + 3, mat(T2));
+      if (!done) continue;
+      for (let k = 0; k < 5; k++) vbox(v, x - 1 + k * sx, y - 1 + k * sy, h + 3, x + 1 + k * sx, y + 1 + k * sy, h + 5, mat(k < 4 ? P.slate : P.ink));
+      vbox(v, x - 2, y - 2, h + 3, x + 2, y + 2, h + 6, mat(P.mist));
+    }
+  }
+  return v;
 }
 
 /** Gyro Observer: one great rotor over a gondola that is mostly eye. */

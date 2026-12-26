@@ -34,6 +34,12 @@ export function unitAbilities(units: Iterable<UnitView>, slot: string): UnitAbil
   return out;
 }
 
+/** Has it set itself up (§15.6), or is it at it? Then it stays where it is, and the next order to deploy packs it up. */
+export function staysPut(u: UnitView): boolean {
+  const f = u.flags & (UF.DEPLOYED | UF.DEPLOYING);
+  return f === UF.DEPLOYED || f === UF.DEPLOYING;
+}
+
 /** How often these units of yours could use the ability now, out of how often at best, and in how many ticks one of them can (0 = now). */
 export function abilityReady(v: ViewSnapshot, a: AbilityDef, units: readonly number[]): { ready: number; of: number; wait: number } {
   let ready = 0;

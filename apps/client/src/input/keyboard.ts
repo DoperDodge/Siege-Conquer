@@ -267,9 +267,9 @@ export class KeyboardAdapter {
     if (tab) return emit({ t: 'SidebarTab', tab });
     const slot = ABILITY_FOR[a];
     if (slot) {
-      if (st.settings.castOn === 'press') return this.cast(slot);
+      if (st.settings.castOn === 'press') return this.cast(slot, undefined, shift);
       this.heldCasts.set(k.code, slot);
-      return this.cast(slot, true);
+      return this.cast(slot, true, shift);
     }
     switch (a) {
       case 'relic_1':
@@ -366,12 +366,12 @@ export class KeyboardAdapter {
     if (this.ctx.st.aim?.held) this.ctx.emit({ t: 'Cancel' });
   }
 
-  private cast(slot: AbilitySlot, hold?: boolean): void {
+  private cast(slot: AbilitySlot, hold?: boolean, queue?: boolean): void {
     const has = this.hooks.aim(this.aimPt);
     const x = has ? this.aimPt.x : undefined;
     const y = has ? this.aimPt.y : undefined;
     const target = has ? pickAt(this.ctx, this.aimPt.x, this.aimPt.y, PICK_SLOP_CSS.mouse) || undefined : undefined;
-    this.ctx.emit({ t: 'Ability', slot, x, y, target, hold });
+    this.ctx.emit({ t: 'Ability', slot, x, y, target, hold, queue: queue || undefined });
   }
 
   private toggleMode(mode: InputMode): void {

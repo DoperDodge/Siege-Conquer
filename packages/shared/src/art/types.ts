@@ -16,6 +16,7 @@ export type SpriteKind =
   | 'aircraft'
   | 'commander'
   | 't3'
+  | 'deployed'
   | 'shadow'
   | 'structure'
   | 'barrel'
@@ -30,7 +31,7 @@ export type SpriteKind =
   | 'pickup';
 
 /** Kinds that are unit bodies: the team ramp must cover ≥ 15% of their opaque pixels (§19.3). */
-export const UNIT_BODY_KINDS: readonly SpriteKind[] = ['infantry', 'beast', 'vehicle', 'aircraft', 'commander', 't3'];
+export const UNIT_BODY_KINDS: readonly SpriteKind[] = ['infantry', 'beast', 'vehicle', 'aircraft', 'commander', 't3', 'deployed'];
 
 export interface SpriteFrame {
   anim: string;
@@ -122,6 +123,10 @@ export function unitSpriteKey(defId: string): string {
 /** Separate turret layer of a vehicle / walker (same canvas + anchor as the body, own facing). */
 export function unitTurretKey(defId: string): string {
   return `u/${defId}#turret`;
+}
+/** What a unit is once it has set itself up (§11.6), a canvas of its own: `setup` on the way there, then `idle`. The turret goes on top. */
+export function unitDeployedKey(defId: string): string {
+  return `u/${defId}#deployed`;
 }
 /** Ground shadow of an aircraft / commander (draw at ground position; body is offset up by altitude). */
 export function unitShadowKey(defId: string): string {

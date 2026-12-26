@@ -14,7 +14,7 @@ import { inTheWay, placeBuilt } from '../../sim/systems/construction';
 import { addRevealer } from '../../sim/visibility';
 import { addStructure, spawnUnit } from '../../sim/world';
 import { SUB_PER_TILE } from '../../math/fixed';
-import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, plannedGrid, previewPlacement, tileHeld } from '../placement';
+import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, plannedGrid, previewPlacement, rampartOf, tileHeld } from '../placement';
 import { buildMatchInfo, buildView, createViewerState, FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
 
 const W = 40;
@@ -408,6 +408,10 @@ describe('the preview and the server agree on what abilities put up in the field
 
     const info = buildMatchInfo(w, 0);
     const v = buildView(w, 0, createViewerState(w, 0));
+    // The walls that units have made of themselves, whoever's, as far as they stand.
+    const index = (tiles: readonly (readonly [number, number])[]) => tiles.map(([x, y]) => y * w.map.width + x);
+    expect(v.units.map((u) => index(rampartOf(u))).filter((t) => t.length)).toEqual(v.units.flatMap((u) => ramparts(w).filter((r) => r.unit === u.id).map((r) => r.tiles)));
+
     const why = new Set<string | undefined>();
     let held = 0;
     for (const def of ['bastion_copper_wall', 'tank_trap', 'landmine']) {

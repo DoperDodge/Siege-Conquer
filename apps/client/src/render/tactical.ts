@@ -7,9 +7,9 @@
 //    on visible tiles at night (§12.7). A border shows where the map ends.
 //  - The camera's frame: white corner brackets round what the pixel zoom shows when you go back to it.
 //  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
-//    with an ink outline (white when selected); structures as team-colored outlines with a darker fill, a Core with a
-//    bright heart (plans and ghosts: only an outline, in a darker shade); cache / vault beacons as gold diamonds, the zones
-//    of an Afterlife Vote as their signs (as in brmarks.ts).
+//    with an ink outline (white when selected); structures, and units that have made a wall of themselves (§15.6), as
+//    team-colored outlines with a darker fill, a Core with a bright heart (plans and ghosts: only an outline, in a darker
+//    shade); cache / vault beacons as gold diamonds, the zones of an Afterlife Vote as their signs (as in brmarks.ts).
 //  - A Core whose Relaunch thrusters burn blinks orange (§13.8). Yours alone, in aqua: the landing spot of your
 //    Relaunch and the Core's way there (a diamond flies along it), and the Derelict Cores your Exile can reach (§13.5).
 //  - Grace Veils (§5.1) as rings of static in their owners' colours: your team's and those you have seen the edge of.
@@ -25,7 +25,7 @@
 import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
 import { bundleCargo } from '@fallpoint/shared/art/index';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
+import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF, rampartOf } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius, rowsToCome } from '../game/aim';
@@ -273,6 +273,16 @@ export class TacticalView {
       if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
     }
 
+    for (const u of view.units) {
+      const wall = rampartOf(u);
+      if (!wall.length) continue;
+      const [[tx, ty], [ex, ey]] = [wall[0], wall[wall.length - 1]];
+      const at = [ox + tx * k, oy + ty * k, (ex - tx + 1) * k, (ey - ty + 1) * k] as const;
+      const ramp = ctx.ramp(u.owner);
+      this.outline(...at, sel.has(u.id) ? P.white : ramp.indices[3]);
+      this.fill(...at, ramp.indices[1]);
+    }
+
     for (const q of rowsToCome(client)) this.outline(ox + q.tx * k, oy + q.ty * k, q.w * k, q.h * k, ctx.ramp(client.me).indices[1]);
 
     // Energy Barrier beams (§10.1): standing ones, and the ones the emitters being placed would hold.
@@ -367,7 +377,7 @@ export class TacticalView {
     // Units: ground first, then aircraft and commanders on top.
     for (let pass = 0; pass < 2; pass++) {
       for (const u of view.units) {
-        if (u.flags & UF.INSIDE) continue;
+        if (u.flags & UF.INSIDE || rampartOf(u).length) continue;
         const a = ctx.art.unit(u.def);
         const cls: BlipClass = a ? a.blip : u.flags & UF.COMMANDER ? 'commander' : u.flags & UF.AIR ? 'aircraft' : 'vehicle';
         const air = cls === 'aircraft' || cls === 'commander';

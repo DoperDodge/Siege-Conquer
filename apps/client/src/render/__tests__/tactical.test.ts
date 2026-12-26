@@ -2,7 +2,7 @@
 import '@fallpoint/shared';
 import { ORE_COLOR, T, TERRAIN, factionDef } from '@fallpoint/shared';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/index';
+import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { aimCheck, aimState } from '../../game/aim';
 import { pixelFrame } from '../../game/camera';
@@ -231,6 +231,34 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     const t = Math.round(k / 4);
     for (const ty of [19, 20, 21]) expect(tile(40, ty, f.rc.ramp(0).indices[1]), `${ty}`).toBe(k * k - (k - 2 * t) ** 2);
     expect(tile(40, 22, f.rc.ramp(0).indices[1])).toBe(0);
+  });
+
+  it('a unit that has made a wall of itself is drawn as that wall (§15.6)', () => {
+    const f = open();
+    const put = (flags: number, facing: number) => {
+      f.push((v) => (v.units = [{ ...v.units.find((u) => u.id === RIFLE_A || u.id === 91)!, id: 91, owner: 1, def: 'rampart_walker', x: 40 * 4096 + 2048, y: 20 * 4096 + 2048, facing, flags }]));
+      f.clock.t += 500;
+      f.frame();
+      return f.look();
+    };
+    const [, dark, , light] = f.rc.ramp(1).indices;
+    for (const [facing, w, h] of [[4, 3, 1], [0, 1, 3]]) {
+      const { k, marks, px, py } = put(UF.DEPLOYED, facing);
+      const t = Math.round(k / 4);
+      const [x0, y0] = [px(40 - (w >> 1)), py(20 - (h >> 1))];
+      const all = marks.within(x0, y0, x0 + w * k - 1, y0 + h * k - 1, [light, dark]);
+      const inner = marks.within(x0 + t, y0 + t, x0 + w * k - t - 1, y0 + h * k - t - 1, [dark]);
+      expect([all, inner]).toEqual([w * h * k * k, (w * k - 2 * t) * (h * k - 2 * t)]);
+      expect(marks.within(px(42), py(20), px(43) - 1, py(21) - 1) + marks.within(px(40), py(22), px(41) - 1, py(23) - 1)).toBe(0);
+    }
+    f.st.selection.add(91);
+    const { k, marks, px, py } = put(UF.DEPLOYED, 4);
+    expect(marks.within(px(39), py(20), px(39) + k - 1, py(20), [P.white])).toBe(k);
+    f.st.selection.clear();
+    // On the way there it is still a unit like any other.
+    const way = put(UF.DEPLOYING, 4);
+    expect(way.marks.within(way.px(39), way.py(20), way.px(39), way.py(21) - 1)).toBe(0);
+    expect(way.marks.within(way.px(40), way.py(20), way.px(41) - 1, way.py(21) - 1, [f.rc.ramp(1).indices[2]])).toBeGreaterThan(0);
   });
 
   it('nothing is marked outside it', () => {

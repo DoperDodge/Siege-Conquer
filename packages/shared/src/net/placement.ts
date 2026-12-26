@@ -29,7 +29,7 @@ import {
   wallTiles,
   wiredTo,
 } from '../sim/placerules';
-import { SF, UF, type MatchInfo, type StructureView, type ViewSnapshot } from './view';
+import { SF, UF, type MatchInfo, type StructureView, type UnitView, type ViewSnapshot } from './view';
 
 export { footprintOf, isFieldWork, needsGrid };
 
@@ -200,6 +200,14 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   return out;
 }
 
+const NO_TILES: readonly (readonly [number, number])[] = [];
+
+/** The tiles that a unit closes as a wall (§15.6 Rampart Walker, sim/ramparts.ts): none unless it stands there set up. */
+export function rampartOf(u: UnitView): readonly (readonly [number, number])[] {
+  if ((u.flags & (UF.DEPLOYED | UF.DEPLOYING)) !== UF.DEPLOYED) return NO_TILES;
+  return wallTiles(Math.floor(u.x / SUB_PER_TILE), Math.floor(u.y / SUB_PER_TILE), u.facing % 8 !== 0, unitDef(u.def).deploy?.wall ?? 0);
+}
+
 /**
  * Does somebody on this tile not make room for a building of yours (sim/systems/construction.ts `inTheWay`): an enemy, or one
  * that has set up there? An enemy's Rampart Walker holds every tile of its wall.
@@ -210,8 +218,7 @@ export function tileHeld(info: MatchInfo, view: ViewSnapshot, tx: number, ty: nu
     const [ux, uy] = [Math.floor(u.x / SUB_PER_TILE), Math.floor(u.y / SUB_PER_TILE)];
     const enemy = info.players[u.owner]?.team !== info.team;
     if (ux === tx && uy === ty) return enemy || !!(u.flags & (UF.DEPLOYED | UF.DEPLOYING));
-    if (!enemy || (u.flags & (UF.DEPLOYED | UF.DEPLOYING)) !== UF.DEPLOYED) return false;
-    return wallTiles(ux, uy, u.facing % 8 !== 0, unitDef(u.def).deploy?.wall ?? 0).some(([x, y]) => x === tx && y === ty);
+    return enemy && rampartOf(u).some(([x, y]) => x === tx && y === ty);
   });
 }
 

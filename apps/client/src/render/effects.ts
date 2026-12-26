@@ -37,7 +37,7 @@
 import { PX_PER_TILE, SUB_PER_PX, allUnitDefs, weaponById, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { BUNDLE_KEY, CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, bundleCargo, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, UF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { SF, UF, rampartOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
@@ -131,9 +131,11 @@ export function waveRadius(r0: number, r1: number, ms: number, ageMs: number): n
   if (ageMs < 0 || ageMs >= ms) return -1;
   return Math.max(1, Math.round(r0 + ((r1 - r0) * ageMs) / ms));
 }
-/** Battle-royale screen shakes: an Orbital Strike, a Core Relaunch touchdown, a cache landing nearby. */
+/** Lesser screen shakes: an Orbital Strike, a Core Relaunch touchdown; a cache landing nearby, a fortress coming to stand. */
 export const STRIKE_SHAKE = { amp: 2, ms: 450 } as const;
 export const CACHE_SHAKE = { amp: 1, ms: 250 } as const;
+/** The towers of a Bastion Colossus's fortress, from its middle (px, art/factions/bulwark.ts). */
+const TOWERS = [[-12, -12], [12, -12], [-12, 12], [12, 12]] as const;
 /** Landing crater radius (px): the 5×5-tile scorch of §4.4, permanent. */
 export const CRATER_R = (5 * PX_PER_TILE) / 2;
 /** Screen shakes (§4.4: 3 px → 0 over 0.6 s at impact; a Core explosion a bit less). */
@@ -539,18 +541,21 @@ export class EffectsLayer {
     return Math.max(x0, x1) > c.x0 - EVENT_MARGIN && Math.min(x0, x1) < c.x1 + EVENT_MARGIN && Math.max(y0, y1) > c.y0 - EVENT_MARGIN && Math.min(y0, y1) < c.y1 + EVENT_MARGIN;
   }
 
+  /** How high above the ground (px) that weapon fires from: aircraft in the air, a fortress's guns on its towers. */
   private weaponLift(ctx: RenderCtx, id: string): number {
     let lift = weaponLiftMap.get(id);
     if (lift === undefined) {
       let air = -1;
       let ground = false;
+      let gun = 0;
       for (const d of allUnitDefs()) {
+        if (d.deploy?.guns?.weapon.id === id) gun = ctx.art.unit(d.id)?.setUp?.gunZ ?? 0;
         if (!d.weapons.some((w) => w.id === id)) continue;
         const a = ctx.art.unit(d.id);
         if (a?.air) air = Math.max(air, a.altitude);
         else ground = true;
       }
-      lift = air > 0 && !ground ? air : 0;
+      lift = air > 0 && !ground ? air : gun;
       weaponLiftMap.set(id, lift);
     }
     return lift;
@@ -732,6 +737,16 @@ export class EffectsLayer {
         case 'undeploy':
           this.burst(x, y, 5, DUST, 25, 350, 30);
           break;
+        case 'set_up': {
+          // It has come to stand (§15.6): dust from under a wall, all along it, or from under the towers of a fortress.
+          const u = ctx.client.view?.units.find((o) => o.x === ev.x && o.y === ev.y);
+          const wall = u ? rampartOf(u) : [];
+          for (const [tx, ty] of wall) this.burst((tx + 0.5) * PX_PER_TILE, (ty + 0.75) * PX_PER_TILE, 6, DUST, 30, 450, 30);
+          if (wall.length) break;
+          for (const [dx, dy] of TOWERS) this.burst(x + dx, y + dy, 6, DUST, 35, 500, 30);
+          this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
+          break;
+        }
         case 'boost':
           this.fx(ctx, 'fx/smoke', x, y, now);
           break;
@@ -1044,7 +1059,7 @@ export class EffectsLayer {
       if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 16) continue;
       if (this.particles.n > this.particles.capacity / 2) return;
       const a = ctx.art.unit(u.def);
-      spawn(p.x, p.y, a?.air ? a.altitude : 0, a ? (a.bx1 - a.bx0) / 2 : 4);
+      spawn(p.x, p.y, a?.air ? a.altitude : 0, a ? (a.box.x1 - a.box.x0) / 2 : 4);
     }
   }
 

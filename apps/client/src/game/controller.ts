@@ -7,7 +7,7 @@ import { COMMANDER_FLARE, PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDe
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
-import { abilityReady, buttonAbility, unitAbilities, selectedUnits } from './abilities';
+import { abilityReady, buttonAbility, selectedUnits, staysPut, unitAbilities } from './abilities';
 import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, shipBlocked, signatureOf, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
 import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
@@ -101,6 +101,8 @@ export class GameController {
   /** What the trade window opens on: the material picked last. */
   private tradeMaterial: MaterialId = 'copper';
   private tradeShop = false;
+  /** Units told to pack up: they go where they are sent, also before a view shows it. */
+  private readonly packing = new Set<number>();
   /** When to tell the match about auto-buy again, should it not have heard. */
   private autoBuyAt = 0;
 
@@ -730,7 +732,6 @@ export class GameController {
         const units = this.selectedUnits().map((u) => u.id);
         if (!units.length) return;
         if (i.order === 'stop') c.send({ t: 'stop', units });
-        else if (i.order === 'deploy') c.send({ t: 'deploy', units });
         else c.send({ t: 'stance', units, stance: i.order });
         return;
       }
@@ -1126,12 +1127,16 @@ export class GameController {
     const hostile = rel === 'enemy' || (rel === 'neutral' && !(ts && ts.site));
     const units = this.selectedUnits().filter((u) => st.preset === 'classic' || !(u.flags & UF.COMMANDER) || st.selection.size === 1);
     const ids = units.map((u) => u.id);
+    // Whoever has set up goes nowhere before it has packed up (§15.6, D-BEHAV-16); it can shoot from there.
+    const stay = units.every((u) => this.staysPut(u));
+    const refuse = () => pushAlert(st, { kind: 'PACK UP FIRST', x: 0, y: 0, tick: c.view!.tick, time: c.now() });
 
     // Targeting modes (G / P / A-move / force fire, then click).
     if (st.mode === 'attack_move' || st.mode === 'force_fire' || st.mode === 'patrol' || st.mode === 'guard') {
       const mode = st.mode;
       if (!queue) this.setMode('normal');
       if (!ids.length) return;
+      if (stay && mode !== 'force_fire') return refuse();
       if (mode === 'attack_move') {
         c.send({ t: 'move', units: ids, x, y, queue, attackMove: true, formation: ids.length > 1 });
         this.marker('attack_move', i.x, i.y);
@@ -1176,6 +1181,7 @@ export class GameController {
       this.marker('attack', i.x, i.y);
       return;
     }
+    if (stay) return refuse();
     if (ts && ts.site && ts.owner < 0) {
       const capturers = units.filter((u) => hasUnitDef(u.def) && unitDef(u.def).flags?.includes('canCapture')).map((u) => u.id);
       if (capturers.length) {
@@ -1518,11 +1524,27 @@ export class GameController {
       if (!abilityReady(v, g.def, g.units).ready) continue;
       if (g.def.targeting !== 'none' && g.def.targeting !== 'self') toAim.push({ kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units });
       else if (hold !== false) {
-        c.send({ t: 'ability', units: g.units, ability: g.def.id });
+        if (g.def.id === 'deploy') this.deploy(g.units, !!i.queue || this.st.queueToggle);
+        else c.send({ t: 'ability', units: g.units, ability: g.def.id });
         used = true;
       }
     }
     this.useAt(slot, toAim, at, hold, used);
+  }
+
+  /** One order for all of them (D-BEHAV-16): set up, or pack up once none of them is left that could go. */
+  private deploy(ids: number[], queue: boolean): void {
+    const c = this.client;
+    const up = ids.some((id) => !this.staysPut(c.units.get(id)!));
+    for (const id of ids) {
+      if (up) this.packing.delete(id);
+      else this.packing.add(id);
+    }
+    c.send(queue ? { t: 'deploy', units: ids, queue } : { t: 'deploy', units: ids });
+  }
+
+  private staysPut(u: UnitView): boolean {
+    return staysPut(u) && !this.packing.has(u.id);
   }
 
   private shipAbility(v: ViewSnapshot, slot: 'Q' | 'E' | 'T', at: { x: number; y: number } | null, target: number | undefined, hold: boolean | undefined): void {

@@ -14,11 +14,12 @@
 //    commanders are lifted by their sheet altitude above their ground shadow (commanders bob 1 px). Whatever flies over
 //    a smoke cloud (gadgets.ts), which lies over the fog, is drawn over it in turn: smoke hides only the ground.
 //    Stealthed or burrowed own units are drawn dithered (only their owner receives them at all).
+//    One that sets itself up (§11.6) is drawn from a sheet of its own: the step of the way it is at, its turret on top.
 //  - Builders' beams and mining beams are recorded in `beams` (world px) for the effects pass (1-px lines). The beams of
 //    Energy Barriers stand on the ground like buildings and sort with the units around them (barriers.ts).
 // Everything is culled against the visible rect before any sprite work; marks (brackets, bars, rings) are recorded
 // for the overlay pass. An optional extra source (the benchmark scene) adds sprites to the same sorted lists.
-import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
+import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE, secToTicks, unitDef } from '@fallpoint/shared';
 import { findFrame, silhouette } from '@fallpoint/shared/art/index';
 import { P } from '@fallpoint/shared/data/palette';
 import { SF, UF, type ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -42,6 +43,8 @@ export const STEALTH_COVERAGE = 8;
  * known: other players' Cores, §4.4), and after a Relaunch's touchdown or an Exile's reboot.
  */
 export const UNFOLD_TICKS = DROP_RESOLVE_SEC * TICK_RATE - POD_DESCENT_TICKS;
+
+const HALF_TILE_PX = PX_PER_TILE / 2;
 
 /** Pickup kind → sheet key (art/effects.ts pickupSheets). */
 export const PICKUP_KEYS: Readonly<Record<string, string>> = {
@@ -90,6 +93,8 @@ export class EntityLayers {
   private readonly barrelDir = new Map<number, number>();
   /** Cores unfolding after a Relaunch's touchdown or a reboot: id → the tick it started. */
   private readonly unfolds = new Map<number, number>();
+  /** Units that set themselves up, are set up or pack up: id → how much of it is done (0..1) and which flags they had, at which tick. */
+  private readonly setUps = new Map<number, { done: number; way: number; tick: number }>();
   /** The Core's wreck, all white (drawn on demand). */
   private whiteWreck: Texture | null = null;
   private readonly pos = { x: 0, y: 0 };
@@ -111,6 +116,7 @@ export class EntityLayers {
   reset(): void {
     this.barrelDir.clear();
     this.unfolds.clear();
+    this.setUps.clear();
     this.barriers.reset();
   }
 
@@ -180,12 +186,42 @@ export class EntityLayers {
     const v = ctx.client.view;
     if (!v) return;
     this.barriers.track(ctx);
+    this.trackSetUps(ctx, v);
     for (const ev of ctx.client.frameEvents) {
       if (ev.t !== 'fx' || (ev.id !== 'core_land' && ev.id !== 'core_reboot')) continue;
       const tx = ev.x / SUB_PER_TILE - CORE_SIZE / 2;
       const ty = ev.y / SUB_PER_TILE - CORE_SIZE / 2;
       const s = v.structures.find((o) => o.def === 'core' && o.tx === tx && o.ty === ty);
       if (s) this.unfolds.set(s.id, v.tick);
+    }
+  }
+
+  /**
+   * The view only tells which way a unit is changing (UF.DEPLOYING, UF.DEPLOYED): how far it is follows from the time that
+   * takes, in the same way as in the simulation (sim/deploy.ts), also when it turns round half way.
+   */
+  private trackSetUps(ctx: RenderCtx, v: ViewSnapshot): void {
+    const tick = ctx.client.renderTick(ctx.now);
+    for (const id of this.setUps.keys()) if (!ctx.client.units.has(id)) this.setUps.delete(id);
+    for (const u of v.units) {
+      const way = u.flags & (UF.DEPLOYED | UF.DEPLOYING);
+      if (!way) {
+        this.setUps.delete(u.id);
+        continue;
+      }
+      const s = this.setUps.get(u.id);
+      if (!s) {
+        this.setUps.set(u.id, { done: way === UF.DEPLOYING ? 0 : 1, way, tick });
+        continue;
+      }
+      const d = unitDef(u.def).deploy;
+      if (way === UF.DEPLOYED) s.done = 1;
+      else if (d && s.way !== UF.DEPLOYED) {
+        const perTick = s.way === UF.DEPLOYING ? 1 / secToTicks(d.setupSec) : -1 / secToTicks(d.packSec);
+        s.done = Math.max(0, Math.min(1, s.done + (tick - s.tick) * perTick));
+      }
+      s.way = way;
+      s.tick = tick;
     }
   }
 
@@ -315,13 +351,27 @@ export class EntityLayers {
       const a = art.unit(u.def);
       const ramp = ctx.ramp(u.owner);
       let lift = 0;
+      let box = a?.box;
       if (a) {
-        const dir = sheetDir(a.dirs, client.displayFacing(u, now));
+        const facing = client.displayFacing(u, now);
+        const dir = sheetDir(a.dirs, facing);
         unitAnim(a.anims, u.flags, a.air, ch);
         const n = a.anims[ch.anim] ?? 1;
-        const fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(u.id)) : 0;
+        let fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(u.id)) : 0;
+        let sheet = a.body;
+        let sortY = p.y;
+        const s = a.setUp && this.setUps.get(u.id);
+        if (a.setUp && s) {
+          const step = (u.flags & UF.DEPLOYING) === 0 ? a.setUp.steps : Math.min(a.setUp.steps - 1, Math.floor(s.done * a.setUp.steps));
+          sheet = a.setUp.key;
+          ch.anim = step < a.setUp.steps ? 'setup' : 'idle';
+          fi = step < a.setUp.steps ? step : 0;
+          box = a.setUp.boxes[step][facing];
+          // A wall stands on its tiles like a building: in front of whoever is behind it, or passes through it.
+          if (a.def.deploy?.wall) sortY += facing % 8 === 4 ? HALF_TILE_PX - 1 : (a.def.deploy.wall * PX_PER_TILE) / 2 - 1;
+        }
         const ghostly = (u.flags & (UF.STEALTHED | UF.BURROWED)) !== 0;
-        const body = ghostly ? dither.frame(a.body, ch.anim, dir, fi, ramp, STEALTH_COVERAGE) : frames.get(a.body, ch.anim, dir, fi, ramp);
+        const body = ghostly ? dither.frame(sheet, ch.anim, dir, fi, ramp, STEALTH_COVERAGE) : frames.get(sheet, ch.anim, dir, fi, ramp);
         let list = this.groundList;
         if (a.air) {
           lift = a.altitude + (a.blip === 'commander' ? loopFrame(2, 2, now, phaseOf(u.id)) : 0);
@@ -329,10 +379,10 @@ export class EntityLayers {
           if (sh) this.shadows.frame(sh, p.x, p.y);
           list = overSmoke(client.view!.you.clouds, p.x, p.y - lift) ? this.highList : this.airList;
         }
-        if (body) list.frame(body, p.x, p.y - lift, p.y);
+        if (body) list.frame(body, p.x, p.y - lift, sortY);
         if (a.turret) {
           const tf = frames.get(a.turret, u.flags & UF.FIRING ? 'shoot' : 'idle', sheetDir(16, u.turret), 0, ramp);
-          if (tf) list.frame(tf, p.x, p.y - lift, p.y);
+          if (tf) list.frame(tf, p.x, p.y - lift, sortY);
         }
       } else {
         this.groundList.add(ctx.swatch.get(ramp.indices[2]), Math.round(p.x) - 2, Math.round(p.y) - 2, 4, 4, p.y);
@@ -348,11 +398,11 @@ export class EntityLayers {
       m.structure = false;
       m.owner = u.owner;
       m.def = u.def;
-      if (a) {
-        m.x0 = p.x + a.bx0;
-        m.y0 = p.y - lift + a.by0;
-        m.x1 = p.x + a.bx1;
-        m.y1 = p.y - lift + a.by1;
+      if (box) {
+        m.x0 = p.x + box.x0;
+        m.y0 = p.y - lift + box.y0;
+        m.x1 = p.x + box.x1;
+        m.y1 = p.y - lift + box.y1;
       } else {
         m.x0 = p.x - 3;
         m.y0 = p.y - 3;

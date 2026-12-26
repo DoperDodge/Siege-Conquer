@@ -1,13 +1,13 @@
 // The buttons for what your ship and your units can do (§15.1, §18.7; D-CLIENT-51): contraband, the signature, Z / X / C
 // on the selection panel and on the phone's command card.
-import { TICK_RATE, registerFaction, unitDef } from '@fallpoint/shared';
+import { TICK_RATE, allUnitDefs, registerFaction, unitDef } from '@fallpoint/shared';
 import { UF, type PrivateState, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { setSelection } from '../../game/state';
 import { contains, overlaps, type DesktopLayout, type PhoneLayout } from '../layout';
 import { alertText } from '../model';
 import { INK } from '../panel';
-import { WIPE_STEPS } from '../textures';
+import { WIPE_STEPS, abilityIcon } from '../textures';
 import { SCREENS, b, button, hold, press, region, says, setup, struct, texts, tip, unit, view, type Setup } from './helpers';
 
 // Somebody with two things to do, and with three: nobody has yet.
@@ -36,6 +36,16 @@ const you = (o: Partial<PrivateState>, phase: ViewSnapshot['phase'] = 'live') =>
 
 const on = (s: Setup, names: string[]) => names.filter((n) => region(s, n).active);
 const reads = (s: Setup, name: string) => texts(s, button(s, name).view).map((t) => t.text);
+
+/** Units of yours of these kinds, whatever they are at, numbered from 20, all selected. */
+function posted(s: Setup, ...of: [def: string, flags: number][]): void {
+  see(s, (v) => {
+    you({})(v);
+    of.forEach(([d, flags], i) => v.units.push(unit(20 + i, 0, d, 12 + i, 12, flags)));
+  });
+  setSelection(s.state, of.map((_, i) => 20 + i));
+  s.frame();
+}
 
 /** Units of yours of these kinds, numbered from 20, all selected. */
 function squad(s: Setup, defs: string[], o: Partial<PrivateState> = {}, phase: ViewSnapshot['phase'] = 'live'): void {
@@ -515,10 +525,98 @@ describe('Z, X and C on the selection panel (§18.7)', () => {
   });
 });
 
+describe('units that set themselves up (§15.6, D-BEHAV-16)', () => {
+  const [WALKER, COLOSSUS] = ['rampart_walker', 'bastion_colossus'];
+  const [UNFOLDS, SET_UP, FOLDS] = [UF.DEPLOYING, UF.DEPLOYED, UF.DEPLOYING | UF.DEPLOYED];
+  /** The button, once these are selected. */
+  const shows = (s: Setup, ...of: [string, number][]) => {
+    posted(s, ...of);
+    return [...reads(s, 'ability-Z'), button(s, 'ability-Z').active];
+  };
+
+  it('the button says what a press does: set up, or pack up once all of them stay where they are', () => {
+    const s = setup();
+    expect(shows(s, [WALKER, 0])).toEqual(['DEPLOY', 'Z', false]);
+    expect(shows(s, [WALKER, UNFOLDS])).toEqual(['PACK UP', 'Z', true]);
+    expect(shows(s, [WALKER, SET_UP])).toEqual(['PACK UP', 'Z', true]);
+    expect(shows(s, [WALKER, FOLDS])).toEqual(['DEPLOY', 'Z', false]);
+    // One order for the lot, Colossi too. They can do it any time, so there is nothing to count; others in the selection don't matter.
+    expect(shows(s, [WALKER, SET_UP], [WALKER, 0], [COLOSSUS, SET_UP])).toEqual(['DEPLOY', 'Z', false]);
+    expect(shows(s, [WALKER, SET_UP], [COLOSSUS, UNFOLDS], ['rifleman', 0])).toEqual(['PACK UP', 'Z', true]);
+    expect(shows(s, ['scrapjack', 0])).toEqual(['HARPOON', 'Z', false]);
+    // Nothing but this is undone by a second press.
+    expect(shows(s, ['scrapjack', SET_UP])).toEqual(['HARPOON', 'Z', false]);
+    posted(s, ['scrapjack', 0]);
+    press(s, 'ability-Z');
+    expect(s.state.aim?.ability?.id).toBe('harpoon');
+  });
+
+  it('its tooltip says what becomes of them and how long that takes', () => {
+    const s = setup();
+    const what = (def: string) => unitDef(def).abilities[0].desc!;
+    const at = (...of: [string, number][]) => {
+      posted(s, ...of);
+      return tip(s, 'ability-Z');
+    };
+    const later = 'SHIFT+Z: WHEN IT HAS ARRIVED';
+    expect(at([WALKER, 0])).toEqual(['DEPLOY (Z)', what(WALKER), 'TAKES 1S', later]);
+    expect(at([WALKER, SET_UP])).toEqual(['PACK UP (Z)', 'TAKES 2S']);
+    expect(at([COLOSSUS, 0])).toEqual(['DEPLOY (Z)', what(COLOSSUS), 'TAKES 2.5S', later]);
+    expect(at([COLOSSUS, SET_UP])).toEqual(['PACK UP (Z)', 'TAKES 5S']);
+    // Both kinds: until the last of them is done.
+    expect(at([WALKER, 0], [COLOSSUS, 0])).toContain('TAKES 2.5S');
+    expect(at([WALKER, 0], [WALKER, 0])).toEqual(at([WALKER, 0]));
+    expect(what(WALKER)).not.toBe(what(COLOSSUS));
+    // No Shift on a phone or tablet: there it goes by QUEUE.
+    const p = setup('phone', 1170, 1990, 3, 5);
+    posted(p, [WALKER, 0]);
+    expect(tip(p, 'card-Z')).toEqual(['DEPLOY (Z)', what(WALKER), 'TAKES 1S']);
+  });
+
+  it('one press sends it, with Shift or QUEUE behind the orders before it', () => {
+    const s = setup();
+    posted(s, [WALKER, 0], ['rifleman', 0], [COLOSSUS, 0]);
+    press(s, 'ability-Z');
+    expect(s.t.sent.at(-1)).toEqual({ t: 'deploy', units: [20, 22] });
+    press(s, 'ability-Z', { shiftKey: true });
+    expect(s.t.sent.at(-1)).toEqual({ t: 'deploy', units: [20, 22], queue: true });
+    const p = setup('phone', 1170, 1990, 3, 5);
+    posted(p, [WALKER, 0]);
+    press(p, 'card-queue', { pointerType: 'touch' });
+    press(p, 'card-Z', { pointerType: 'touch' });
+    expect(p.t.sent.at(-1)).toEqual({ t: 'deploy', units: [20], queue: true });
+    expect([p.state.mode, p.state.aim]).toEqual(['normal', null]);
+  });
+
+  it('a single one says how far it is; the phone’s button is lit while they stay where they are', () => {
+    const s = setup();
+    const word = (flags: number) => {
+      posted(s, [WALKER, flags]);
+      return texts(s).map((t) => t.text).find((t) => t.startsWith('HP '));
+    };
+    expect([0, UNFOLDS, SET_UP, FOLDS].map(word)).toEqual(['', '  DEPLOYING', '  DEPLOYED', '  PACKING UP'].map((w) => `HP 100/100${w}`));
+    const p = setup('phone', 1170, 1990, 3, 5);
+    const lit = (flags: number) => {
+      posted(p, [WALKER, flags], [WALKER, SET_UP]);
+      return [button(p, 'card-Z').active, ...reads(p, 'card-Z')];
+    };
+    expect([0, UNFOLDS, SET_UP, FOLDS].map(lit)).toEqual([[false], [true], [true], [false]]);
+  });
+});
+
 describe('on a phone', () => {
   const TOUCH = { pointerType: 'touch' };
   const FIVE = ['card-army', 'card-amove', 'card-queue', 'card-stop', 'card-hold'];
   const CARD = [...FIVE, 'card-Z', 'card-X', 'card-C', 'card-unload'];
+  it('whatever a unit can do has a picture of its own: the phone shows no names', () => {
+    const star = abilityIcon('nobody has this');
+    for (const d of allUnitDefs()) {
+      if (d.id.startsWith('htest_')) continue;
+      const icons = d.abilities.map((a) => abilityIcon(a.id));
+      expect(icons.map((t, i) => t !== star && icons.indexOf(t) === i), `${d.id}: ${d.abilities.map((a) => a.id)}`).toEqual(icons.map(() => true));
+    }
+  });
+
   const upright = () => setup('phone', 1170, 1990, 3, 5);
   const lying = () => setup('phone', 2250, 985, 3, 5);
   const all = (r: { x: number; y: number; w: number; h: number }, s: Setup, names: string[]) =>

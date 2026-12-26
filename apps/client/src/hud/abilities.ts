@@ -1,9 +1,9 @@
 // What the selected units can do on Z / X / C (§18.7 "abilities with cooldown wipes") and what your ship carries
 // (§15.1), as buttons show it: those of the selection panel, of the ship's bar, and of the phone's command card and RELIC
 // menu. Pressing one aims it (D-CLIENT-51).
-import { TICK_RATE, type AbilityDef } from '@fallpoint/shared';
+import { TICK_RATE, unitDef, type AbilityDef } from '@fallpoint/shared';
 import type { ViewSnapshot } from '@fallpoint/shared/net/index';
-import { abilityReady, buttonAbility, selectedUnits, type HeldItem, type UnitAbility } from '../game/abilities';
+import { abilityReady, buttonAbility, selectedUnits, staysPut, type HeldItem, type UnitAbility } from '../game/abilities';
 import { shortfall } from '../game/actions';
 import { abilityBlocked, clock, shipBlocked, timesCost, worksName, worksOf } from '../game/aim';
 import type { GameClient } from '../game/client';
@@ -20,6 +20,8 @@ export const ABILITY_KEYS: readonly AbilitySlot[] = ['Z', 'X', 'C'];
 /** What a press on that key's button would use. */
 export interface AbilityItem extends UnitAbility {
   key: AbilitySlot;
+  /** All of them have set themselves up (§15.6): it packs them up again. */
+  packs: boolean;
 }
 
 export function abilityItems(c: GameClient): AbilityItem[] {
@@ -28,17 +30,17 @@ export function abilityItems(c: GameClient): AbilityItem[] {
   const units = selectedUnits(c);
   return ABILITY_KEYS.flatMap((key) => {
     const a = buttonAbility(v, units, key);
-    return a ? [{ key, ...a }] : [];
+    return a ? [{ key, ...a, packs: a.def.id === 'deploy' && a.units.every((id) => staysPut(c.units.get(id)!)) }] : [];
   });
 }
 
-const titleOf = (a: AbilityDef) => (a.name ?? a.id).toUpperCase();
+const titleOf = (a: AbilityDef, packs = false) => (packs ? 'PACK UP' : (a.name ?? a.id).toUpperCase());
 
 /** The state of its button: how often it could be done now, or a clock wipe and the seconds until the first can. Returns the badge. */
 export function showAbility(b: Button, a: AbilityItem, v: ViewSnapshot, aimed: AbilityDef | undefined): string {
   const { ready, of, wait } = abilityReady(v, a.def, a.units);
-  const badge = !ready ? String(Math.ceil(wait / TICK_RATE)) : of > 1 ? String(ready) : '';
-  b.active = aimed === a.def;
+  const badge = !ready ? String(Math.ceil(wait / TICK_RATE)) : of > 1 && a.def.id !== 'deploy' ? String(ready) : '';
+  b.active = aimed === a.def || a.packs;
   b.disabled = abilityBlocked(v, a.def) !== '';
   b.setCooldown(ready ? 0 : cooldownFrac(wait, a.def.cooldownSec * TICK_RATE));
   b.setBadge(badge, ready ? INK.accent : INK.white);
@@ -47,7 +49,7 @@ export function showAbility(b: Button, a: AbilityItem, v: ViewSnapshot, aimed: A
 
 /** Its name, on a button that is ready and has the room for it beside its letter and the badge, else ''. */
 export function abilityLabel(a: AbilityItem, v: ViewSnapshot, badge: string, room: (text: string) => boolean): string {
-  const name = titleOf(a.def);
+  const name = titleOf(a.def, a.packs);
   return badge.length < 2 && abilityReady(v, a.def, a.units).ready && room(name) ? name : '';
 }
 
@@ -66,18 +68,23 @@ function whatItDoes(c: GameClient, a: AbilityDef): { text: string; color?: numbe
 }
 
 export function abilityTooltip(a: AbilityItem, c: GameClient): TooltipSpec {
-  const { def, units, key } = a;
+  const { def, units, key, packs } = a;
   const v = c.view;
-  const lines = whatItDoes(c, def);
+  const lines = packs ? [] : whatItDoes(c, def);
+  if (def.id === 'deploy') {
+    const sec = units.map((id) => unitDef(c.units.get(id)!.def).deploy?.[packs ? 'packSec' : 'setupSec'] ?? 0);
+    lines.push({ text: `TAKES ${Math.max(...sec)}S`, color: INK.dim });
+    if (!packs && c.state.layout === 'desktop') lines.push({ text: `SHIFT+${key}: WHEN IT HAS ARRIVED`, color: INK.dim });
+  }
   if (def.cooldownSec) lines.push({ text: `COOLDOWN ${def.cooldownSec}S`, color: INK.dim });
   if (v) {
     const { ready, of, wait } = abilityReady(v, def, units);
     if (!ready) lines.push({ text: `READY IN ${clock(wait / TICK_RATE)}`, color: INK.warn });
-    else if (of > 1) lines.push({ text: `${ready} OF ${of} READY`, color: INK.text });
+    else if (of > 1 && def.id !== 'deploy') lines.push({ text: `${ready} OF ${of} READY`, color: INK.text });
     const blocked = abilityBlocked(v, def);
     if (blocked) lines.push({ text: blocked, color: INK.bad });
   }
-  return { title: `${titleOf(def)} (${key})`, lines };
+  return { title: `${titleOf(def, packs)} (${key})`, lines };
 }
 
 /** Your ship's own: its signature, the Flare. */

@@ -299,7 +299,7 @@ export class Gadgets {
     const u = ctx.client.units.get(id);
     if (!u || !ctx.client.interpolatedPos(id, ctx.now, out)) return false;
     const a = ctx.art.unit(u.def);
-    if (a) out.y += ((a.by0 + a.by1) >> 1) - (a.air ? a.altitude : 0);
+    if (a) out.y += ((a.box.y0 + a.box.y1) >> 1) - (a.air ? a.altitude : 0);
     return true;
   }
 

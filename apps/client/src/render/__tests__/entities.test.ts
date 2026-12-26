@@ -103,7 +103,7 @@ describe('ArtKeys', () => {
     const t = art.unit('battle_tank')!;
     expect(t.blip).toBe('vehicle');
     expect(t.turret).not.toBeNull();
-    expect(t.bx1).toBeGreaterThan(t.bx0);
+    expect(t.box.x1).toBeGreaterThan(t.box.x0);
     expect(art.unit('nope')).toBeNull();
     const b = art.struct('barracks')!;
     expect(b.keys[0]).toBe(structureSpriteKey('barracks', 0));

@@ -356,7 +356,7 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
 
   it('a Grapple shows whom it would catch: the three nearest within 3 tiles that can be pulled', () => {
     const foes = [unit(110, 1, 'rifleman', 33, 30), unit(111, 1, 'battle_tank', 32, 30), unit(112, 1, 'harvester', 31, 30), unit(113, 1, 'rifleman', 30, 31)];
-    const others = [unit(114, 1, 'gunship', 30, 30), unit(115, 1, 'titan_walker', 30, 30), unit(116, 0, 'rifleman', 30, 30), unit(117, 1, 'rifleman', 30, 30, UF.BURROWED), unit(118, 1, 'rifleman', 30, 30, UF.DEPLOYED)];
+    const others = [unit(114, 1, 'gunship', 30, 30), unit(115, 1, 'titan_walker', 30, 30), unit(116, 0, 'rifleman', 30, 30), unit(117, 1, 'rifleman', 30, 30, UF.BURROWED), unit(118, 1, 'rifleman', 30, 30, UF.DEPLOYED), unit(119, 1, 'rifleman', 30, 30, UF.DEPLOYING)];
     const w = world({ units: [...foes, ...others] });
     expect(aimCheck(w, GRAPPLE, px(30), px(30))).toMatchObject({ ok: true, x: px(30), y: px(30), hits: [112, 113, 111] });
     expect(aimCheck(w, GRAPPLE, px(36), px(30))).toMatchObject({ ok: true, hits: [110] });

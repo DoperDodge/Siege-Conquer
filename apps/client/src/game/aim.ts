@@ -590,7 +590,7 @@ function caught(w: AimWorld, a: AbilityDef, x: number, y: number, out: number[])
   const R = aimRadius({ kind: 'ability', relic: '', ability: a }) * PX_PER_TILE;
   const near: { id: number; d: number }[] = [];
   for (const u of w.view!.units) {
-    if (u.flags & (UF.INSIDE | UF.DEPLOYED | UF.BURROWED) || !suits(w, a, 'unit', u.def, u.owner) || moveInfo(u.def).large) continue;
+    if (u.flags & (UF.INSIDE | UF.DEPLOYED | UF.DEPLOYING | UF.BURROWED) || !suits(w, a, 'unit', u.def, u.owner) || moveInfo(u.def).large) continue;
     const d = Math.hypot(u.x / SUB_PER_PX - x, u.y / SUB_PER_PX - y);
     if (d <= R) near.push({ id: u.id, d });
   }

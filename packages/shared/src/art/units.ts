@@ -17,7 +17,7 @@ import { FLAME_1, FLAME_2, FLAME_3, LIGHT, T0, T1, T2, T3, TREAD_A, TREAD_B, tre
 import { hiColor, sideColor, mat, renderFootprint, renderStack, projectPoint, vbox, vcyl, voxels, vpoly, vset, type Voxels } from './stack';
 import { buildSheet, centerCrop, outlineSheet } from './sheet';
 import { ArtRng } from './rng';
-import { unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from './types';
+import { unitDeployedKey, unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from './types';
 
 export type UnitClass =
   | 'infantry'
@@ -884,7 +884,18 @@ function vehicleSheets(def: UnitDef, cls: UnitClass): SpriteSheet[] {
     sheets.push(shadowSheet);
   }
   centerCrop(sheets, S, S);
+  if (m.setUp) sheets.push(deployedSheet(def.id, m.setUp.steps, m.setUp.gunZ));
   return sheets;
+}
+
+/** Much larger than the unit on the move, so with a canvas of its own (§19.2 has none for it): three tiles and what stands on them. */
+function deployedSheet(id: string, steps: readonly Voxels[], gunZ = 0): SpriteSheet {
+  const W = 64;
+  const [ax, ay] = [W / 2, 37];
+  return buildSheet(
+    { key: unitDeployedKey(id), kind: 'deployed', w: W, h: W, dirs: 16, mirror: true, anims: { setup: steps.length - 1, idle: 1 }, anchor: { x: ax, y: ay }, meta: { gunZ } },
+    (anim, dir, f) => outline(renderStack(steps[anim === 'idle' ? steps.length - 1 : f], dir * 64, { w: W, h: W, ax, ay, remap: frameRemap('move', 0) })),
+  );
 }
 
 /** All sheets for a unit def: body (+ turret layer, + ground shadow for aircraft/commanders). */

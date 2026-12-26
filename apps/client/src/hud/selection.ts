@@ -17,7 +17,7 @@
 import { COMMANDER_FLARE, CONTRABAND, TICK_RATE, hasStructureDef, relicDef, structureDef, type AbilityDef, type Stance } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, STATUS_BITS, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { heldContraband, selectedUnits, type HeldItem } from '../game/abilities';
@@ -345,7 +345,7 @@ export class SelectionPanel {
         label: key,
         icon: null,
         hotkey: '',
-        tap: () => item() && ctx.emit({ t: 'Ability', slot: key }),
+        tap: (e) => item() && ctx.emit({ t: 'Ability', slot: key, queue: e.shift || undefined }),
         tooltip: () => {
           const a = item();
           return a ? abilityTooltip(a, ctx.client) : { title: `NO ABILITY (${key})` };
@@ -613,7 +613,8 @@ export class SelectionPanel {
     if (isUnit) {
       const u = x as UnitView;
       k[4] = u.cargo && (u.cargo.gold > 0 || Object.keys(u.cargo.materials).length > 0) ? 1 : 0;
-      k[5] = k[6] = k[7] = 0;
+      k[5] = u.flags & (UF.DEPLOYED | UF.DEPLOYING);
+      k[6] = k[7] = 0;
     } else {
       const st = x as StructureView;
       k[4] = STATES.indexOf(st.state);
@@ -637,6 +638,7 @@ export class SelectionPanel {
     const add = (text: string, color: number = INK.text) => info.push({ text: `  ${text}`, color });
     if (isUnit) {
       if (k[4]) add('CARGO');
+      if (k[5]) add(k[5] === UF.DEPLOYED ? 'DEPLOYED' : k[5] === UF.DEPLOYING ? 'DEPLOYING' : 'PACKING UP', INK.info);
     } else {
       const st = x as StructureView;
       const flags = st.flags;

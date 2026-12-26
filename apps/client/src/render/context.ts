@@ -3,7 +3,7 @@
 // and the "drawn entity" marks that overlays use for brackets and health bars. Everything here is reused
 // between frames (no per-frame allocation once warm).
 import { PX_PER_TILE, hasStructureDef, hasUnitDef, unitDef, type UnitDef } from '@fallpoint/shared';
-import { structureBarrelKey, structureSpriteKey, unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from '@fallpoint/shared/art/index';
+import { findFrame, opaqueBounds, resolveDir, structureBarrelKey, structureSpriteKey, unitDeployedKey, unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from '@fallpoint/shared/art/index';
 import type { RampDef } from '@fallpoint/shared/data/palette';
 import type { Texture } from 'pixi.js';
 import { indexedTexture, rampOf, type ArtLibrary } from '../assets/art';
@@ -63,12 +63,21 @@ export interface UnitArt {
   air: boolean;
   blip: BlipClass;
   /** Opaque bounds of the body relative to its anchor (union over all frames, both mirror sides). */
-  bx0: number;
-  by0: number;
-  bx1: number;
-  by1: number;
+  box: Rect;
   /** Has a 'die' animation (infantry / beasts) for corpses. */
   die: boolean;
+  setUp: SetUpArt | null;
+}
+
+/** What a unit sets itself up as (§11.6). */
+export interface SetUpArt {
+  key: string;
+  /** Pictures of the way there. */
+  steps: number;
+  /** Opaque bounds relative to the anchor, for each step (after the last one: set up) and each of the 16 directions. */
+  boxes: readonly (readonly Rect[])[];
+  /** How high above the ground its extra guns stand, px. */
+  gunZ: number;
 }
 
 export interface StructArt {
@@ -83,7 +92,7 @@ export interface StructArt {
   footprintW: number;
 }
 
-function sheetBounds(sheet: SpriteSheet): { x0: number; y0: number; x1: number; y1: number } {
+function sheetBounds(sheet: SpriteSheet): Rect {
   let x0 = Infinity;
   let y0 = Infinity;
   let x1 = -Infinity;
@@ -114,6 +123,19 @@ function sheetBounds(sheet: SpriteSheet): { x0: number; y0: number; x1: number; 
   return { x0: rx0, y0: y0 - ay, x1: rx1, y1: y1 + 1 - ay };
 }
 
+function setUpArt(key: string, sheet: SpriteSheet | undefined): SetUpArt | null {
+  if (!sheet) return null;
+  const steps = sheet.anims.setup ?? 0;
+  const box = (anim: string, frame: number, facing: number): Rect => {
+    const { dir, flip } = resolveDir(sheet.dirs, sheet.mirror, facing);
+    const b = opaqueBounds(findFrame(sheet, anim, dir, frame)!.img)!;
+    const [x0, x1] = [b.x0 - sheet.anchor.x, b.x1 - sheet.anchor.x];
+    return { x0: flip ? -x1 : x0, y0: b.y0 - sheet.anchor.y, x1: flip ? -x0 : x1, y1: b.y1 - sheet.anchor.y };
+  };
+  const boxes = Array.from({ length: steps + 1 }, (_, i) => Array.from({ length: 16 }, (_, facing) => (i < steps ? box('setup', i, facing) : box('idle', 0, facing))));
+  return { key, steps, boxes, gunZ: typeof sheet.meta?.gunZ === 'number' ? sheet.meta.gunZ : 0 };
+}
+
 export class ArtKeys {
   private readonly units = new Map<string, UnitArt | null>();
   private readonly structs = new Map<string, StructArt | null>();
@@ -133,7 +155,6 @@ export class ArtKeys {
       const alt = sheet.meta?.altitude;
       const air = def.move === 'air';
       const commander = def.archetype === 'commander' || !!def.flags?.includes('commander');
-      const b = sheetBounds(sheet);
       a = {
         def,
         body,
@@ -145,11 +166,9 @@ export class ArtKeys {
         altitude: typeof alt === 'number' ? alt : 0,
         air,
         blip: commander ? 'commander' : air ? 'aircraft' : def.armor === 'infantry' || sheet.anims.walk !== undefined ? 'infantry' : 'vehicle',
-        bx0: b.x0,
-        by0: b.y0,
-        bx1: b.x1,
-        by1: b.y1,
+        box: sheetBounds(sheet),
         die: sheet.anims.die !== undefined,
+        setUp: setUpArt(unitDeployedKey(defId), this.lib.sheet(unitDeployedKey(defId))),
       };
     }
     this.units.set(defId, a);

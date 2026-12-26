@@ -87,6 +87,8 @@ export interface UnitModel {
   bodyAnims: Record<string, number>;
   turret?: Voxels;
   barrels?: Barrel[];
+  /** What it sets itself up as (§11.6): the steps on the way there, the last one when it is; and how high its extra guns stand. */
+  setUp?: { steps: readonly Voxels[]; gunZ?: number };
   rotors?: Rotor[];
   air?: boolean;
   /** Screen lift of airborne bodies above their shadow (px), stored in meta.altitude. */

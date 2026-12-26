@@ -1,8 +1,8 @@
 // Hit testing against the client's view data (no Pixi): what's under the cursor / inside a box.
-// Units are hit by a radius around their interpolated position (≈ half their sprite size), structures
-// by their footprint. World coordinates are world px (16 per tile).
+// Units are hit by a radius around their interpolated position (≈ half their sprite size), one that has made a wall of
+// itself (§15.6) by that around each of its tiles, structures by their footprint. World coordinates are world px (16 per tile).
 import { PX_PER_TILE, hasUnitDef, unitDef } from '@fallpoint/shared';
-import { UF, type UnitView } from '@fallpoint/shared/net/index';
+import { UF, rampartOf, type UnitView } from '@fallpoint/shared/net/index';
 import type { GameClient, Relation } from './client';
 
 export type OwnerFilter = 'any' | 'own' | 'selectable' | 'enemy';
@@ -66,9 +66,9 @@ export function pickEntityAt(client: GameClient, wx: number, wy: number, opts: P
       if (!relationOk(client.relation(u.owner), filter)) continue;
       if (!client.interpolatedPos(u.id, now, pos)) continue;
       const r = unitPickRadius(u.def) + slop;
-      const dx = pos.x - wx;
-      const dy = pos.y - wy;
-      const d = dx * dx + dy * dy;
+      let d = (pos.x - wx) ** 2 + (pos.y - wy) ** 2;
+      // The arms of a wall count a little less than its middle: whoever stands on one is hit there.
+      for (const [tx, ty] of rampartOf(u)) d = Math.min(d, ((tx + 0.5) * PX_PER_TILE - wx) ** 2 + ((ty + 0.5) * PX_PER_TILE - wy) ** 2 + 0.5);
       if (d > r * r) continue;
       const score = u.flags & (UF.AIR | UF.COMMANDER) ? d - 0.5 : d;
       if (score < bestD) {

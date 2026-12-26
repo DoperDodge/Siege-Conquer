@@ -72,7 +72,10 @@ export const BULWARK: FactionContent = {
       armor: 'heavy', move: 'tracked', hp: 750, speed: 1.6, vision: 8,
       weapons: [weapon('rampart_gun', 'explosive', 35, 6, { cooldownTicks: 30, projectile: { speedTilesPerSec: 16 } })],
       deploy: { setupSec: 1, packSec: 2, wall: 3 },
-      abilities: [{ id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {}, name: 'Deploy' }],
+      abilities: [{
+        id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {},
+        name: 'Deploy', desc: 'Becomes a wall 3 tiles long, across the way it looks. Enemies on the ground can neither pass nor see past it.',
+      }],
       desc: 'Deploys into a wall 3 tiles long that enemies on the ground can\'t pass or see past, and keeps firing. Takes 1 s, 2 s to pack up.',
     }),
     U({
@@ -91,7 +94,10 @@ export const BULWARK: FactionContent = {
         setupSec: 2.5, packSec: 5, armorPct: 100,
         guns: { weapon: weapon('bastion_gun', 'bullet', 15, 7, { air: true }), at: [[0.75, -0.75], [0.75, 0.75], [-0.75, -0.75], [-0.75, 0.75]] },
       },
-      abilities: [{ id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {}, name: 'Deploy' }],
+      abilities: [{
+        id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {},
+        name: 'Deploy', desc: 'Becomes a fortress: 4 more guns and twice the armor, but it stays where it is.',
+      }],
       flags: ['crushes', 'crushesWalls'],
       desc: 'Rolls over infantry and small walls. Deploys into a fortress: 4 more guns and twice the armor. Takes 2.5 s, 5 s to pack up.',
     }),

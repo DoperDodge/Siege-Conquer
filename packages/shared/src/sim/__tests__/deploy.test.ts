@@ -83,6 +83,25 @@ describe('Deploying', () => {
     expect(steps(sim, u, true)).toBe(SEC / 4 + 1);
   });
 
+  it('is heard when it begins, and once it stands', () => {
+    const { sim, w } = field();
+    const u = unit(w, 'rampart_walker', 0, 0.2, 0.7);
+    const heard = (n: number) => {
+      sim.command(0, { t: 'deploy', units: [u.id] });
+      const out: unknown[][] = [];
+      for (let i = 1; i <= n; i++) for (const e of sim.step()) if (e.t === 'fx') out.push([i, e.id, e.x, e.y, e.owner]);
+      return out;
+    };
+    const [x, y] = [u.x, u.y];
+    // On the middle of its tile by then.
+    const [mx, my] = [x + 0.3 * TILE, y - 0.2 * TILE].map(Math.round);
+    expect(heard(2 * SEC)).toEqual([[1, 'deploy', x, y, 0], [SEC + 1, 'set_up', mx, my, 0]]);
+    // Nothing once it's a vehicle again, nor when it never came to stand.
+    expect(heard(3 * SEC)).toEqual([[1, 'undeploy', mx, my, 0]]);
+    expect(heard(SEC / 2)).toEqual([[1, 'deploy', mx, my, 0]]);
+    expect(heard(3 * SEC)).toEqual([[1, 'undeploy', mx, my, 0]]);
+  });
+
   it('is one order for the whole group: up, unless all of them are', () => {
     const { sim, w } = field();
     const us = [0, 4, 8].map((y) => unit(w, 'rampart_walker', 0, 0.5, y + 0.5));

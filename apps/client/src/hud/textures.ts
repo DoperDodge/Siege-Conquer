@@ -105,6 +105,11 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   harpoon: { t: '...aaaaa|......aa|.....a.a|....a..a|...a...a|..a.....|bb......|bb......', a: P.mist, b: P.copper },
   heist: { t: '..aaaa..|...bb...|..aaaa..|.aabbaa.|aabaaaaa|aaabbaaa|aaaaabaa|.aabbaa.', a: P.sand, b: P.ink },
   grapple: { t: '..aaaa..|..a..a..|...aa...|...aa...|a..aa..a|aa.aa.aa|.aaaaaa.|..aaaa..', a: P.mist },
+  deploy: { t: 'aa.aa.aa|aaaaaaaa|.aaaaaa.|..abba..|..abba..|..aaaa..|.aaaaaa.|aaaaaaaa', a: P.mist, b: P.slate },
+  field_wall: { t: '........|aaabaaaa|aaabaaaa|bbbbbbbb|abaaaaba|abaaaaba|bbbbbbbb|aaabaaaa', a: P.orange, b: P.ink },
+  field_traps: { t: 'a......a|aa....aa|.aabbaa.|..abba..|..abba..|.aabbaa.|aa.bb.aa|a..bb..a', a: P.mist, b: P.steel },
+  field_mine: { t: '........|........|...bb...|.aabbaa.|aaaaaaaa|abaabaab|aaaaaaaa|.aaaaaa.', a: P.steel, b: P.brightRed },
+  taunt: { t: '......a.|...aaa.b|aaaaaa..|aaaaaa.b|aaaaaa..|.b.aaa.b|.bb...a.|........', a: P.yellow, b: P.mist },
   smoke_bomb: { t: '.....bb.|....b.bb|...ab...|.aaaa...|aabaaa..|aaaaaa..|aaaaaa..|.aaaa...', a: P.lavGrey, b: P.mist },
   sticky_mine: { t: 'a..aa..a|.aaaaaa.|.aabbaa.|aabbbbaa|aabbbbaa|.aabbaa.|.aaaaaa.|a..aa..a', a: P.steel, b: P.brightRed },
   informant: { t: '..aaaa..|..aaaa..|aaaaaaaa|..bbbb..|..bbbb..|...bb...|.aaaaaa.|aaaaaaaa', a: P.lavGrey, b: P.sand },
@@ -130,9 +135,9 @@ export function hudIcon(name: HudIcon): Texture {
   return cached(`icon:${name}`, () => parseIcon(ICONS[name]));
 }
 
-/** The icon of an ability or a piece of contraband; one star for all that have none of their own. */
+/** The icon of an ability or a piece of contraband (a Flare's is the ship's); one star for all that have none of their own. */
 export function abilityIcon(id: string): Texture {
-  return hudIcon(id in ICONS ? id : 'ability');
+  return id in ICONS ? hudIcon(id) : (sharedIcon(id) ?? hudIcon('ability'));
 }
 
 export function hudIconNames(): HudIcon[] {

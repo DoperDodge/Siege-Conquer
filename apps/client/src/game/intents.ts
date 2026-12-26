@@ -18,7 +18,7 @@ export type AbilitySlot = 'Q' | 'E' | 'T' | 'Z' | 'X' | 'C';
 export type OverlayId = 'grid' | 'tactical' | 'ranges' | 'scoreboard';
 export type ControlGroupOp = 'recall' | 'assign' | 'add' | 'center';
 export type SpecialSelection = 'commander' | 'army' | 'idle_builders' | 'all';
-export type UnitOrderKind = 'stop' | 'deploy' | Stance;
+export type UnitOrderKind = 'stop' | Stance;
 
 export type Intent =
   // ---- selection (§17.1 LMB, §17.3 tap, §17.4 command mode) --------------------------------
@@ -94,9 +94,10 @@ export type Intent =
   /**
    * Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units: with x/y they go out where
    * they fit there, else (and always without) the next click or tap is the target (aim mode, D-CLIENT-51). `hold`: a key
-   * went down that shows them there (true) until it comes up and they go out (false, D-CLIENT-56).
+   * went down that shows them there (true) until it comes up and they go out (false, D-CLIENT-56). `queue`: behind the
+   * orders before it, for units that set themselves up (D-CLIENT-57).
    */
-  | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number; hold?: boolean }
+  | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number; hold?: boolean; queue?: boolean }
   /** Phone long-press: manual fire toward a point while held (null releases). */
   | { t: 'ManualFire'; x: number | null; y: number | null }
   /**

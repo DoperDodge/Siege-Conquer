@@ -140,6 +140,11 @@ export function checkFrames(kind: string, dirs: number, anims: Record<string, nu
       if (dirs !== 16) errs.push(`commander must have 16 directions (has ${dirs})`);
       if (!Object.keys(anims).some((a) => a === 'thrust')) errs.push(`commander needs thruster frames ('thrust')`);
       break;
+    case 'deployed':
+      if (dirs !== 16) errs.push(`${kind} must have 16 directions (has ${dirs})`);
+      need('setup', 2);
+      need('idle', 1);
+      break;
     case 'turret':
     case 'barrel':
       if (dirs !== 16) errs.push(`${kind} layer must have 16 directions (has ${dirs})`);

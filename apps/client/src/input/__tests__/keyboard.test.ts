@@ -314,6 +314,15 @@ describe('Classic preset (§17.2)', () => {
 });
 
 describe('§17.5 options', () => {
+  it('Shift with an ability key: behind the orders before it (D-CLIENT-57)', () => {
+    const t = kb();
+    t.press('KeyZ', { shift: true });
+    expect(t.take()).toEqual([{ t: 'Ability', slot: 'Z', x: 100, y: 200, target: undefined, hold: true, queue: true }, { t: 'Ability', slot: 'Z', x: 100, y: 200, target: undefined, hold: false }]);
+    const now = kb({ settings: { castOn: 'press' } });
+    now.press('KeyZ', { shift: true });
+    expect(now.take()).toEqual([{ t: 'Ability', slot: 'Z', x: 100, y: 200, target: undefined, queue: true }]);
+  });
+
   it('abilities at once: on key-down, and nothing more when it comes up', () => {
     const t = kb({ settings: { castOn: 'press' } });
     t.down('KeyQ');

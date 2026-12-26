@@ -6,13 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { Listeners, type MatchTransport, type TransportStatus } from '../../net/transport';
 import { GameClient } from '../client';
 import { mapView, viewFocus, type LayoutOptions } from '../../hud/layout';
+import { alertText } from '../../hud/model';
 import { pixelFrame } from '../camera';
 import { FOCUS_GLIDE_MS, GameController, REROUTE_PAN_MS, ZOOM_STAY_MS } from '../controller';
 import { pickValid } from '../drop';
 import { NO_INSETS, ZOOM_TACTICAL, effectiveScale } from '../layout';
 import { entitiesInRect, pickEntityAt } from '../hittest';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
-import { cameraAnchor, createClientState, flightMode, mapStill, type ClientState } from '../state';
+import { cameraAnchor, createClientState, flightMode, mapStill, setSelection, type ClientState } from '../state';
 
 const W = 64;
 const H = 64;
@@ -69,7 +70,7 @@ function struct(id: number, owner: number, def: string, tx: number, ty: number, 
 function view(tick: number): ViewSnapshot {
   const n = W * H;
   const you = {
-    pid: 0, coreId: 50, coreTier: 1, commanderId: 1, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, autoBuy: false,
+    pid: 0, coreId: 50, coreTier: 1, commanderId: 1, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, autoBuy: false, abilityReady: {},
     buildables: [
       { id: 'rifleman', kind: 'unit', tab: 'INF', cat: 'infantry', cost: {}, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0 },
       { id: 'barracks', kind: 'structure', tab: 'CMD', cat: null, cost: {}, enabled: true, reason: null, afford: true, hotkey: 'B', queued: 0, progress: 0 },
@@ -356,6 +357,34 @@ describe('hit testing', () => {
     expect(pickEntityAt(client, 41 * 16, 42 * 16)).toBe(60);
   });
 
+  it('a unit that has made a wall of itself is hit on every tile of it (§15.6)', () => {
+    const { client } = setup();
+    const set = (id: number, flags: number, facing: number) => {
+      const u = client.view!.units.find((o) => o.id === id)!;
+      Object.assign(u, { def: 'rampart_walker', facing, flags: (u.flags & ~(UF.DEPLOYED | UF.DEPLOYING)) | flags });
+    };
+    // 9 is in the middle of tile (30, 30).
+    const at = (dx: number, dy: number, filter: 'any' | 'own' = 'any') => pickEntityAt(client, 30 * 16 + 8 + dx, 30 * 16 + 8 + dy, { filter });
+    const ends = () => [at(-22, 5), at(22, -5), at(5, -22), at(-5, 22), at(0, 0)];
+    for (const [flags, facing, hit] of [
+      [0, 4, [0, 0, 0, 0, 9]],
+      [UF.DEPLOYING, 4, [0, 0, 0, 0, 9]],
+      [UF.DEPLOYED, 4, [9, 9, 0, 0, 9]],
+      [UF.DEPLOYED, 12, [9, 9, 0, 0, 9]],
+      [UF.DEPLOYED, 0, [0, 0, 9, 9, 9]],
+      [UF.DEPLOYED | UF.DEPLOYING, 4, [0, 0, 0, 0, 9]],
+    ] as const) {
+      set(9, flags, facing);
+      expect(ends(), `${flags} ${facing}`).toEqual(hit);
+    }
+    set(9, UF.DEPLOYED, 4);
+    expect(at(-27, 0)).toBe(0); // beyond the end
+    expect(at(16, 0, 'own')).toBe(0);
+    // Whoever stands in the middle of one of its tiles (its own side can) is hit there, the wall beside.
+    set(2, UF.DEPLOYED, 4); // at (12, 10), and 3 at (13, 10)
+    expect([13, 11].map((tx) => pickEntityAt(client, tx * 16 + 8, 10 * 16 + 8))).toEqual([3, 2]);
+  });
+
   it('box-selects own selectable units only, excluding the commander by default', () => {
     const { client } = setup();
     const ids = entitiesInRect(client, 0, 0, 40 * 16, 40 * 16);
@@ -390,6 +419,88 @@ describe('GameController', () => {
     const { t, client } = setup();
     client.intents.emit({ t: 'Command', x: 30 * 16 + 8, y: 30 * 16 + 8, target: 9 });
     expect(t.sent.at(-1)).toMatchObject({ t: 'cmdr', priority: 9 });
+  });
+
+  describe('units that have set themselves up (§15.6, D-BEHAV-16)', () => {
+    /** Rampart Walkers 2 and 3 of yours, whatever they are at, both selected. */
+    const two = (a: number, b: number) => {
+      const s = setup();
+      [a, b].forEach((flags, i) => {
+        const u = s.client.view!.units.find((o) => o.id === 2 + i)!;
+        Object.assign(u, { def: 'rampart_walker', flags: u.flags | flags });
+      });
+      setSelection(s.state, [2, 3]);
+      const { sent } = s.t;
+      sent.length = 0;
+      return { ...s, emit: s.client.intents.emit.bind(s.client.intents), take: () => sent.splice(0), told: () => s.state.alerts.map((a) => alertText(a.kind)) };
+    };
+    const [UNFOLDS, SET_UP, FOLDS] = [UF.DEPLOYING, UF.DEPLOYED, UF.DEPLOYING | UF.DEPLOYED];
+    const THERE = { x: 20 * 16, y: 20 * 16 };
+
+    it('say so instead of going nowhere', () => {
+      for (const [a, b] of [[SET_UP, SET_UP], [UNFOLDS, SET_UP]]) {
+        const s = two(a, b);
+        s.emit({ t: 'Command', ...THERE });
+        s.emit({ t: 'Command', ...THERE, queue: true });
+        s.emit({ t: 'Command', ...THERE, attackMove: true });
+        for (const mode of ['attack_move', 'guard', 'patrol'] as const) {
+          s.emit({ t: 'SetMode', mode });
+          s.emit({ t: 'Command', ...THERE });
+          expect(s.state.mode, mode).toBe('normal');
+        }
+        expect([s.take(), s.state.markers, s.told()]).toEqual([[], [], ['PACK UP FIRST']]);
+      }
+    });
+
+    it('as long as one can go, the order is for that one', () => {
+      for (const [a, b] of [[SET_UP, 0], [FOLDS, SET_UP]]) {
+        const s = two(a, b);
+        s.emit({ t: 'Command', ...THERE });
+        expect(s.take()).toMatchObject([{ t: 'move', units: [2, 3] }]);
+        expect([s.state.markers.length, s.told()]).toEqual([1, []]);
+      }
+    });
+
+    it('do from there what they can: shoot, stop, hold', () => {
+      const s = two(SET_UP, SET_UP);
+      s.emit({ t: 'Command', x: 30 * 16 + 8, y: 30 * 16 + 8, target: 9 });
+      s.emit({ t: 'Command', ...THERE, forceFire: true });
+      s.emit({ t: 'SetMode', mode: 'force_fire' });
+      s.emit({ t: 'Command', ...THERE });
+      s.emit({ t: 'UnitOrder', order: 'stop' });
+      s.emit({ t: 'UnitOrder', order: 'hold' });
+      expect(s.take().map((c) => c.t)).toEqual(['attack', 'attack_ground', 'attack_ground', 'stop', 'stance']);
+      expect(s.told()).toEqual([]);
+    });
+
+    it('go where they are sent right after the order to pack up, before a view shows it', () => {
+      const s = two(SET_UP, SET_UP);
+      s.emit({ t: 'Ability', slot: 'Z' });
+      s.emit({ t: 'Command', ...THERE });
+      expect(s.take().map((c) => c.t)).toEqual(['deploy', 'move']);
+      // And no more once they are told to set up again.
+      s.emit({ t: 'Ability', slot: 'Z' });
+      s.emit({ t: 'Command', ...THERE });
+      expect([s.take().map((c) => c.t), s.told()]).toEqual([['deploy'], ['PACK UP FIRST']]);
+      // One order for the group: with one of them on the move it means set up, for the other too, which stays as it is.
+      const g = two(SET_UP, 0);
+      g.emit({ t: 'Ability', slot: 'Z' });
+      setSelection(g.state, [2]);
+      g.emit({ t: 'Command', ...THERE });
+      expect([g.take().map((c) => c.t), g.told()]).toEqual([['deploy'], ['PACK UP FIRST']]);
+    });
+
+    it('Z sets up or packs up, with Shift or QUEUE behind the orders before it', () => {
+      const s = two(0, SET_UP);
+      s.emit({ t: 'Ability', slot: 'Z', x: 5, y: 5, hold: true });
+      s.emit({ t: 'Ability', slot: 'Z', x: 5, y: 5, hold: false });
+      expect(s.take()).toEqual([{ t: 'deploy', units: [2, 3] }]);
+      s.emit({ t: 'Ability', slot: 'Z', x: 5, y: 5, hold: true, queue: true });
+      expect(s.take()).toEqual([{ t: 'deploy', units: [2, 3], queue: true }]);
+      s.emit({ t: 'QueueToggle' });
+      s.emit({ t: 'Ability', slot: 'Z' });
+      expect(s.take()).toEqual([{ t: 'deploy', units: [2, 3], queue: true }]);
+    });
   });
 
   it('sends the hurt ones to your Repair Depot, and only aircraft to an Airpad (§9.2)', () => {
