@@ -1,10 +1,14 @@
 // Aim mode (D-CLIENT-29): the pure target rules (game/aim.ts) on plain view data, then the controller's relic /
 // Sweep / Relaunch flows on the input fixture (real GameClient + GameController, fake transport).
 import '@fallpoint/shared';
-import { RELAUNCH, RELIC_EFFECTS, T, TICK_RATE, UPGRADES, defaultSettings, type Command } from '@fallpoint/shared';
-import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, type GhostView, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { CONTRABAND, RELAUNCH, RELIC_EFFECTS, T, TICK_RATE, UPGRADES, contrabandDef, defaultSettings, unitDef, type Command } from '@fallpoint/shared';
+import { registerFaction } from '@fallpoint/shared/data/registry';
+import { U } from '@fallpoint/shared/data/units';
+import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, UF, type GhostView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { setup as inputSetup } from '../../input/__tests__/helpers';
+import type { Intent } from '../intents';
+import { setSelection } from '../state';
 import {
   DENIED_FLASH_MS,
   LANDING_SNAP,
@@ -30,6 +34,8 @@ import {
 
 const N = 64;
 const TILE = 16;
+/** Your ship's id. */
+const SHIP = 1;
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
   return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o };
@@ -39,8 +45,14 @@ function ghost(id: number, owner: number, def: string, tx: number, ty: number, w
   return { id, owner, def, tx, ty, w, h, hp: 1, maxHp: 1, state: 'active', seenTick: 1, stale: false };
 }
 
+/** A unit in the middle of a tile; ids from 100 on. */
+function unit(id: number, owner: number, def: string, tx: number, ty: number, flags = 0): UnitView {
+  return { id, owner, def, x: px(tx) * 256, y: px(ty) * 256, hp: 100, maxHp: 100, flags } as UnitView;
+}
+
 interface WorldOpts {
   you?: Partial<PrivateState>;
+  units?: UnitView[];
   structures?: StructureView[];
   ghosts?: GhostView[];
   fog?: number;
@@ -69,12 +81,12 @@ function world(o: WorldOpts = {}): AimWorld & { info: MatchInfo; view: ViewSnaps
   const alive = o.alive ?? [true, true, true];
   const you = {
     pid: 0, alive: alive[0], coreId: 50, cash: 10_000_000, materials: { steel: 1_000_000 }, upgrades: [], relics: [], pings: [], sweepReadyTick: 0,
-    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, ...o.you,
+    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, commanderId: SHIP, commanderRespawnTick: -1, abilityReady: {}, contraband: [], ...o.you,
   } as unknown as PrivateState;
   const view = {
     tick: o.tick ?? 20_000, phase: o.phase ?? 'live', matchSec: o.matchSec ?? 1000, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false,
     players: alive.map((a, id) => ({ id, alive: a, placement: 0, connected: true, wanted: false })),
-    units: [], structures: o.structures ?? [struct(50, 0, 'core', 4, 4, 4, 4)], ghosts: o.ghosts ?? [], projectiles: [], pickups: [],
+    units: o.units ?? [], structures: o.structures ?? [struct(50, 0, 'core', 4, 4, 4, 4)], ghosts: o.ghosts ?? [], projectiles: [], pickups: [],
     fogVersion: 1, fog: null, tilePatches: null, events: [], you,
   } as unknown as ViewSnapshot;
   const fog = new Uint8Array(n).fill(o.fog ?? FOG_VISIBLE);
@@ -84,6 +96,12 @@ function world(o: WorldOpts = {}): AimWorld & { info: MatchInfo; view: ViewSnaps
     fog,
     me: 0,
     relation: (owner) => (owner < 0 ? 'neutral' : owner === 0 ? 'own' : info.players[owner].team === 0 ? 'ally' : 'enemy'),
+    now: () => 0,
+    interpolatedPos: (id) => {
+      const u = view.units.find((x) => x.id === id);
+      return u ? { x: u.x / 256, y: u.y / 256 } : null;
+    },
+    commander: () => view.units.find((u) => u.id === SHIP),
   };
 }
 
@@ -268,6 +286,121 @@ describe('Core Relaunch (§13.8)', () => {
     for (let y = 0; y < N; y++) for (let x = 14; x < 30; x++) w.info.terrain[y * N + x] = T.DeepWater;
     expect(landingSpot(w, 21, 20)).toEqual({ tx: 19, ty: 18, reason: "CAN'T LAND HERE" });
     expect(aimCheck(w, RELAUNCH_T, 21 * TILE, 20 * TILE).ok).toBe(false);
+  });
+});
+
+describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
+  const ability = (def: string, units: number[] = [100]): AimTarget => ({ kind: 'ability', slot: 0, relic: '', ability: unitDef(def).abilities[0], units });
+  const piece = (id: string): AimTarget => ({ kind: 'contraband', slot: 0, relic: '', ability: contrabandDef(id)! });
+  const HARPOON = ability('scrapjack');
+  const HEIST = ability('cutthroat');
+  const GRAPPLE = ability('kraken');
+  const ship = unit(SHIP, 0, 'commander_t1', 20, 20, UF.COMMANDER | UF.AIR);
+
+  it('a Harpoon takes the enemy vehicle nearest to the reticle, if one is close', () => {
+    const w = world({
+      units: [
+        unit(100, 0, 'scrapjack', 10, 10), unit(101, 0, 'battle_tank', 20, 20), // your own
+        unit(102, 1, 'rifleman', 21, 20), unit(103, 1, 'gunship', 20, 21), // no vehicles
+        unit(104, 1, 'harvester', 22, 20), unit(105, 1, 'gun_buggy', 24, 20),
+        unit(106, -1, 'battle_tank', 30, 30), unit(107, 1, 'battle_tank', 34, 30, UF.INSIDE),
+      ],
+    });
+    const p = aimCheck(w, HARPOON, px(20), px(20), undefined, 3 * TILE);
+    expect(p).toMatchObject({ has: true, ok: true, reason: '', x: px(22), y: px(20), target: 104, hits: [104] });
+    expect(aimCheck(w, HARPOON, px(24), px(21), undefined, 3 * TILE)).toMatchObject({ ok: true, target: 105 });
+    // Within reach of the hand only; nobody's and carried ones never.
+    for (const [x, y] of [[20, 14], [30, 30], [34, 30]]) {
+      expect(aimCheck(w, HARPOON, px(x), px(y), undefined, TILE), `${x}, ${y}`).toMatchObject({ ok: false, reason: 'NO ENEMY VEHICLE HERE', x: px(x), y: px(y), target: 0, hits: [] });
+    }
+  });
+
+  it('the reach is counted from the edge: a big vehicle is hit wherever you see it', () => {
+    const w = world({ units: [unit(104, 1, 'titan_walker', 30, 30)] }); // 32 px across
+    expect(aimCheck(w, HARPOON, px(30) + 20, px(30), undefined, 5)).toMatchObject({ ok: true, target: 104 });
+    expect(aimCheck(w, HARPOON, px(30) + 22, px(30), undefined, 5)).toMatchObject({ ok: false, target: 0 });
+  });
+
+  it('a Heist goes for a finished Refinery, market or Core of an enemy, one it remembers too', () => {
+    const w = world({
+      structures: [
+        struct(50, 0, 'core', 4, 4, 4, 4), struct(60, 1, 'refinery', 20, 20, 3, 3), struct(61, 1, 'black_market', 30, 20, 2, 2), struct(62, 1, 'barracks', 40, 20, 2, 3),
+        struct(63, 1, 'refinery', 20, 30, 3, 3, { state: 'building' }), struct(64, 2, 'refinery', 30, 30, 3, 3),
+      ],
+      ghosts: [ghost(70, 1, 'core', 40, 40, 4, 4)],
+      ally: true,
+    });
+    const at = (tx: number, ty: number) => aimCheck(w, HEIST, px(tx), px(ty), undefined, TILE);
+    expect(at(21, 21)).toMatchObject({ ok: true, target: 60, x: 21.5 * TILE, y: 21.5 * TILE });
+    expect(at(19, 21)).toMatchObject({ ok: true, target: 60 }); // beside it
+    expect(at(30, 20).target).toBe(61);
+    expect(at(41, 41)).toMatchObject({ ok: true, target: 70, x: 42 * TILE, y: 42 * TILE });
+    for (const [tx, ty] of [[5, 5], [40, 21], [21, 31], [31, 31]]) expect(at(tx, ty), `${tx}, ${ty}`).toMatchObject({ ok: false, reason: 'NO ENEMY REFINERY, EXCHANGE OR CORE HERE' });
+  });
+
+  it('of two buildings side by side it is the one under the reticle', () => {
+    const w = world({ structures: [struct(60, 1, 'refinery', 20, 20, 3, 3), struct(61, 1, 'exchange', 23, 20, 2, 2)] });
+    expect(aimCheck(w, HEIST, px(23), px(21), undefined, 2 * TILE).target).toBe(61);
+    expect(aimCheck(w, HEIST, px(22), px(21), undefined, 2 * TILE).target).toBe(60);
+  });
+
+  it('a Grapple shows whom it would catch: the three nearest within 3 tiles that can be pulled', () => {
+    const foes = [unit(110, 1, 'rifleman', 33, 30), unit(111, 1, 'battle_tank', 32, 30), unit(112, 1, 'harvester', 31, 30), unit(113, 1, 'rifleman', 30, 31)];
+    const others = [unit(114, 1, 'gunship', 30, 30), unit(115, 1, 'titan_walker', 30, 30), unit(116, 0, 'rifleman', 30, 30), unit(117, 1, 'rifleman', 30, 30, UF.BURROWED), unit(118, 1, 'rifleman', 30, 30, UF.DEPLOYED)];
+    const w = world({ units: [...foes, ...others] });
+    expect(aimCheck(w, GRAPPLE, px(30), px(30))).toMatchObject({ ok: true, x: px(30), y: px(30), hits: [112, 113, 111] });
+    expect(aimCheck(w, GRAPPLE, px(36), px(30))).toMatchObject({ ok: true, hits: [110] });
+    expect(aimCheck(w, GRAPPLE, px(37), px(30))).toMatchObject({ ok: false, reason: 'NO ENEMY GROUND UNIT HERE', hits: [] });
+    expect(aimCheck(w, GRAPPLE, -5, px(30))).toMatchObject({ ok: false, reason: 'OFF THE MAP' });
+    expect(aimRadius(GRAPPLE)).toBe(3);
+  });
+
+  it('contraband goes as far as the ship reaches', () => {
+    const w = world({ units: [ship, unit(104, 1, 'harvester', 26, 20), unit(105, 1, 'harvester', 27, 20), unit(106, 1, 'battle_tank', 20, 24, UF.MINED)] });
+    const smoke = (tx: number, ty: number) => aimCheck(w, piece('smoke_bomb'), px(tx), px(ty));
+    expect(smoke(32, 20)).toMatchObject({ ok: true, x: px(32), y: px(20), target: 0 });
+    expect(smoke(33, 20)).toMatchObject({ ok: false, reason: 'TOO FAR FROM YOUR SHIP' });
+    expect(smoke(29, 28).ok).toBe(false); // 9 and 8 tiles: 12.04
+    expect(aimRadius(piece('smoke_bomb'))).toBe(4);
+    const mine = (tx: number, ty: number) => aimCheck(w, piece('sticky_mine'), px(tx), px(ty), undefined, 8);
+    expect(mine(26, 20)).toMatchObject({ ok: true, target: 104 });
+    expect(mine(27, 20)).toMatchObject({ ok: false, reason: 'TOO FAR FROM YOUR SHIP', target: 105 });
+    expect(mine(20, 24)).toMatchObject({ ok: false, reason: 'IT HAS A MINE ALREADY' });
+    expect(mine(20, 20)).toMatchObject({ ok: false, reason: 'NO ENEMY VEHICLE HERE' });
+  });
+
+  it('is shut while you are out, in the Grace Period if it does harm, and without the ship', () => {
+    const at = (o: WorldOpts, t: AimTarget) => aimBlocked(world({ units: [ship], ...o }), t);
+    for (const t of [HARPOON, GRAPPLE, piece('sticky_mine'), piece('informant')]) expect([at({ phase: 'grace' }, t), at({}, t)]).toEqual(['WEAPONS FREE FIRST', '']);
+    expect(at({ phase: 'grace' }, piece('smoke_bomb'))).toBe('');
+    for (const d of CONTRABAND) expect(at({ you: { commanderRespawnTick: 20_100 } }, piece(d.id)), d.id).toBe('YOUR SHIP IS DOWN');
+    expect(at({ you: { commanderRespawnTick: 20_100 } }, HARPOON)).toBe('');
+    for (const t of [HARPOON, piece('smoke_bomb')]) expect(at({ alive: [false, true, true] }, t)).toBe('ELIMINATED');
+  });
+
+  it('waits for the first of the selected units to be ready', () => {
+    const w = world({ you: { abilityReady: { 100: { harpoon: 20_000 + 9 * TICK_RATE }, 101: { harpoon: 20_000 + 7 * TICK_RATE - 5, heist: 99_999 } } } });
+    expect(aimBlocked(w, ability('scrapjack', [100, 101]))).toBe('READY IN 0:07');
+    expect(aimBlocked(w, ability('scrapjack', [100, 101, 102]))).toBe('');
+    expect(aimBlocked(w, ability('scrapjack', [100]))).toBe('READY IN 0:09');
+  });
+
+  it('has its own words', () => {
+    const w = world({ units: [ship, unit(104, 1, 'harvester', 22, 20)] });
+    const says = (t: AimTarget, x = NaN) => {
+      const a = aimState(t);
+      aimCheck(w, a, x, px(20), a.preview, TILE);
+      return [aimTitle(t), aimStatus(a).text, aimStatus(a).tone];
+    };
+    expect(says(HARPOON)).toEqual(['HARPOON', 'PICK AN ENEMY VEHICLE', 'text']);
+    expect(says(HARPOON, px(22))).toEqual(['HARPOON', 'PULLS IT 2 TILES, -50% SPEED FOR 6S', 'good']);
+    expect(says(HARPOON, px(40))).toEqual(['HARPOON', 'NO ENEMY VEHICLE HERE', 'bad']);
+    expect(says(HEIST)).toEqual(['HEIST', 'PICK AN ENEMY REFINERY, EXCHANGE OR CORE', 'text']);
+    expect(says(GRAPPLE)).toEqual(['GRAPPLE', 'PICK ENEMY GROUND UNITS', 'text']);
+    expect(says(GRAPPLE, px(22))).toEqual(['GRAPPLE', 'PULLS UP TO 3 OF THEM IN', 'good']);
+    expect(says(piece('smoke_bomb'))).toEqual(['SMOKE BOMB', 'PICK A SPOT NEAR YOUR SHIP', 'text']);
+    expect(says(piece('smoke_bomb'), px(22))).toEqual(['SMOKE BOMB', 'BLOCKS THE SIGHT FOR 12S', 'good']);
+    expect(says(piece('sticky_mine'), px(22))).toEqual(['STICKY MINE', '400 DAMAGE AFTER 5S', 'good']);
   });
 });
 
@@ -462,5 +595,295 @@ describe('controller: relics, Sweep and Relaunch (D-CLIENT-29)', () => {
     client.intents.emit({ t: 'Sweep', x: px(31), y: px(31) });
     expect(sent(f).at(-1)).toEqual({ t: 'sweep', x: px(31) * 256, y: px(31) * 256 });
     expect(st.mode).toBe('normal');
+  });
+});
+
+// ------------------------------------------------------------------------------------------ abilities and contraband
+const JACK = 100;
+const MATE = 101;
+const CUTTER = 102;
+const KRAKEN = 103;
+const BRACER = 104;
+const PREY = 110;
+const PREY2 = 111;
+const REFINERY = 70;
+
+/** An ability without a target, on a unit nobody else has. */
+registerFaction({
+  faction: 'bulwark',
+  units: [U({ id: 'test_bracer', archetype: 'main', tier: 1, name: 'Bracer', cost: { cash: 900 }, buildTimeSec: 20, supply: 3, producedAt: 'war_factory', armor: 'heavy', move: 'tracked', hp: 750, speed: 1.6, vision: 8, weapons: [], abilities: [{ id: 'brace', hotkeySlot: 'X', cooldownSec: 10, targeting: 'self', params: {} }] })],
+});
+
+/** Raiders of yours in the west (your ship at 10, 10), the enemy's vehicles and Refinery in the east, all in view. */
+function sortie(layout: 'desktop' | 'phone' = 'desktop', selected = [JACK, MATE]) {
+  const f = inputSetup({ controller: true, layout });
+  const { client, st } = f;
+  const push = (edit: (v: ViewSnapshot) => void) => {
+    const last = client.view!;
+    const v: ViewSnapshot = { ...last, tick: last.tick + 1, events: [], units: last.units.map((u) => ({ ...u })), structures: [...last.structures], you: { ...last.you } };
+    edit(v);
+    f.transport.views.emit(v);
+    f.clock.t += 500;
+    client.beginFrame(f.clock.t);
+  };
+  const mine = (id: number, def: string, tx: number, ty: number) => unit(id, 0, def, tx, ty, UF.OWN | UF.SELECTABLE);
+  push((v) => {
+    v.units.push(mine(JACK, 'scrapjack', 12, 14), mine(MATE, 'scrapjack', 13, 14), mine(CUTTER, 'cutthroat', 12, 15), mine(KRAKEN, 'kraken', 14, 15), mine(BRACER, 'test_bracer', 15, 15));
+    v.units.push(unit(PREY, 1, 'harvester', 20, 12, UF.HOSTILE), unit(PREY2, 1, 'gun_buggy', 22, 16, UF.HOSTILE));
+    v.structures.push(struct(REFINERY, 1, 'refinery', 24, 8, 3, 3));
+  });
+  setSelection(st, selected);
+  const emit = (i: Intent) => client.intents.emit(i);
+  const hover = (tx: number, ty: number) => Object.assign(st.hover, { wx: px(tx), wy: px(ty), overHud: false });
+  return {
+    ...f, push, emit, hover,
+    frame: () => f.ctl!.update(f.clock.t, 16),
+    /** A key with the cursor there. */
+    key(slot: 'Z' | 'X', tx: number, ty: number) {
+      hover(tx, ty);
+      emit({ t: 'Ability', slot, x: px(tx), y: px(ty) });
+    },
+  };
+}
+
+describe('controller: abilities of units (§17.1 Z / X / C, D-CLIENT-51)', () => {
+  it('a key uses one at once on what it is for, at the cursor or right beside it', () => {
+    for (const x of [20, 20.4, 21.2]) {
+      const f = sortie();
+      f.key('Z', x, 12);
+      expect(sent(f), `${x}`).toEqual([{ t: 'ability', units: [JACK, MATE], ability: 'harpoon', x: px(20) * 256, y: px(12) * 256, target: PREY }]);
+      expect(f.st.mode).toBe('normal');
+      expect(f.st.markers.at(-1)).toMatchObject({ kind: 'attack', x: px(20), y: px(12) });
+    }
+  });
+
+  it('over nothing it is for the key aims; a click or the key again uses it there', () => {
+    const f = sortie();
+    f.key('Z', 22, 12);
+    expect(sent(f)).toEqual([]);
+    expect(f.st.mode).toBe('aim');
+    expect(f.st.aim).toMatchObject({ kind: 'ability', ability: { id: 'harpoon' }, units: [JACK, MATE], at: null, denied: 0 });
+    // Refused on nothing, by click and by key.
+    f.emit({ t: 'AimFire', x: px(17), y: px(20) });
+    expect(f.st.aim!.denied).toBe(f.clock.t);
+    f.clock.t += 1000;
+    f.key('Z', 16, 20);
+    expect(f.st.aim!.denied).toBe(f.clock.t);
+    expect(sent(f)).toEqual([]);
+    f.emit({ t: 'AimFire', x: px(22), y: px(16) });
+    expect(sent(f)).toEqual([{ t: 'ability', units: [JACK, MATE], ability: 'harpoon', x: px(22) * 256, y: px(16) * 256, target: PREY2 }]);
+    expect(f.st.mode).toBe('normal');
+    f.key('Z', 16, 20);
+    f.key('Z', 20, 12);
+    expect(sent(f).at(-1)).toMatchObject({ target: PREY });
+    expect(f.st.mode).toBe('normal');
+    expect(f.st.aim).toBeNull();
+  });
+
+  it('a button aims, whatever the cursor was over', () => {
+    const f = sortie();
+    f.hover(20, 12);
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(sent(f)).toEqual([]);
+    expect(f.st.aim).toMatchObject({ kind: 'ability', ability: { id: 'harpoon' }, at: null });
+    f.emit({ t: 'Cancel' });
+    expect(f.st.mode).toBe('normal');
+    expect(f.st.menuOpen).toBe(false);
+  });
+
+  it('nothing happens while all of them wait; one that is ready is enough', () => {
+    const f = sortie();
+    const at = f.client.view!.tick + 100;
+    f.push((v) => (v.you.abilityReady = { [JACK]: { harpoon: at }, [MATE]: { harpoon: at } }));
+    f.key('Z', 20, 12);
+    f.key('Z', 16, 20);
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(sent(f)).toEqual([]);
+    expect(f.st.mode).toBe('normal');
+    f.push((v) => (v.you.abilityReady = { [JACK]: { harpoon: at } }));
+    f.key('Z', 20, 12);
+    expect(sent(f)).toMatchObject([{ units: [JACK, MATE], target: PREY }]);
+  });
+
+  it('is aimed for whoever is selected and has it', () => {
+    const f = sortie();
+    f.emit({ t: 'Ability', slot: 'Z' });
+    setSelection(f.st, [CUTTER, MATE]);
+    f.frame();
+    expect(f.st.aim).toMatchObject({ ability: { id: 'harpoon' }, units: [MATE] });
+    setSelection(f.st, [CUTTER]);
+    f.frame();
+    expect(f.st.mode).toBe('normal');
+    expect(f.st.aim).toBeNull();
+  });
+
+  it('a Grapple goes to a spot with somebody to catch', () => {
+    const f = sortie('desktop', [KRAKEN]);
+    f.key('Z', 21, 14);
+    expect(sent(f)).toEqual([{ t: 'ability', units: [KRAKEN], ability: 'grapple', x: px(21) * 256, y: px(14) * 256 }]);
+    f.key('Z', 10, 20);
+    expect(sent(f).length).toBe(1);
+    expect(f.st.aim).toMatchObject({ ability: { id: 'grapple' } });
+  });
+
+  it('in a mixed group everybody does what fits there; what is aimed is the first that can', () => {
+    const f = sortie('desktop', [JACK, CUTTER]);
+    f.key('Z', 25, 9);
+    expect(sent(f)).toEqual([{ t: 'ability', units: [CUTTER], ability: 'heist', x: 25.5 * TILE * 256, y: 9.5 * TILE * 256, target: REFINERY }]);
+    f.key('Z', 20, 12);
+    expect(sent(f).at(-1)).toMatchObject({ ability: 'harpoon', units: [JACK], target: PREY });
+    expect(sent(f).length).toBe(2);
+    f.key('Z', 16, 20);
+    expect(f.st.aim).toMatchObject({ ability: { id: 'harpoon' }, units: [JACK] });
+    f.emit({ t: 'Cancel' });
+    f.push((v) => (v.you.abilityReady = { [JACK]: { harpoon: v.tick + 100 } }));
+    f.key('Z', 16, 20);
+    expect(f.st.aim).toMatchObject({ ability: { id: 'heist' }, units: [CUTTER] });
+  });
+
+  it('says why not before weapons are free', () => {
+    const f = sortie();
+    f.push((v) => (v.phase = 'grace'));
+    f.key('Z', 20, 12);
+    expect(sent(f)).toEqual([]);
+    expect(f.st.aim!.preview.blocked).toBe('WEAPONS FREE FIRST');
+  });
+
+  it('one without a target goes off at once, by key and by button', () => {
+    const f = sortie('desktop', [BRACER, JACK]);
+    f.key('X', 20, 12);
+    f.emit({ t: 'Ability', slot: 'X' });
+    expect(sent(f)).toEqual([{ t: 'ability', units: [BRACER], ability: 'brace' }, { t: 'ability', units: [BRACER], ability: 'brace' }]);
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('touch: the reticle starts on the nearest thing it is for and goes with it; USE fires', () => {
+    const f = sortie('phone');
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(f.st.aim).toMatchObject({ at: { x: px(20), y: px(12) }, preview: { has: true, ok: true, target: PREY } });
+    for (const x of [21, 22, 23]) {
+      f.push((v) => Object.assign(v.units.find((u) => u.id === PREY)!, { x: px(x) * 256 }));
+      f.frame();
+    }
+    expect(f.st.aim!.preview).toMatchObject({ x: px(23), y: px(12), target: PREY });
+    expect(sent(f)).toEqual([]);
+    f.emit({ t: 'AimFire' });
+    expect(sent(f)).toEqual([{ t: 'ability', units: [JACK, MATE], ability: 'harpoon', x: px(23) * 256, y: px(12) * 256, target: PREY }]);
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('touch: a tap on something uses it there; on nothing it says why not and the reticle stays there', () => {
+    const f = sortie('phone');
+    f.emit({ t: 'Ability', slot: 'Z' });
+    f.emit({ t: 'AimFire', x: px(15), y: px(18) });
+    expect(sent(f)).toEqual([]);
+    expect(f.st.aim).toMatchObject({ at: { x: px(15), y: px(18) }, denied: f.clock.t });
+    f.frame();
+    expect(f.st.aim!.preview).toMatchObject({ has: true, ok: false, reason: 'NO ENEMY VEHICLE HERE' });
+    f.emit({ t: 'AimFire', x: px(22) + 24, y: px(16) }); // a finger hits less exactly than a mouse
+    expect(sent(f)).toMatchObject([{ t: 'ability', target: PREY2 }]);
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('touch: with nothing of the kind in view it waits for a tap', () => {
+    const f = sortie('phone');
+    f.st.camera.x = px(50);
+    f.st.camera.y = px(50);
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(f.st.mode).toBe('aim');
+    expect(f.st.aim!.preview.has).toBe(false);
+    expect(aimStatus(f.st.aim!).text).toBe('PICK AN ENEMY VEHICLE');
+    f.emit({ t: 'AimFire' });
+    expect(f.st.mode).toBe('aim');
+    // A long press only puts the reticle there.
+    f.emit({ t: 'AimAt', x: px(20), y: px(12) });
+    f.frame();
+    expect(f.st.aim!.preview).toMatchObject({ ok: true, target: PREY });
+    expect(sent(f)).toEqual([]);
+  });
+
+  it('touch: a Grapple starts at the nearest enemy and stays where it is put', () => {
+    const f = sortie('phone', [KRAKEN]);
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(f.st.aim).toMatchObject({ at: { x: px(20), y: px(12) }, preview: { ok: true, target: 0, hits: [PREY] } });
+    f.emit({ t: 'AimAt', x: px(21), y: px(14) });
+    f.frame();
+    expect(f.st.aim).toMatchObject({ at: { x: px(21), y: px(14) }, preview: { x: px(21), y: px(14), ok: true } });
+  });
+});
+
+describe('controller: contraband (§15.1, D-CLIENT-51)', () => {
+  const NEAR = 112;
+
+  function smuggler(layout: 'desktop' | 'phone' = 'desktop', held = ['smoke_bomb', 'sticky_mine', 'informant']) {
+    const f = sortie(layout);
+    f.push((v) => {
+      v.you.contraband = held;
+      v.units.push(unit(NEAR, 1, 'harvester', 14, 10, UF.HOSTILE));
+    });
+    return f;
+  }
+
+  it('is aimed like a relic: a click uses it, and so does the same key again', () => {
+    const f = smuggler();
+    f.emit({ t: 'Contraband', item: 'smoke_bomb' });
+    expect(f.st.aim).toMatchObject({ kind: 'contraband', ability: { id: 'smoke_bomb' }, at: null });
+    expect(sent(f)).toEqual([]);
+    f.emit({ t: 'AimFire', x: px(15), y: px(12) });
+    expect(sent(f)).toEqual([{ t: 'contraband', item: 'smoke_bomb', x: px(15) * 256, y: px(12) * 256 }]);
+    expect(f.st.mode).toBe('normal');
+    expect(f.st.markers.at(-1)).toMatchObject({ kind: 'ping', x: px(15), y: px(12) });
+    f.hover(14.3, 10);
+    f.emit({ t: 'Contraband', item: 'sticky_mine' });
+    expect(sent(f).length).toBe(1);
+    f.emit({ t: 'Contraband', item: 'sticky_mine' });
+    expect(sent(f).at(-1)).toEqual({ t: 'contraband', item: 'sticky_mine', x: px(14) * 256, y: px(10) * 256, target: NEAR });
+    expect(f.st.markers.at(-1)).toMatchObject({ kind: 'attack' });
+  });
+
+  it('another piece takes its place; too far from the ship it is refused', () => {
+    const f = smuggler();
+    f.emit({ t: 'Contraband', item: 'smoke_bomb' });
+    f.emit({ t: 'Contraband', item: 'sticky_mine' });
+    expect(f.st.aim).toMatchObject({ kind: 'contraband', ability: { id: 'sticky_mine' } });
+    f.emit({ t: 'AimFire', x: px(20), y: px(12) });
+    expect(sent(f)).toEqual([]);
+    expect(f.st.aim!.denied).toBe(f.clock.t);
+  });
+
+  it('an Informant goes out at once, but not before weapons are free', () => {
+    const f = smuggler();
+    f.push((v) => (v.phase = 'grace'));
+    f.emit({ t: 'Contraband', item: 'informant' });
+    expect(sent(f)).toEqual([]);
+    f.push((v) => (v.phase = 'live'));
+    f.emit({ t: 'Contraband', item: 'smoke_bomb' });
+    f.emit({ t: 'Contraband', item: 'informant' });
+    expect(sent(f)).toEqual([{ t: 'contraband', item: 'informant' }]);
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('you use only what you have, and the aim ends with the last piece', () => {
+    const f = smuggler('desktop', ['smoke_bomb']);
+    f.emit({ t: 'Contraband', item: 'sticky_mine' });
+    f.emit({ t: 'Contraband', item: 'informant' });
+    expect(f.st.mode).toBe('normal');
+    expect(sent(f)).toEqual([]);
+    f.emit({ t: 'Contraband', item: 'smoke_bomb' });
+    f.frame();
+    expect(f.st.mode).toBe('aim');
+    f.push((v) => (v.you.contraband = []));
+    f.frame();
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('touch: a Smoke Bomb starts in the middle of the view, a mine on the nearest vehicle', () => {
+    const f = smuggler('phone');
+    f.emit({ t: 'Contraband', item: 'smoke_bomb' });
+    expect(f.st.aim!.at).toEqual({ x: f.st.camera.x, y: f.st.camera.y });
+    f.emit({ t: 'Contraband', item: 'sticky_mine' });
+    expect(f.st.aim!.preview).toMatchObject({ ok: true, target: NEAR });
+    f.emit({ t: 'AimFire', x: px(14), y: px(10) });
+    expect(sent(f)).toMatchObject([{ t: 'contraband', item: 'sticky_mine', target: NEAR }]);
   });
 });

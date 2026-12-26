@@ -3,11 +3,12 @@
 // camera follow & clamping, placement preview, and expiry of markers/banners/alerts.
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
-import { PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
+import { PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
-import { aimCheck, aimState, emptyPreview, type AimPreview, type AimTarget } from './aim';
+import { abilityReady, buttonAbility, unitAbilities } from './abilities';
+import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, type AimPreview, type AimState, type AimTarget } from './aim';
 import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
 import type { GameClient } from './client';
@@ -21,7 +22,7 @@ import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
-import { tradeOffer } from './trade';
+import { contrabandOffer, fenceOffer, sellsContraband, tradeOffer } from './trade';
 
 const FLY_MAX = 1024;
 /** Follow-camera flight: dead zone and full-speed distance in world px. */
@@ -99,6 +100,7 @@ export class GameController {
   private readonly fireOut: AimPreview = emptyPreview();
   /** What the trade window opens on: the material picked last. */
   private tradeMaterial: MaterialId = 'copper';
+  private tradeShop = false;
   /** When to tell the match about auto-buy again, should it not have heard. */
   private autoBuyAt = 0;
 
@@ -779,8 +781,12 @@ export class GameController {
         st.settings = { ...st.settings, [i.key]: i.value };
         return;
       case 'Trade': {
+        const shop = !!c.view && sellsContraband(c.view.you);
+        if (i.shop && !shop) return;
+        const desk = !!i.shop || !!i.material;
+        if (desk) this.tradeShop = !!i.shop;
         if (i.material) this.tradeMaterial = i.material;
-        st.trade = (i.open ?? (!!i.material || !st.trade)) ? { material: this.tradeMaterial } : null;
+        st.trade = (i.open ?? (desk || !st.trade)) ? { material: this.tradeMaterial, shop: (shop && this.tradeShop) || undefined } : null;
         if (st.trade) st.picker = null;
         return;
       }
@@ -792,6 +798,12 @@ export class GameController {
         if (o.ok) c.send({ t: 'exchange', material, amount: o.units, buy: i.buy });
         return;
       }
+      case 'BuyContraband':
+        if (c.view && contrabandOffer(c.view.you, i.item).ok) c.send({ t: 'contraband_buy', item: i.item });
+        return;
+      case 'Fence':
+        if (c.view && fenceOffer(c.view.you, i.slot).ok) c.send({ t: 'fence', slot: i.slot });
+        return;
       case 'Build':
         return this.build(i);
       case 'QuickBuild': {
@@ -911,6 +923,8 @@ export class GameController {
         return;
       case 'Relic':
         return this.relic(i);
+      case 'Contraband':
+        return this.contraband(i);
       case 'Sweep':
       case 'Relaunch': {
         const t: AimTarget = { kind: i.t === 'Sweep' ? 'sweep' : 'relaunch', slot: 0, relic: '' };
@@ -1317,15 +1331,60 @@ export class GameController {
     else this.aim(t);
   }
 
-  /** Enter aim mode for a power. Touch layouts start with the reticle at the view centre; the mouse carries it. */
+  /** A key or button of the hold (§15.1): the same as for a relic (D-CLIENT-51). */
+  private contraband(i: IntentOf<'Contraband'>): void {
+    const c = this.client;
+    const st = this.st;
+    const ability = contrabandDef(i.item);
+    if (!ability || !c.view?.you.contraband.includes(ability.id)) return;
+    const t: AimTarget = { kind: 'contraband', slot: 0, relic: '', ability };
+    if (ability.targeting === 'none') {
+      if (st.aim) this.setMode('normal');
+      if (!aimBlocked(c, t)) c.send({ t: 'contraband', item: ability.id });
+    } else if (i.x !== undefined && i.y !== undefined) this.fireAt(t, i.x, i.y);
+    else if (st.aim?.ability === ability) this.fireAim();
+    else this.aim(t);
+  }
+
+  /** Enter aim mode for a power. The mouse carries the reticle; on touch layouts it starts somewhere useful. */
   private aim(t: AimTarget): void {
     const st = this.st;
     st.placement = null;
     st.picker = null;
     st.trade = null;
-    st.aim = aimState(t, st.layout === 'desktop' ? null : { x: st.camera.x, y: st.camera.y });
+    st.aim = aimState(t, st.layout === 'desktop' ? null : this.aimStart(t));
     st.mode = 'aim';
     this.updateAim();
+  }
+
+  /** The middle of the view; for an ability that needs a target, the nearest one in view (nowhere if there is none). */
+  private aimStart(t: AimTarget): { x: number; y: number } {
+    const { camera, screen } = this.st;
+    const { x, y } = camera;
+    if (!t.ability?.on) return { x, y };
+    const e = aimedAt(this.client, t.ability, x, y, Math.min(screen.w, screen.h) / 2 / this.pxPerWorld());
+    return e ? { x: e.x, y: e.y } : { x: NaN, y: NaN };
+  }
+
+  /** How far beside a unit or building the pointer may be to mean it, in world px. */
+  private aimSlop(): number {
+    return (AIM_SLOP_CSS[this.st.layout === 'desktop' ? 'mouse' : 'touch'] * this.st.screen.dpr) / this.pxPerWorld();
+  }
+
+  /** Physical screen px per world px. */
+  private pxPerWorld(): number {
+    const { camera, hudScale } = this.st;
+    return effectiveScale(camera.zoom, hudScale, camera.tacticalPx);
+  }
+
+  /** Can what is being aimed still be used? Relics and contraband may run out, units die or lose the selection. */
+  private stillAimed(a: AimState): boolean {
+    const { you } = this.client.view!;
+    if (a.kind === 'relic') return you.relics.includes(a.relic);
+    if (a.kind === 'contraband') return you.contraband.includes(a.ability!.id);
+    if (a.kind !== 'ability') return true;
+    a.units = unitAbilities(this.selectedUnits(), a.ability!.hotkeySlot!).find((g) => g.def.id === a.ability!.id)?.units ?? [];
+    return a.units.length > 0;
   }
 
   /** Per frame: the reticle's preview, and leaving aim mode when the power went away (relic used elsewhere, death). */
@@ -1341,7 +1400,7 @@ export class GameController {
     }
     // A Relaunch under way: the aim moves its landing spot, and ends when the Core lands.
     const landed = a.moving && !v?.you.relaunch;
-    if (!v || !v.you.alive || landed || (a.kind === 'relic' && !v.you.relics.includes(a.relic))) {
+    if (!v || !v.you.alive || landed || !this.stillAimed(a)) {
       this.setMode('normal');
       return;
     }
@@ -1349,7 +1408,9 @@ export class GameController {
     const h = st.hover;
     const x = a.at ? a.at.x : h.overHud ? NaN : h.wx;
     const y = a.at ? a.at.y : h.overHud ? NaN : h.wy;
-    aimCheck(c, a, x, y, a.preview);
+    aimCheck(c, a, x, y, a.preview, this.aimSlop());
+    // A reticle put on a unit goes with it.
+    if (a.at && a.preview.target) a.at = { x: a.preview.x, y: a.preview.y };
   }
 
   /** Fire the aimed power at world (x, y), or at the reticle; false (still aiming) when it can't go there. */
@@ -1364,8 +1425,16 @@ export class GameController {
       y = a.at ? a.at.y : a.preview.y;
     }
     const ok = this.fireAt(a, x, y);
-    if (!ok && st.aim) st.aim.denied = this.client.now();
+    if (!ok) this.denyAim(x, y);
     return ok;
+  }
+
+  /** It can't go there: the reticle flashes, on touch layouts where the finger was. */
+  private denyAim(x: number, y: number): void {
+    const a = this.st.aim;
+    if (!a) return;
+    a.denied = this.client.now();
+    if (a.at) a.at = { x, y };
   }
 
   /** Check a power at world (x, y) and send it when valid (leaving aim mode). */
@@ -1373,7 +1442,7 @@ export class GameController {
     const c = this.client;
     const v = c.view;
     if (!v) return false;
-    const p = aimCheck(c, t, x, y, this.fireOut);
+    const p = aimCheck(c, t, x, y, this.fireOut, this.aimSlop());
     if (!p.ok) return false;
     const sx = toSub(p.x);
     const sy = toSub(p.y);
@@ -1383,6 +1452,11 @@ export class GameController {
       if (slot !== 0 && slot !== 1) return false;
       c.send({ t: 'relic_use', slot, x: sx, y: sy });
       this.marker(t.relic === 'orbital_strike' ? 'attack' : 'ping', p.x, p.y);
+    } else if (t.ability) {
+      const target = p.target || undefined;
+      if (t.kind === 'contraband') c.send({ t: 'contraband', item: t.ability.id, x: sx, y: sy, target });
+      else c.send({ t: 'ability', units: [...t.units!], ability: t.ability.id, x: sx, y: sy, target });
+      this.marker(t.ability.hostile ? 'attack' : 'ping', p.x, p.y);
     } else if (t.kind === 'sweep') {
       c.send({ t: 'sweep', x: sx, y: sy });
       this.marker('ping', p.x, p.y);
@@ -1396,23 +1470,35 @@ export class GameController {
 
   private ability(i: IntentOf<'Ability'>): void {
     const c = this.client;
-    const x = i.x !== undefined ? toSub(i.x) : undefined;
-    const y = i.y !== undefined ? toSub(i.y) : undefined;
+    const { x, y } = i;
+    const at = x !== undefined && y !== undefined;
     if (i.slot === 'Q' || i.slot === 'E' || i.slot === 'T') {
-      c.send({ t: 'cmdr_ability', slot: i.slot, x, y, target: i.target });
+      c.send({ t: 'cmdr_ability', slot: i.slot, x: at ? toSub(x) : undefined, y: at ? toSub(y) : undefined, target: i.target });
       return;
     }
-    // Z/X/C: each selected unit's ability bound to that slot, grouped by ability id.
-    const groups = new Map<string, number[]>();
-    for (const u of this.selectedUnits()) {
-      if (!hasUnitDef(u.def)) continue;
-      const ab = unitDef(u.def).abilities.find((a) => a.hotkeySlot === i.slot);
-      if (!ab) continue;
-      const g = groups.get(ab.id);
-      if (g) g.push(u.id);
-      else groups.set(ab.id, [u.id]);
+    const v = c.view;
+    if (!v) return;
+    // A button is for one ability, a key for everybody's (§17.5 smart cast): what fits at the cursor goes out at once,
+    // and if nothing does, the first that is ready is aimed.
+    const units = this.selectedUnits();
+    const one = at ? undefined : buttonAbility(v, units, i.slot);
+    let used = false;
+    let toAim: AimTarget | null = null;
+    for (const g of at ? unitAbilities(units, i.slot) : one ? [one] : []) {
+      if (!abilityReady(v, g.def.id, g.units).ready) continue;
+      if (g.def.targeting === 'none' || g.def.targeting === 'self') {
+        c.send({ t: 'ability', units: g.units, ability: g.def.id });
+        used = true;
+        continue;
+      }
+      const t: AimTarget = { kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units };
+      if (at && this.fireAt(t, x, y)) used = true;
+      else toAim ??= t;
     }
-    for (const [ability, units] of groups) c.send({ t: 'ability', units, ability, x, y, target: i.target });
+    if (used || !toAim) return;
+    if (this.st.aim?.ability !== toAim.ability) this.aim(toAim);
+    else if (at) this.denyAim(x, y);
+    else this.fireAim();
   }
 
   private controlGroup(i: IntentOf<'ControlGroup'>): void {

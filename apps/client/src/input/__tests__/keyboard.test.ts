@@ -109,6 +109,22 @@ describe('Commander preset', () => {
     }
   });
 
+  it('L and Shift+L are for what is in the hold: each kind once, in the market\'s order (D-CLIENT-51)', () => {
+    for (const preset of ['commander', 'classic'] as const) {
+      const t = kb({ preset });
+      t.press('KeyL');
+      expect(t.take()).toEqual([]);
+      const { you } = t.client.view!;
+      you.contraband = ['informant', 'smoke_bomb', 'smoke_bomb'];
+      t.press('KeyL');
+      t.press('KeyL', { shift: true });
+      expect(t.take(), preset).toEqual([{ t: 'Contraband', item: 'smoke_bomb' }, { t: 'Contraband', item: 'informant' }]);
+      you.contraband = ['informant'];
+      t.press('KeyL', { shift: true });
+      expect(t.take()).toEqual([]);
+    }
+  });
+
   it('B then the cameo letter quick-builds; Esc only disarms', () => {
     const t = kb();
     t.press('KeyB');

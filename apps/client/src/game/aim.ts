@@ -1,24 +1,33 @@
-// Aim mode (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch): the reticle you place before a point power goes out.
+// Aim mode (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch, §15 abilities and contraband): the reticle you place before a
+// power goes out.
 // Pure rules shared by the controller (validity, what to send), the renderer (the reticle) and the HUD (the aim
 // strip): what each power targets, whether it can be used right now, and whether a spot is a valid target for it.
 //
 // The client checks what it can see so a bad click keeps the relic and says why (the server re-checks everything
 // and answers "Unable to relaunch." / keeps the relic when it disagrees, D-BR-14). What the client can't know is
 // left to the server: enemy Cores it has never seen, structures built in the fog since it last looked.
-import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, TERRAIN, TICK_RATE, UPGRADES, relaunchDescending, relicDef, structureRole } from '@fallpoint/shared';
-import { FOG_SHROUD, FOG_VISIBLE, SF, type MatchInfo, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, SUB_PER_PX, TERRAIN, TICK_RATE, UPGRADES, hasStructureDef, hasUnitDef, relaunchDescending, relicDef, structureDef, structureRole, unitDef, type AbilityDef } from '@fallpoint/shared';
+import { inClass } from '@fallpoint/shared/data/classes';
+import { FOG_SHROUD, FOG_VISIBLE, SF, UF, type MatchInfo, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { moveInfo } from '@fallpoint/shared/sim/nav/info';
+import { abilityReady } from './abilities';
 import { dropMask } from './drop';
+import { unitPickRadius } from './hittest';
 
-export type AimKind = 'relic' | 'sweep' | 'relaunch';
+export type AimKind = 'relic' | 'sweep' | 'relaunch' | 'contraband' | 'ability';
 type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
 
-/** The power being aimed: a relic in a slot (and which relic, to notice the slot changing), Sweep or Relaunch. */
+/** The power being aimed: a relic in a slot (and which relic, to notice the slot changing), Sweep, Relaunch, a piece of contraband or an ability. */
 export interface AimTarget {
   kind: AimKind;
   /** Relic slot (kind 'relic'). */
   slot: 0 | 1;
   /** Relic id (kind 'relic'), '' otherwise. */
   relic: string;
+  /** What your ship throws (kind 'contraband') or one of `units` does (kind 'ability'). */
+  ability?: AbilityDef;
+  /** The selected units that can do it. */
+  units?: readonly number[];
 }
 
 /** What the reticle shows this frame (recomputed by the controller, read by the renderer and the HUD). */
@@ -37,12 +46,14 @@ export interface AimPreview {
   blocked: string;
   /** Why this spot isn't a valid target ('' = it is). */
   reason: string;
-  /** Cloak Field: the own structures it would hide. */
+  /** The unit or building the ability takes: x and y are its middle then (0 = none). */
+  target: number;
+  /** What it works on there: the structures a Cloak Field would hide, whom a Grapple would catch, the target. */
   hits: number[];
 }
 
 export interface AimState extends AimTarget {
-  /** Touch: the reticle placed by a tap (world px); null = it follows the cursor (mouse). */
+  /** Touch: where the reticle was put (world px, NaN = nowhere yet); null = it follows the cursor (mouse). */
   at: { x: number; y: number } | null;
   preview: AimPreview;
   /** client.now() of the last refused fire (the reticle and the aim strip flash), 0 = none. */
@@ -58,10 +69,18 @@ export interface AimWorld {
   readonly fog: Uint8Array | null;
   readonly me: number;
   relation(owner: number): Relation;
+  now(): number;
+  /** Where a unit shows at that time (world px). */
+  interpolatedPos(id: number, now: number): { x: number; y: number } | null;
+  /** Your ship. */
+  commander(): UnitView | undefined;
 }
 
 /** A refused fire flashes the reticle and the aim strip this long (ms). */
 export const DENIED_FLASH_MS = 450;
+
+/** How far beside a target the pointer may be to mean it (CSS px): a finger is less exact than a mouse. */
+export const AIM_SLOP_CSS = { mouse: 24, touch: 40 } as const;
 
 /** The refused-fire flash is lit at `now` (it blinks every 75 ms for DENIED_FLASH_MS). */
 export function deniedFlash(a: Pick<AimState, 'denied'>, now: number): boolean {
@@ -71,11 +90,11 @@ export function deniedFlash(a: Pick<AimState, 'denied'>, now: number): boolean {
 }
 
 export function emptyPreview(): AimPreview {
-  return { has: false, x: 0, y: 0, tx: 0, ty: 0, ok: false, blocked: '', reason: '', hits: [] };
+  return { has: false, x: 0, y: 0, tx: 0, ty: 0, ok: false, blocked: '', reason: '', target: 0, hits: [] };
 }
 
 export function aimState(t: AimTarget, at: { x: number; y: number } | null = null): AimState {
-  return { kind: t.kind, slot: t.slot, relic: t.relic, at, preview: emptyPreview(), denied: 0, moving: false };
+  return { ...t, at, preview: emptyPreview(), denied: 0, moving: false };
 }
 
 // ------------------------------------------------------------------------------------------ shapes & words
@@ -85,7 +104,8 @@ export function aimFootprint(t: Pick<AimTarget, 'kind' | 'relic'>): boolean {
 }
 
 /** Effect radius in tiles drawn around a point target (0 for footprints). The Gold Seeder's 16-tile vein ≈ r 2. */
-export function aimRadius(t: Pick<AimTarget, 'kind' | 'relic'>): number {
+export function aimRadius(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>): number {
+  if (t.ability) return (t.ability.params.radius as number | undefined) ?? 0;
   if (t.kind === 'sweep') return UPGRADES.sweep.radius;
   if (t.kind !== 'relic') return 0;
   switch (t.relic) {
@@ -101,14 +121,31 @@ export function aimRadius(t: Pick<AimTarget, 'kind' | 'relic'>): number {
 }
 
 /** The aim strip's title. `moving`: a Relaunch is under way and this picks its new landing spot. */
-export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic'>, moving = false): string {
+export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>, moving = false): string {
+  if (t.ability) return (t.ability.name ?? t.ability.id).toUpperCase();
   if (t.kind === 'sweep') return 'SWEEP';
   if (t.kind === 'relaunch') return moving ? 'MOVE THE LANDING' : 'CORE RELAUNCH';
   return (relicDef(t.relic)?.name ?? t.relic).toUpperCase();
 }
 
+const NOUNS: Record<string, string> = { ground_vehicles: 'VEHICLE', ground_units: 'GROUND UNIT' };
+
+/** What an ability is for: 'ENEMY VEHICLE', 'ENEMY REFINERY, EXCHANGE OR CORE'. */
+function quarry(a: AbilityDef): string {
+  const nouns = (a.on ?? []).map((cls) => {
+    const id = cls.replace(/^(role|id):/, '');
+    return NOUNS[cls] ?? (hasStructureDef(id) ? structureDef(id) : unitDef(id)).name.toUpperCase();
+  });
+  const last = nouns.pop();
+  return `${a.hostile ? 'ENEMY ' : ''}${nouns.length ? `${nouns.join(', ')} OR ` : ''}${last}`;
+}
+
 /** What to pick, under the title. */
-export function aimHint(t: Pick<AimTarget, 'kind' | 'relic'>): string {
+export function aimHint(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>): string {
+  if (t.ability) {
+    if (!t.ability.on) return `PICK A SPOT${t.kind === 'contraband' ? ' NEAR YOUR SHIP' : ''}`;
+    return t.ability.targeting === 'point' ? `PICK ${quarry(t.ability)}S` : `PICK AN ${quarry(t.ability)}`;
+  }
   if (t.kind === 'sweep') return 'PICK AN EXPLORED SPOT TO REVEAL';
   if (aimFootprint(t)) return `PICK EXPLORED GROUND ${RELAUNCH.minDistFromEnemyCore}+ TILES FROM ENEMY CORES`;
   switch (t.relic) {
@@ -158,8 +195,14 @@ export function aimStatus(a: AimState, v: AimPlayer | null = null): { text: stri
   return { text: aimEffect(a, v), tone: 'good' };
 }
 
+/** What an ability does in a few words (data/types.ts `brief`). */
+export function abilityBrief(a: AbilityDef): string {
+  return (a.brief ?? a.desc ?? '').replace(/\{(\w+)\}/g, (_, k: string) => a.params[k].toLocaleString('en-US')).toUpperCase();
+}
+
 /** What the aimed power does at a valid spot. */
-export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'preview'>, v: AimPlayer | null = null): string {
+export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'ability' | 'preview'>, v: AimPlayer | null = null): string {
+  if (a.ability) return abilityBrief(a.ability);
   if (a.kind === 'sweep') return `REVEALS RADIUS ${UPGRADES.sweep.radius} FOR ${UPGRADES.sweep.durationSec}S`;
   const flight = RELAUNCH.flightSec;
   if (a.kind === 'relaunch') {
@@ -260,6 +303,12 @@ export function aimBlocked(w: AimWorld, t: AimTarget): string {
   if (t.kind === 'sweep') return sweepBlocked(v, w.me);
   if (t.kind === 'relaunch') return relaunchBlockedView(v, w.info);
   if (!v.you.alive) return 'ELIMINATED';
+  if (t.ability) {
+    if (t.kind === 'contraband' && v.you.commanderRespawnTick >= 0) return 'YOUR SHIP IS DOWN';
+    if (t.ability.hostile && v.phase !== 'live') return 'WEAPONS FREE FIRST';
+    const { ready, wait } = abilityReady(v, t.ability.id, t.units ?? []);
+    return t.kind === 'ability' && !ready ? `READY IN ${clock(wait / TICK_RATE)}` : '';
+  }
   if (t.relic === 'emergency_thrusters') return relaunchBlockedView(v, w.info, true);
   return '';
 }
@@ -377,6 +426,103 @@ export function cloakHits(w: AimWorld, x: number, y: number, r: number, out: num
   return out;
 }
 
+/** Is this unit or building something the ability is for? (The sim's abilitySuits, as far as the view tells.) */
+function suits(w: AimWorld, a: AbilityDef, kind: 'unit' | 'structure', id: string, owner: number): boolean {
+  if (a.hostile && w.relation(owner) !== 'enemy') return false;
+  if (!(kind === 'unit' ? hasUnitDef(id) : hasStructureDef(id))) return false;
+  const def = kind === 'unit' ? unitDef(id) : structureDef(id);
+  return !a.on || a.on.some((cls) => inClass(kind, def, cls));
+}
+
+/** A unit or building near the reticle: its middle (world px), and how far it is from the ship (tiles, to its edge). */
+interface Near {
+  id: number;
+  x: number;
+  y: number;
+  far: number;
+  flags: number;
+}
+
+/**
+ * The unit or building the ability is for that is nearest to a point (world px), if its edge is within `slop` of it.
+ * Buildings may be ones you only remember (D-BEHAV-14).
+ */
+export function aimedAt(w: AimWorld, a: AbilityDef, x: number, y: number, slop: number): Near | null {
+  const v = w.view!;
+  const ship = w.commander();
+  const sx = ship ? ship.x / SUB_PER_PX : NaN;
+  const sy = ship ? ship.y / SUB_PER_PX : NaN;
+  let best: Near | null = null;
+  let bestGap = slop;
+  let bestMid = Infinity;
+  const look = (gap: number, mid: number): boolean => {
+    if (gap > bestGap || (gap === bestGap && mid >= bestMid)) return false;
+    bestGap = gap;
+    bestMid = mid;
+    return true;
+  };
+  if (a.targeting !== 'structure') {
+    for (const u of v.units) {
+      if (u.flags & UF.INSIDE || !suits(w, a, 'unit', u.def, u.owner)) continue;
+      const p = w.interpolatedPos(u.id, w.now());
+      if (!p) continue;
+      const mid = Math.hypot(p.x - x, p.y - y);
+      if (look(Math.max(0, mid - unitPickRadius(u.def)), mid)) {
+        best = { id: u.id, x: p.x, y: p.y, far: Math.hypot(u.x / SUB_PER_PX - sx, u.y / SUB_PER_PX - sy) / PX_PER_TILE, flags: u.flags };
+      }
+    }
+    return best;
+  }
+  for (const s of [...v.structures, ...v.ghosts]) {
+    if (s.state !== 'active' || !suits(w, a, 'structure', s.def, s.owner)) continue;
+    const x0 = s.tx * PX_PER_TILE;
+    const y0 = s.ty * PX_PER_TILE;
+    const w0 = s.w * PX_PER_TILE;
+    const h0 = s.h * PX_PER_TILE;
+    const edge = (px: number, py: number) => Math.hypot(Math.max(x0 - px, 0, px - x0 - w0), Math.max(y0 - py, 0, py - y0 - h0));
+    const cx = x0 + w0 / 2;
+    const cy = y0 + h0 / 2;
+    if (look(edge(x, y), Math.hypot(cx - x, cy - y))) best = { id: s.id, x: cx, y: cy, far: edge(sx, sy) / PX_PER_TILE, flags: 0 };
+  }
+  return best;
+}
+
+/** Whom a Grapple would catch (sim/factions/plunder.ts): the nearest to the spot that aren't too big or dug in. */
+function caught(w: AimWorld, a: AbilityDef, x: number, y: number, out: number[]): void {
+  const R = aimRadius({ kind: 'ability', relic: '', ability: a }) * PX_PER_TILE;
+  const near: { id: number; d: number }[] = [];
+  for (const u of w.view!.units) {
+    if (u.flags & (UF.INSIDE | UF.DEPLOYED | UF.BURROWED) || !suits(w, a, 'unit', u.def, u.owner) || moveInfo(u.def).large) continue;
+    const d = Math.hypot(u.x / SUB_PER_PX - x, u.y / SUB_PER_PX - y);
+    if (d <= R) near.push({ id: u.id, d });
+  }
+  near.sort((p, q) => p.d - q.d || p.id - q.id);
+  for (const { id } of near.slice(0, a.params.targets as number)) out.push(id);
+}
+
+/** Why an ability can't go where the preview is, or ''; a target it takes draws the preview to it. */
+function abilityReason(w: AimWorld, t: AimTarget, slop: number, p: AimPreview): string {
+  const a = t.ability!;
+  if (p.tx < 0 || p.ty < 0 || p.tx >= w.info!.mapW || p.ty >= w.info!.mapH) return 'OFF THE MAP';
+  if (a.targeting === 'point') {
+    if (a.on) {
+      caught(w, a, p.x, p.y, p.hits);
+      if (!p.hits.length) return `NO ${quarry(a)} HERE`;
+    }
+    const ship = t.kind === 'contraband' ? w.commander() : undefined;
+    return ship && Math.hypot(ship.x / SUB_PER_PX - p.x, ship.y / SUB_PER_PX - p.y) > a.range! * PX_PER_TILE ? 'TOO FAR FROM YOUR SHIP' : '';
+  }
+  const e = aimedAt(w, a, p.x, p.y, slop);
+  if (!e) return `NO ${quarry(a)} HERE`;
+  p.x = Math.round(e.x);
+  p.y = Math.round(e.y);
+  p.target = e.id;
+  p.hits.push(e.id);
+  if (t.kind !== 'contraband') return ''; // your units go there
+  if (e.far > a.range!) return 'TOO FAR FROM YOUR SHIP';
+  return a.id === 'sticky_mine' && e.flags & UF.MINED ? 'IT HAS A MINE ALREADY' : '';
+}
+
 /** Why a point (world px) isn't a valid target for a point power, or '' (the sim's rules, §13.3 / §9.2). */
 export function pointReason(w: AimWorld, t: AimTarget, x: number, y: number, hits: number[] = []): string {
   hits.length = 0;
@@ -406,10 +552,11 @@ export function pointReason(w: AimWorld, t: AimTarget, x: number, y: number, hit
 
 /**
  * Fill `out` for the power aimed at world point (wx, wy): snapped position, availability and spot validity.
- * `has` false (nothing to aim at) when the point is NaN.
+ * `has` false (nothing to aim at) when the point is NaN. An ability takes a target no more than `slop` world px away.
  */
-export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out: AimPreview = emptyPreview()): AimPreview {
+export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out: AimPreview = emptyPreview(), slop = 0): AimPreview {
   out.hits.length = 0;
+  out.target = 0;
   out.blocked = aimBlocked(w, t);
   if (Number.isNaN(wx) || Number.isNaN(wy) || !w.info || !w.view) {
     out.has = false;
@@ -432,7 +579,7 @@ export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out:
     out.y = Math.round(wy);
     out.tx = Math.floor(wx / PX_PER_TILE);
     out.ty = Math.floor(wy / PX_PER_TILE);
-    out.reason = pointReason(w, t, out.x, out.y, out.hits);
+    out.reason = t.ability ? abilityReason(w, t, slop, out) : pointReason(w, t, out.x, out.y, out.hits);
   }
   out.ok = !out.blocked && !out.reason;
   return out;

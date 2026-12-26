@@ -234,10 +234,11 @@ export abstract class TouchScheme {
     this.longPressEndOther();
   }
 
-  /** Aim mode takes every tap: the reticle goes there (true). */
+  /** Aim mode takes every tap (true): an ability or contraband goes there (D-CLIENT-51), else the reticle does. */
   protected aimTap(wx: number, wy: number): boolean {
-    if (this.ctx.st.mode !== 'aim') return false;
-    this.ctx.emit({ t: 'AimAt', x: wx, y: wy });
+    const { mode, aim } = this.ctx.st;
+    if (mode !== 'aim') return false;
+    this.ctx.emit({ t: aim?.ability ? 'AimFire' : 'AimAt', x: wx, y: wy });
     return true;
   }
 

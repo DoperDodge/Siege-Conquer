@@ -8,6 +8,7 @@
 // chords are left to the OS and browser; auto-repeat never re-fires an action; WASD is ignored while
 // Ctrl or Alt is held (so Ctrl+A selects the army instead of flying); Shift boosts only while flying.
 import type { SidebarTab } from '@fallpoint/shared';
+import { heldContraband } from '../game/abilities';
 import { selectionHasCargo } from '../game/actions';
 import { ZONE_NAMES } from '../game/br';
 import { orbitPhase } from '../game/drop';
@@ -271,6 +272,13 @@ export class KeyboardAdapter {
       case 'relic_2':
         // Point relics aim first (the reticle follows the cursor); the same key again fires at it (D-CLIENT-29).
         return emit({ t: 'Relic', slot: a === 'relic_1' ? 0 : 1 });
+      case 'contraband_1':
+      case 'contraband_2': {
+        const view = this.ctx.client.view;
+        const kind = view && heldContraband(view.you)[a === 'contraband_1' ? 0 : 1];
+        if (kind) emit({ t: 'Contraband', item: kind.def.id });
+        return;
+      }
       case 'camera_follow':
         return emit({ t: 'CameraFollow' });
       case 'snap_commander':

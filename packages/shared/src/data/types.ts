@@ -106,6 +106,8 @@ export interface AbilityDef {
   /** EXT: display name / description for the UI. */
   name?: string;
   desc?: string;
+  /** EXT: what it does in a few words, for whoever is aiming it; `{x}` stands for the parameter of that name. */
+  brief?: string;
   /** EXT: hurts or hampers enemies: can't be used during the Grace Period, or on friends (§15). */
   hostile?: boolean;
   /** EXT: what it works on, any of these classes (data/classes.ts); without it, on whatever `targeting` says. */

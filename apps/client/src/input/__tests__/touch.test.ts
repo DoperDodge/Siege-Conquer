@@ -581,6 +581,25 @@ describe('Apple Pencil (§17.3)', () => {
 
 describe('aim mode (relics, Sweep, Relaunch: D-CLIENT-29)', () => {
   for (const layout of ['tablet', 'phone'] as const) {
+    it(`${layout}: contraband and abilities go where you tap next, a long-press only puts the reticle there (D-CLIENT-51)`, () => {
+      const t = rig({ layout });
+      t.client.view!.you.contraband = ['smoke_bomb'];
+      t.client.intents.emit({ t: 'Contraband', item: 'smoke_bomb' });
+      t.take();
+      const r = t.tile(14, 12);
+      t.down(1, r.x, r.y);
+      t.wait(t.st.settings.longPressMs + 50);
+      t.up(1, r.x, r.y);
+      expect(t.take()).toEqual([{ t: 'AimAt', ...t.world(r.x, r.y) }]);
+      expect(t.st.mode).toBe('aim');
+      t.wait(500);
+      const q = t.tile(16, 12);
+      t.tap(q.x, q.y);
+      expect(t.take()).toEqual([{ t: 'AimFire', ...t.world(q.x, q.y) }]);
+      expect(t.transport.sent.filter((c) => c.t === 'contraband')).toMatchObject([{ item: 'smoke_bomb' }]);
+      expect(t.st.mode).toBe('normal');
+    });
+
     it(`${layout}: a tap or long-press puts the reticle down, a drag from it carries it, other drags pan, two fingers cancel`, () => {
       const t = rig({ layout });
       t.client.view!.you.relics = ['orbital_strike'];

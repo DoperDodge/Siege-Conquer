@@ -6,7 +6,7 @@ import type { PrivateState } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { fallen, setup as inputSetup } from '../../input/__tests__/helpers';
 import { DEFAULT_SETTINGS, mergeSettings } from '../settings';
-import { lacking, tradeOffer, type TradeStock } from '../trade';
+import { contrabandOffer, fenceOffer, lacking, sellsContraband, tradeOffer, type ShopStock, type TradeStock } from '../trade';
 
 const PRICES: PrivateState['trade'] = { at: 'exchange', sell: { copper: 600, sand: 300, aetherite: 15_000 }, buy: { copper: 1500, sand: 750 } };
 
@@ -56,6 +56,34 @@ describe('what the Exchange offers for a material', () => {
     expect(tradeOffer(s, 'aetherite', true, 10)).toEqual({ units: 0, cash: 0, ok: false, why: 'NOT SOLD' });
     for (const buy of [false, true]) expect(tradeOffer(s, 'water', buy, 10)).toEqual({ units: 0, cash: 0, ok: false, why: 'NO TRADE' });
     expect(tradeOffer(stock({ copper: 50 }, 1000, { trade: null }), 'copper', false, 10)).toMatchObject({ ok: false });
+  });
+});
+
+const MARKET: PrivateState['trade'] = { at: 'black_market', sell: PRICES!.sell, buy: PRICES!.buy };
+
+describe('what a Black Market does on the side (§15.1, D-CLIENT-52)', () => {
+  const shop = (o: Partial<ShopStock> = {}): ShopStock => ({ cash: 1_000_000, trade: MARKET, contraband: [], relics: [], ...o });
+
+  it('sells contraband as long as you can pay it and the hold has room', () => {
+    expect(contrabandOffer(shop(), 'smoke_bomb')).toEqual({ cash: 300, ok: true, why: '' });
+    expect(contrabandOffer(shop({ cash: 300_000 }), 'smoke_bomb').ok).toBe(true);
+    expect(contrabandOffer(shop({ cash: 299_999 }), 'smoke_bomb')).toEqual({ cash: 300, ok: false, why: '' });
+    expect(contrabandOffer(shop({ contraband: ['informant', 'smoke_bomb'] }), 'sticky_mine').ok).toBe(true);
+    expect(contrabandOffer(shop({ contraband: ['informant', 'smoke_bomb', 'smoke_bomb'] }), 'sticky_mine')).toEqual({ cash: 400, ok: false, why: 'HOLD FULL' });
+  });
+
+  it('pays the same for any relic you hold', () => {
+    const s = shop({ relics: ['cloak_field'] });
+    expect(fenceOffer(s, 0)).toEqual({ relic: 'cloak_field', cash: 2000, ok: true });
+    expect(fenceOffer(s, 1)).toEqual({ relic: '', cash: 2000, ok: false });
+  });
+
+  it('an Exchange does neither', () => {
+    for (const trade of [PRICES, null]) {
+      const s = shop({ trade, relics: ['cloak_field'] });
+      expect([sellsContraband(s), contrabandOffer(s, 'smoke_bomb').ok, fenceOffer(s, 0).ok]).toEqual([false, false, false]);
+    }
+    expect(sellsContraband(shop())).toBe(true);
   });
 });
 
@@ -157,6 +185,42 @@ describe('controller: the trade window', () => {
     expect(st.trade).toEqual({ material: 'steel' });
     emit({ t: 'Trade', open: false });
     expect(st.trade).toBeNull();
+  });
+
+  it('has a second desk where they deal in contraband, and comes back to that one too', () => {
+    const { st, emit, client } = rig();
+    emit({ t: 'Trade', shop: true });
+    expect(st.trade).toBeNull(); // not at an Exchange
+    emit({ t: 'Trade' });
+    emit({ t: 'Trade', shop: true });
+    expect(st.trade).toEqual({ material: 'copper' });
+    client.view!.you.trade = MARKET;
+    emit({ t: 'Trade', shop: true });
+    expect(st.trade).toEqual({ material: 'copper', shop: true });
+    emit({ t: 'Trade' });
+    expect(st.trade).toBeNull();
+    emit({ t: 'Trade' });
+    expect(st.trade).toEqual({ material: 'copper', shop: true });
+    emit({ t: 'Trade', material: 'steel' });
+    expect(st.trade).toEqual({ material: 'steel' });
+    emit({ t: 'Trade', open: false });
+    emit({ t: 'Trade' });
+    expect(st.trade).toEqual({ material: 'steel' });
+  });
+
+  it('buys contraband and sells relics, if that goes through', () => {
+    const { emit, sent, client } = rig();
+    const { you } = client.view!;
+    Object.assign(you, { trade: MARKET, relics: ['cloak_field'], cash: 500_000 });
+    emit({ t: 'BuyContraband', item: 'sticky_mine' });
+    emit({ t: 'BuyContraband', item: 'informant' }); // $1,500
+    emit({ t: 'Fence', slot: 1 });
+    emit({ t: 'Fence', slot: 0 });
+    expect(sent()).toEqual([{ t: 'contraband_buy', item: 'sticky_mine' }, { t: 'fence', slot: 0 }]);
+    you.trade = PRICES;
+    emit({ t: 'BuyContraband', item: 'sticky_mine' });
+    emit({ t: 'Fence', slot: 0 });
+    expect(sent().length).toBe(2);
   });
 
   it('trades what the button says, and nothing that cannot go through', () => {

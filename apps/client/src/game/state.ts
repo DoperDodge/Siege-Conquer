@@ -172,8 +172,8 @@ export interface ClientState {
   aim: AimState | null;
   /** Signal Scrambler (§13.3): the player picker is open for this relic slot, else null. */
   picker: { slot: 0 | 1; relic: string } | null;
-  /** The trade window (§8.8, hud/trade.ts) is open on this material, else null. */
-  trade: { material: MaterialId } | null;
+  /** The trade window (§8.8, hud/trade.ts) is open on this material, or on the contraband desk; else null. */
+  trade: { material: MaterialId; shop?: boolean } | null;
   overlays: { grid: boolean; tactical: boolean; ranges: boolean; scoreboard: boolean };
   alerts: AlertEntry[];
   /** Index into `alerts` for repeated Backspace presses (−1 = newest next). */

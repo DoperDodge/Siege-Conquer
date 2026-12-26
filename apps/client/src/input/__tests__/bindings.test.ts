@@ -39,7 +39,8 @@ describe('default tables', () => {
     for (const [a, chord] of Object.entries(rows)) expect(b[a as ActionId][0], a).toBe(chord);
     expect(b.boost).toEqual(['ShiftLeft', 'ShiftRight']);
     expect(b.attack_move).toEqual(['', '']); // Ctrl+RMB in the Commander preset
-    for (const preset of ['commander', 'classic'] as const) expect(DEFAULT_BINDINGS[preset].trade[0]).toBe('KeyI'); // not in the plan's table (D-CLIENT-48)
+    // Not in the plan's table: D-CLIENT-48, D-CLIENT-51.
+    for (const preset of ['commander', 'classic'] as const) expect(DEFAULT_BINDINGS[preset]).toMatchObject({ trade: ['KeyI', ''], contraband_1: ['KeyL', ''], contraband_2: ['Shift+KeyL', ''] });
   });
 
   it('Classic preset: no piloting, A = attack-move, S = stop, no B prefix, WASD free for optional panning', () => {

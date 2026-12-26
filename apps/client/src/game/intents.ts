@@ -78,17 +78,23 @@ export type Intent =
   | { t: 'Config'; key: 'targeting'; ids?: number[]; value?: StructureView['targeting'] }
   /** Core tier upgrade ('core' / 'core_cancel') or research on its host structure (Sweep, Detection Suite...). */
   | { t: 'Upgrade'; upgrade: string; id?: number }
-  /** The trade window (§8.8): opened, shut or the other way round; with a material, open on that one. */
-  | { t: 'Trade'; open?: boolean; material?: MaterialId }
+  /** The trade window (§8.8): opened, shut or the other way round; with a material or `shop`, open on that desk. */
+  | { t: 'Trade'; open?: boolean; material?: MaterialId; shop?: boolean }
   /** Buy or sell this much of the material picked there (what doesn't go through now isn't sent). */
   | { t: 'Exchange'; buy: boolean; bundle: Bundle }
+  /** A Black Market's other business (§15.1): buy a piece of contraband, sell the relic in a slot. */
+  | { t: 'BuyContraband'; item: string }
+  | { t: 'Fence'; slot: 0 | 1 }
   /** Pause/resume building (phone ⏸) or a production category. */
   | { t: 'QueuePause'; cat: QueueCategory | 'plans'; paused: boolean }
   // ---- commander (§7, §17.1, §17.4) -----------------------------------------------------------
   /** Fly vector, each axis −1..1 (WASD, joystick). Follow-camera flight is computed by the controller. */
   | { t: 'FlyVector'; x: number; y: number }
   | { t: 'Boost'; on: boolean }
-  /** Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units. */
+  /**
+   * Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units: with x/y they go out where
+   * they fit there, else (and always without) the next click or tap is the target (aim mode, D-CLIENT-51).
+   */
   | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number }
   /** Phone long-press: manual fire toward a point while held (null releases). */
   | { t: 'ManualFire'; x: number | null; y: number | null }
@@ -98,6 +104,8 @@ export type Intent =
    * With x/y (world px) or a player: fire at it.
    */
   | { t: 'Relic'; slot: 0 | 1; x?: number; y?: number; player?: number }
+  /** A piece of contraband in the hold (§15.1): used or aimed just like a relic. */
+  | { t: 'Contraband'; item: string; x?: number; y?: number }
   /** Comms Array Sweep (§9.2) / Core Relaunch (§13.8): enter aim mode, or fire at x/y (world px) when given. */
   | { t: 'Sweep'; x?: number; y?: number }
   | { t: 'Relaunch'; x?: number; y?: number }

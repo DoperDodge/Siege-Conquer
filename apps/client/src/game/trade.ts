@@ -1,6 +1,7 @@
-// Trading at the Exchange (§8.8, D-CLIENT-48): what the trade window offers for the material picked in it. Pure rules
-// over your view; the sim checks and clamps every trade again (sim/systems/economy.ts).
-import { MILLI, type Cost, type MaterialId } from '@fallpoint/shared';
+// Trading at the Exchange (§8.8, D-CLIENT-48): what the trade window offers for the material picked in it, and what a
+// Black Market does on the side (§15.1, D-CLIENT-52). Pure rules over your view; the sim checks and clamps every trade
+// again (sim/systems/economy.ts, sim/factions/contraband.ts).
+import { CONTRABAND_MAX_HELD, FENCE_PRICE, MILLI, contrabandDef, structureDef, type Cost, type MaterialId } from '@fallpoint/shared';
 import type { PrivateState } from '@fallpoint/shared/net/index';
 
 export const BUNDLES = [10, 100, 'max'] as const;
@@ -32,6 +33,26 @@ export function tradeOffer(you: TradeStock, material: MaterialId, buy: boolean, 
   else if (!ok) why = most > 0 ? '' : 'NONE';
   const milli = units * price;
   return { units, cash: buy ? Math.ceil(milli / MILLI) : Math.floor(milli / MILLI), ok, why };
+}
+
+export type ShopStock = Pick<PrivateState, 'cash' | 'trade' | 'contraband' | 'relics'>;
+
+/** Does the market you trade at deal in contraband, and buy relics? */
+export function sellsContraband(you: Pick<PrivateState, 'trade'>): boolean {
+  return !!you.trade && !!structureDef(you.trade.at).market?.contraband;
+}
+
+/** One piece of contraband: what it costs in $, and whether you can have it now (`why`: if it isn't the price). */
+export function contrabandOffer(you: ShopStock, id: string): { cash: number; ok: boolean; why: string } {
+  const cash = contrabandDef(id)!.price;
+  const full = you.contraband.length >= CONTRABAND_MAX_HELD;
+  return { cash, ok: sellsContraband(you) && !full && you.cash >= cash * MILLI, why: full ? 'HOLD FULL' : '' };
+}
+
+/** Fence the Goods: what the market gives for the relic in a slot. */
+export function fenceOffer(you: ShopStock, slot: 0 | 1): { relic: string; cash: number; ok: boolean } {
+  const relic = you.relics[slot] ?? '';
+  return { relic, cash: FENCE_PRICE, ok: relic !== '' && sellsContraband(you) };
 }
 
 /** What a price lacks in your stores (whole units). */
