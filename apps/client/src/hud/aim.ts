@@ -37,6 +37,8 @@ const CARD_BTN_H = 28;
 
 export const AIM_HELP_MOUSE = 'CLICK: FIRE   RMB / ESC: CANCEL';
 export const AIM_HELP_TOUCH = 'TAP OR DRAG THE MAP TO MOVE THE RETICLE';
+/** Abilities and contraband go off where you tap (D-CLIENT-51). */
+export const AIM_HELP_TAP = 'TAP THE MAP TO USE IT THERE';
 
 const toneInk = (t: AimTone): number => (t === 'bad' ? INK.bad : t === 'good' ? INK.good : INK.text);
 
@@ -222,7 +224,7 @@ export class AimBar {
     this.status.position.set(r.x + PAD, sy);
     const hy = sy + lines.length * BODY_LINE + 3;
     const helpRoom = Math.min(2, fit(hy));
-    this.help.setText(helpRoom > 0 ? wrapLines(AIM_HELP_TOUCH, iw, helpRoom).join('\n') : '', flash ? INK.white : INK.dim);
+    this.help.setText(helpRoom > 0 ? wrapLines(a.ability ? AIM_HELP_TAP : AIM_HELP_TOUCH, iw, helpRoom).join('\n') : '', flash ? INK.white : INK.dim);
     this.help.position.set(r.x + PAD, hy);
     // USE on the thumb's side: the outer half (right, or left when mirrored for left hands).
     const bw = Math.floor((r.w - 9) / 2);

@@ -13,16 +13,18 @@
 //  - Touch follow-camera flight gets a LOCK button that parks the ship (§17.3, state.shipLocked).
 //
 // Per-frame work is change-keyed: text is rebuilt only when the numbers behind it change.
-import { COMMANDER, TICK_RATE, factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type AbilityDef, type FactionId, type Stance } from '@fallpoint/shared';
+import { COMMANDER, CONTRABAND, TICK_RATE, hasStructureDef, relicDef, structureDef, type AbilityDef, type Stance } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { SF, STATUS_BITS, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
+import { heldContraband, selectedUnits, type HeldItem } from '../game/abilities';
 import { selectionActions, type SelAction } from '../game/actions';
+import { inReach, shipBlocked, signatureOf } from '../game/aim';
 import { cutOff } from '../game/drivers';
-import type { AbilitySlot } from '../game/intents';
 import { flightMode } from '../game/state';
+import { ABILITY_KEYS, HOLD_KEYS, abilityItems, abilityLabel, abilityTooltip, heldTooltip, showAbility, showHeld, type AbilityItem } from './abilities';
 import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
@@ -31,7 +33,7 @@ import { buildingNote, holdingsText } from './notes';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type TooltipSpec } from './regions';
 import { PixelText, fitSegments, fitWidth, textWidth, type TextSegment } from './text';
-import { STATUS_CHIPS, WIPE_STEPS, hudIcon, miniCameo, sharedIcon, wipeTexture } from './textures';
+import { STATUS_CHIPS, WIPE_STEPS, abilityIcon, hudIcon, miniCameo, sharedIcon, wipeTexture } from './textures';
 import { PanelBox, type Button } from './widgets';
 
 const STANCES: { id: Stance; icon: string; title: string }[] = [
@@ -40,7 +42,6 @@ const STANCES: { id: Stance; icon: string; title: string }[] = [
   { id: 'hold', icon: 'hold', title: 'HOLD POSITION' },
   { id: 'hold_fire', icon: 'hold_fire', title: 'HOLD FIRE' },
 ];
-const SLOTS: AbilitySlot[] = ['Z', 'X', 'C'];
 const NO_ACTIONS: SelAction[] = [];
 const STATES = ['plan', 'building', 'active', 'selling', 'packed'];
 
@@ -51,17 +52,6 @@ export function hpColor(frac: number): number {
 /** Point for HUD-button casts: the camera centre (world px). */
 export function aimPoint(ctx: HudCtx): { x: number; y: number } {
   return { x: ctx.st.camera.x, y: ctx.st.camera.y };
-}
-
-/** Number of own, selectable units in the selection (command card / phone compact card). */
-export function ownUnitsSelected(ctx: HudCtx): number {
-  const c = ctx.client;
-  let n = 0;
-  for (const id of ctx.st.selection) {
-    const u = c.units.get(id);
-    if (u && u.flags & UF.SELECTABLE) n++;
-  }
-  return n;
 }
 
 /**
@@ -167,8 +157,8 @@ export class MiniGrid {
           const i = this.indexAt(e.hx, e.hy);
           if (i >= 0) handlers.tap(i, e);
         },
-        tooltip: () => {
-          const i = this.indexAt(ctx.hover.x, ctx.hover.y);
+        tooltip: (at = ctx.hover) => {
+          const i = this.indexAt(at.x, at.y);
           return i >= 0 ? handlers.tooltip(i) : null;
         },
       }),
@@ -325,7 +315,10 @@ export class SelectionPanel {
   private ownAny = false;
   private ownUnits = 0;
   private readonly producerQueues: QueueView[] = [];
-  private readonly abilityDefs: (AbilityDef | null)[] = [null, null, null];
+  /** What the units can do on Z / X / C, what of it the buttons show, and which of them are out for that. */
+  private does: AbilityItem[] = [];
+  private doesShown: { does: AbilityItem[]; aimed: AbilityDef | undefined; on: boolean } | null = null;
+  private doesKey = '';
   private readonly infoKey = new Float64Array(8).fill(NaN);
   private readonly infoNext = new Float64Array(8);
   private infoNote = '';
@@ -349,17 +342,20 @@ export class SelectionPanel {
         tooltip: () => ({ title: `STANCE: ${s.title}` }),
       }),
     );
-    this.abilities = SLOTS.map((slot, i) =>
-      ctx.button(p, {
-        name: `ability-${slot}`,
-        label: slot,
-        tap: () => ctx.emit({ t: 'Ability', slot, ...aimPoint(ctx) }),
+    this.abilities = ABILITY_KEYS.map((key) => {
+      const item = () => this.does.find((a) => a.key === key);
+      return ctx.button(p, {
+        name: `ability-${key}`,
+        label: key,
+        icon: null,
+        hotkey: '',
+        tap: () => item() && ctx.emit({ t: 'Ability', slot: key }),
         tooltip: () => {
-          const a = this.abilityDefs[i];
-          return a ? { title: `${(a.name ?? a.id).toUpperCase()} (${slot})`, lines: [...(a.desc ? [{ text: a.desc }] : []), { text: `COOLDOWN ${a.cooldownSec}S`, color: INK.dim }] } : { title: `NO ABILITY (${slot})` };
+          const a = item();
+          return a ? abilityTooltip(a, ctx.client.view) : { title: `NO ABILITY (${key})` };
         },
-      }),
-    );
+      });
+    });
     this.orders = [
       ctx.button(p, { name: 'order-stop', label: 'V', tap: () => ctx.emit({ t: 'UnitOrder', order: 'stop' }), tooltip: () => ({ title: 'STOP (V)' }) }),
       ctx.button(p, { name: 'order-hold', label: 'H', tap: () => ctx.emit({ t: 'UnitOrder', order: 'hold' }), tooltip: () => ({ title: 'HOLD (H)' }) }),
@@ -477,7 +473,8 @@ export class SelectionPanel {
     this.status.view.position.set(this.ox + s.status.x, this.oy + s.status.y);
     this.hpBg.place(this.ox + s.hpBar.x, this.oy + s.hpBar.y, s.hpBar.w, s.hpBar.h);
     this.stances.forEach((b, i) => b.setRect(o(s.stances[i])));
-    this.abilities.forEach((b, i) => b.setRect(o(s.abilities[i])));
+    this.doesKey = '';
+    this.doesShown = null;
     this.orders.forEach((b, i) => b.setRect(o(s.orders[i])));
     this.unload.setRect(o(s.unload));
     this.detail.position.set(this.ox + s.detail.x, this.oy + s.detail.y);
@@ -512,7 +509,6 @@ export class SelectionPanel {
     out.length = 0;
     let n = 0;
     this.ownAny = false;
-    this.ownUnits = 0;
     for (const id of st.selection) {
       const u = c.units.get(id);
       const s = u ? undefined : c.structures.get(id);
@@ -525,10 +521,7 @@ export class SelectionPanel {
       e.hp = x.maxHp > 0 ? Math.max(0, Math.min(1, x.hp / x.maxHp)) : 1;
       e.isUnit = !!u;
       out.push(e);
-      if (x.owner === c.me) {
-        this.ownAny = true;
-        if (u && u.flags & UF.SELECTABLE) this.ownUnits++;
-      }
+      if (x.owner === c.me) this.ownAny = true;
     }
     orderSelection(out);
     if (out.length === 1) {
@@ -536,16 +529,8 @@ export class SelectionPanel {
       this.singleIsUnit = out[0].isUnit;
     } else this.single = null;
     this.mode = out.length === 0 ? 'none' : out.length === 1 ? 'single' : 'group';
-    // Abilities of the selected own units: first unit with an ability per slot (controller groups by id).
-    for (let i = 0; i < 3; i++) this.abilityDefs[i] = null;
-    for (const e of out) {
-      const u = e.isUnit ? c.units.get(e.id) : undefined;
-      if (!u || !(u.flags & UF.SELECTABLE) || !hasUnitDef(u.def)) continue;
-      for (const a of unitDef(u.def).abilities) {
-        const k = SLOTS.indexOf(a.hotkeySlot as AbilitySlot);
-        if (k >= 0 && !this.abilityDefs[k]) this.abilityDefs[k] = a;
-      }
-    }
+    this.ownUnits = selectedUnits(c).length;
+    this.does = abilityItems(c);
     this.acts = selectionActions(c, st.selection, this.acts);
   }
 
@@ -681,10 +666,7 @@ export class SelectionPanel {
     const single = this.mode === 'single';
     for (let i = 0; i < this.stances.length; i++) this.stances[i].setVisible(on && single);
     for (let i = 0; i < this.orders.length; i++) this.orders[i].setVisible(on);
-    for (let i = 0; i < this.abilities.length; i++) {
-      this.abilities[i].setVisible(on);
-      this.abilities[i].disabled = !this.abilityDefs[i];
-    }
+    this.updateAbilities(on);
     const touch = this.sel!.touchRow.length > 0;
     for (let i = 0; i < this.touchRow.length; i++) this.touchRow[i].setVisible(on && touch);
     const ua = on ? this.unloadAct() : undefined;
@@ -699,6 +681,44 @@ export class SelectionPanel {
     this.touchRow[0].active = st.mode === 'attack_move';
     this.touchRow[1].active = st.mode === 'force_fire';
     this.touchRow[2].active = st.queueToggle;
+  }
+
+  /** What they can do has the place of Z, X and C to itself; with nothing to do those are three letters, off. */
+  private updateAbilities(on: boolean): void {
+    const v = this.ctx.client.view!;
+    const aimed = this.ctx.st.aim?.ability;
+    const does = this.does;
+    const was = this.doesShown;
+    if (was && was.does === does && was.aimed === aimed && was.on === on) return;
+    this.doesShown = { does, aimed, on };
+    const key = does.map((a) => a.key).join('') || '-';
+    if (key !== this.doesKey) {
+      this.doesKey = key;
+      const r = this.sel!.abilities;
+      const shown = this.abilities.filter((_, i) => !does.length || does.some((a) => a.key === ABILITY_KEYS[i]));
+      const rects = rowRects(this.ox + r.x, this.oy + r.y, r.w, r.h, shown.length, 1);
+      shown.forEach((b, i) => b.setRect(rects[i]));
+    }
+    this.abilities.forEach((b, i) => {
+      const a = does.find((x) => x.key === ABILITY_KEYS[i]);
+      b.setVisible(on && (!!a || !does.length));
+      // Its letter in the corner takes 9 px, so does a badge. Three in the row have room for the letter alone.
+      const tight = !a || b.rect.w < 2 * 9 + 10;
+      b.setHotkey(tight ? '' : ABILITY_KEYS[i]);
+      if (!a) {
+        b.active = false;
+        b.disabled = true;
+        b.setBadge('');
+        b.setCooldown(0);
+        b.setIcon(null);
+        b.setLabel(ABILITY_KEYS[i]);
+        return;
+      }
+      const badge = showAbility(b, a, v, aimed);
+      const label = tight ? a.key : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 9);
+      b.setIcon(label ? null : abilityIcon(a.def.id));
+      b.setLabel(label);
+    });
   }
 
   /**
@@ -861,15 +881,18 @@ export class GroupStrip {
 }
 
 // ------------------------------------------------------------------------------------------ commander
-/** Commander Q / E (+ LOCK for touch follow-camera flight) and the two relic slots. */
+/**
+ * Commander Q / E (+ LOCK for touch follow-camera flight), the two relic slots and what is in the ship's hold (§15.1):
+ * a phone has a menu for those.
+ */
 export class CommanderBar {
   private readonly q: Button;
   private readonly e: Button;
   private readonly lock: Button | null;
   private readonly relics: Button[];
-  private sigTotal = 1;
-  private sigTargeting: AbilityDef['targeting'] = 'none';
-  private faction: FactionId | null = null;
+  private readonly hold: Button[];
+  private held: HeldItem[] = [];
+  private heldFrom: readonly string[] | null = null;
   private readonly badgeKey = new Int32Array(2).fill(-2);
 
   constructor(
@@ -883,7 +906,7 @@ export class CommanderBar {
       icon: sharedIcon('signature'),
       iconScale: s,
       hotkey: 'Q',
-      tap: () => ctx.emit({ t: 'Ability', slot: 'Q', ...(this.sigTargeting === 'point' ? aimPoint(ctx) : {}) }),
+      tap: () => ctx.emit({ t: 'Ability', slot: 'Q', ...(this.sig?.targeting === 'point' ? aimPoint(ctx) : {}) }),
       tooltip: () => this.sigTooltip(),
     });
     this.e = ctx.button(parent, {
@@ -928,20 +951,43 @@ export class CommanderBar {
           }),
         )
       : [];
+    this.hold = opts.relics
+      ? CONTRABAND.map((_, i) => {
+          const b = ctx.button(parent, {
+            name: `hold-${i}`,
+            icon: null,
+            iconScale: s,
+            hotkey: i ? '' : HOLD_KEYS[0],
+            tap: () => this.held[i] && ctx.emit({ t: 'Contraband', item: this.held[i].def.id }),
+            tooltip: () => heldTooltip(this.held[i], i, ctx.client.view),
+          });
+          b.setVisible(false);
+          return b;
+        })
+      : [];
+  }
+
+  private get sig(): AbilityDef | null {
+    return signatureOf(this.ctx.client.info, this.ctx.client.me);
   }
 
   private sigTooltip(): TooltipSpec {
-    const f = this.faction;
-    if (!f) return { title: 'SIGNATURE (Q)' };
-    const a = factionDef(f).commander.signature;
-    return { title: `${(a.name ?? a.id).toUpperCase()} (Q)`, lines: [...(a.desc ? [{ text: a.desc }] : []), { text: `COOLDOWN ${a.cooldownSec}S`, color: INK.dim }] };
+    const a = this.sig;
+    if (!a) return { title: 'SIGNATURE (Q)' };
+    const v = this.ctx.client.view;
+    const why = v ? shipBlocked(v, a) : '';
+    return {
+      title: `${(a.name ?? a.id).toUpperCase()} (Q)`,
+      lines: [...(a.desc ? [{ text: a.desc }] : []), { text: `COOLDOWN ${a.cooldownSec}S`, color: INK.dim }, ...(why ? [{ text: why, color: INK.bad }] : [])],
+    };
   }
 
-  layout(q: Rect, e: Rect, lock: Rect | null, relics: Rect[]): void {
+  layout(q: Rect, e: Rect, lock: Rect | null, relics: Rect[] = [], hold: Rect[] = []): void {
     this.q.setRect(q);
     this.e.setRect(e);
     if (this.lock && lock) this.lock.setRect(lock);
-    this.relics.forEach((b, i) => (relics[i] ? b.setRect(relics[i]) : b.setVisible(false)));
+    this.relics.forEach((b, i) => b.setRect(relics[i]));
+    this.hold.forEach((b, i) => b.setRect(hold[i]));
     this.badgeKey.fill(-2);
   }
 
@@ -950,18 +996,14 @@ export class CommanderBar {
     const v = c.view;
     if (!v) return;
     const you = v.you;
-    const faction = c.player(c.me)?.faction as FactionId | undefined;
-    if (faction && faction !== this.faction) {
-      this.faction = faction;
-      const sig = factionDef(faction).commander.signature;
-      this.sigTotal = Math.max(1, sig.cooldownSec * TICK_RATE);
-      this.sigTargeting = sig.targeting;
-    }
+    const sig = this.sig;
     const dead = you.commanderRespawnTick >= 0 || !you.alive;
     const respawn = you.commanderRespawnTick >= 0 ? Math.max(0, Math.ceil((you.commanderRespawnTick - v.tick) / TICK_RATE)) : 0;
-    this.q.disabled = dead;
+    this.q.disabled = dead || (!!sig && shipBlocked(v, sig) !== '');
     this.e.disabled = dead;
-    this.q.setCooldown(dead ? 0 : cooldownFrac(you.abilities.signature, this.sigTotal));
+    // Lit while it goes on, and while pressing it would take something: what that is, it picks itself.
+    this.q.active = !!sig && (you.channel?.ability === sig.id || (sig.targeting === 'near' && !this.q.disabled && !you.abilities.signature && inReach(c, sig) > 0));
+    this.q.setCooldown(dead ? 0 : cooldownFrac(you.abilities.signature, (sig?.cooldownSec ?? 0) * TICK_RATE));
     this.e.setCooldown(dead ? 0 : cooldownFrac(you.abilities.flare, COMMANDER.flareCooldownSec * TICK_RATE));
     // Badges: seconds left (respawn countdown on Q while the commander is down).
     const qb = dead ? (respawn > 0 ? 1000 + respawn : -1) : you.abilities.signature > 0 ? Math.ceil(you.abilities.signature / TICK_RATE) : -1;
@@ -980,5 +1022,15 @@ export class CommanderBar {
       this.lock.active = this.ctx.st.shipLocked;
     }
     for (let i = 0; i < this.relics.length; i++) this.relics[i].disabled = !you.relics[i];
+    if (this.hold.length) this.updateHold(v);
+  }
+
+  private updateHold(v: ViewSnapshot): void {
+    if (v.you.contraband !== this.heldFrom) {
+      this.heldFrom = v.you.contraband;
+      this.held = heldContraband(v.you);
+      this.hold.forEach((b, i) => b.setVisible(i < this.held.length));
+    }
+    this.held.forEach((h, i) => showHeld(this.hold[i], h, v, this.ctx.st.aim?.ability));
   }
 }

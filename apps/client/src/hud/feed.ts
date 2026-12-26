@@ -286,7 +286,10 @@ export class AlertList {
         name: `alert-${slot}`,
         label: '',
         tap: () => this.jump(slot),
-        tooltip: () => ({ title: 'JUMP TO ALERT', lines: [{ text: 'Backspace: cycle through alerts.', color: INK.dim }] }),
+        tooltip: () => {
+          const a = this.alertAt(slot);
+          return a && alertHasPos(a) ? { title: 'JUMP TO ALERT', lines: [{ text: 'Backspace: cycle through alerts.', color: INK.dim }] } : null;
+        },
       });
       b.setVisible(false);
       this.buttons.push(b);

@@ -40,6 +40,8 @@ export class HudPointer {
     private readonly now: () => number,
     /** Any pointerdown on the canvas (HUD or not), before routing. */
     private readonly onAnyDown: () => void,
+    /** A finger was held where only a tooltip waits for that (HUD px). */
+    private readonly onRead: (r: Region, at: { x: number; y: number }) => void,
   ) {
     this.gesture = new Gesture({ longPressMs: st.settings.longPressMs, doubleTapMs: st.settings.doubleTapMs, dragThreshold: 6 });
     const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void) => {
@@ -102,7 +104,8 @@ export class HudPointer {
     this.lastX = h.x;
     this.lastY = h.y;
     this.ui.pressed = r;
-    r.press?.(this.fill(e, h.x, h.y));
+    const ev = this.fill(e, h.x, h.y);
+    r.press?.(ev);
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -162,17 +165,23 @@ export class HudPointer {
     this.ui.hover = r;
   }
 
-  /** Per frame: long-press detection (only for regions that handle it, so slow clicks still click). */
+  /**
+   * Per frame: long-press detection, only for regions that handle it, so slow clicks still click. A finger can't rest on
+   * a button without pressing it: held there it reads the tooltip instead.
+   */
   poll(now: number): void {
     const g = this.gesture;
     const r = g.region;
-    if (!r || !r.longPress) return;
+    if (!r) return;
+    const ev = this.ev;
+    const at = { x: this.lastX, y: this.lastY };
+    if (!r.longPress && !(ev.touch && r.tooltip?.(at))) return;
     if (!g.pollLong(now)) return;
     this.ui.pressed = null;
-    const ev = this.ev;
-    ev.hx = this.lastX;
-    ev.hy = this.lastY;
-    r.longPress(ev);
+    ev.hx = at.x;
+    ev.hy = at.y;
+    if (r.longPress) r.longPress(ev);
+    else this.onRead(r, at);
   }
 
   /** The hovered region's tooltip is due (desktop pointer resting on it). */

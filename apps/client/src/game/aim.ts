@@ -6,7 +6,7 @@
 // The client checks what it can see so a bad click keeps the relic and says why (the server re-checks everything
 // and answers "Unable to relaunch." / keeps the relic when it disagrees, D-BR-14). What the client can't know is
 // left to the server: enemy Cores it has never seen, structures built in the fog since it last looked.
-import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, SUB_PER_PX, TERRAIN, TICK_RATE, UPGRADES, hasStructureDef, hasUnitDef, relaunchDescending, relicDef, structureDef, structureRole, unitDef, type AbilityDef } from '@fallpoint/shared';
+import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, SUB_PER_PX, TERRAIN, TICK_RATE, UPGRADES, factionDef, hasStructureDef, hasUnitDef, relaunchDescending, relicDef, structureDef, structureRole, unitDef, type AbilityDef, type FactionId } from '@fallpoint/shared';
 import { inClass } from '@fallpoint/shared/data/classes';
 import { FOG_SHROUD, FOG_VISIBLE, SF, UF, type MatchInfo, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { moveInfo } from '@fallpoint/shared/sim/nav/info';
@@ -296,18 +296,44 @@ export function relaunchBlockedView(v: ViewSnapshot, info: MatchInfo | null, eme
   return '';
 }
 
+/** Why nobody of yours can do this right now, however long ago they last did, or ''. */
+export function abilityBlocked(v: ViewSnapshot, a: Pick<AbilityDef, 'hostile'>): string {
+  if (!v.you.alive) return 'ELIMINATED';
+  return a.hostile && v.phase !== 'live' ? 'WEAPONS FREE FIRST' : '';
+}
+
+/** The same for your ship. */
+export function shipBlocked(v: ViewSnapshot, a: Pick<AbilityDef, 'hostile'>): string {
+  return v.you.alive && v.you.commanderRespawnTick >= 0 ? 'YOUR SHIP IS DOWN' : abilityBlocked(v, a);
+}
+
+/** That player's signature (Q), which comes with the faction. */
+export function signatureOf(info: Pick<MatchInfo, 'players'> | null, pid: number): AbilityDef | null {
+  const p = info?.players[pid];
+  return p ? factionDef(p.faction as FactionId).commander.signature : null;
+}
+
+/** Why a press on Q does nothing now, or '': its button shows for itself that it recharges or is at it already. */
+export function signatureRefusal(w: AimWorld): string {
+  const v = w.view;
+  const a = signatureOf(w.info, w.me);
+  if (!v || !a) return '';
+  const blocked = shipBlocked(v, a);
+  if (blocked || a.targeting !== 'near' || v.you.abilities.signature > 0 || v.you.channel) return blocked;
+  return inReach(w, a) ? '' : 'NOTHING TO STEAL HERE';
+}
+
 /** Why the aimed power can't be used right now, or ''. A relic that left its slot ends the aim (controller). */
 export function aimBlocked(w: AimWorld, t: AimTarget): string {
   const v = w.view;
   if (!v) return 'NOT IN A MATCH';
   if (t.kind === 'sweep') return sweepBlocked(v, w.me);
   if (t.kind === 'relaunch') return relaunchBlockedView(v, w.info);
+  if (t.kind === 'contraband') return shipBlocked(v, t.ability!);
   if (!v.you.alive) return 'ELIMINATED';
   if (t.ability) {
-    if (t.kind === 'contraband' && v.you.commanderRespawnTick >= 0) return 'YOUR SHIP IS DOWN';
-    if (t.ability.hostile && v.phase !== 'live') return 'WEAPONS FREE FIRST';
     const { ready, wait } = abilityReady(v, t.ability.id, t.units ?? []);
-    return t.kind === 'ability' && !ready ? `READY IN ${clock(wait / TICK_RATE)}` : '';
+    return abilityBlocked(v, t.ability) || (ready ? '' : `READY IN ${clock(wait / TICK_RATE)}`);
   }
   if (t.relic === 'emergency_thrusters') return relaunchBlockedView(v, w.info, true);
   return '';
@@ -434,6 +460,13 @@ function suits(w: AimWorld, a: AbilityDef, kind: 'unit' | 'structure', id: strin
   return !a.on || a.on.some((cls) => inClass(kind, def, cls));
 }
 
+/** How far a point (world px) is from a building's edge, 0 inside. */
+function edgeGap(s: { tx: number; ty: number; w: number; h: number }, x: number, y: number): number {
+  const x0 = s.tx * PX_PER_TILE;
+  const y0 = s.ty * PX_PER_TILE;
+  return Math.hypot(Math.max(x0 - x, 0, x - x0 - s.w * PX_PER_TILE), Math.max(y0 - y, 0, y - y0 - s.h * PX_PER_TILE));
+}
+
 /** A unit or building near the reticle: its middle (world px), and how far it is from the ship (tiles, to its edge). */
 interface Near {
   id: number;
@@ -475,15 +508,29 @@ export function aimedAt(w: AimWorld, a: AbilityDef, x: number, y: number, slop: 
   }
   for (const s of [...v.structures, ...v.ghosts]) {
     if (s.state !== 'active' || !suits(w, a, 'structure', s.def, s.owner)) continue;
-    const x0 = s.tx * PX_PER_TILE;
-    const y0 = s.ty * PX_PER_TILE;
-    const w0 = s.w * PX_PER_TILE;
-    const h0 = s.h * PX_PER_TILE;
-    const edge = (px: number, py: number) => Math.hypot(Math.max(x0 - px, 0, px - x0 - w0), Math.max(y0 - py, 0, py - y0 - h0));
-    const cx = x0 + w0 / 2;
-    const cy = y0 + h0 / 2;
-    if (look(edge(x, y), Math.hypot(cx - x, cy - y))) best = { id: s.id, x: cx, y: cy, far: edge(sx, sy) / PX_PER_TILE, flags: 0 };
+    const cx = (s.tx + s.w / 2) * PX_PER_TILE;
+    const cy = (s.ty + s.h / 2) * PX_PER_TILE;
+    if (look(edgeGap(s, x, y), Math.hypot(cx - x, cy - y))) best = { id: s.id, x: cx, y: cy, far: edgeGap(s, sx, sy) / PX_PER_TILE, flags: 0 };
   }
+  return best;
+}
+
+/** What an ability that picks its target itself (Smash & Grab) would take from where your ship is: the nearest, 0 = nothing. */
+export function inReach(w: AimWorld, a: AbilityDef): number {
+  const v = w.view;
+  const ship = w.commander();
+  if (!v || !ship) return 0;
+  const x = ship.x / SUB_PER_PX;
+  const y = ship.y / SUB_PER_PX;
+  let best = 0;
+  let bestD = a.range! * PX_PER_TILE;
+  const look = (id: number, d: number) => {
+    if (d > bestD || (best && d === bestD)) return;
+    best = id;
+    bestD = d;
+  };
+  for (const s of v.structures) if (s.state === 'active' && suits(w, a, 'structure', s.def, s.owner)) look(s.id, edgeGap(s, x, y));
+  for (const u of v.units) if (!(u.flags & UF.INSIDE) && suits(w, a, 'unit', u.def, u.owner)) look(u.id, Math.hypot(u.x / SUB_PER_PX - x, u.y / SUB_PER_PX - y));
   return best;
 }
 

@@ -207,8 +207,8 @@ export interface SelectionLayout {
   groupCount: { x: number; y: number };
   /** Producer structure: its category queue as mini-icons. */
   queue: GridSpec;
-  /** Command row: [Z][X][C] abilities, then [V][H][G][P] (stop, hold, guard, patrol), then UNLOAD (U) for loaded transports. */
-  abilities: Rect[];
+  /** Command row: the abilities (Z, X, C) share a place, then [V][H][G][P] (stop, hold, guard, patrol), then UNLOAD (U) for loaded transports. */
+  abilities: Rect;
   orders: Rect[];
   unload: Rect;
   /** Structure buttons in the same row (Repair, Sell, Primary, Pause, then its actions: D-CLIENT-30), laid out per structure. */
@@ -228,8 +228,8 @@ export function selectionLayout(touch: boolean): SelectionLayout {
   const rowH = touch ? 15 : 13;
   const rowY = 48;
   const bw = touch ? 20 : 18;
-  const abilities = [0, 1, 2].map((i) => rect(3 + i * (bw + 1), rowY, bw, rowH));
   const ox = 3 + 3 * (bw + 1) + 4;
+  const abilities = rect(3, rowY, ox - 2 - 3, rowH);
   const orders = [0, 1, 2, 3].map((i) => rect(ox + i * (bw + 1), rowY, bw, rowH));
   const stances = [0, 1, 2, 3].map((i) => rect(w - 3 - (4 - i) * 15 + 1, 3, 14, 14));
   const ux = ox + 4 * (bw + 1) + 3;
@@ -398,6 +398,8 @@ export interface DesktopLayout {
   relics: Rect[];
   /** Ship lock for follow-camera flight (§17.3), tablets only. */
   lock: Rect | null;
+  /** What the ship carries (contraband, §15.1), up to three kinds: beside those buttons, or on top of them all. */
+  hold: Rect[];
   /**
    * Aim strip (D-CLIENT-29): the most room it may take, above the commander / relic buttons (a narrow view: above the
    * control groups, where the chat makes way); it grows up from the bottom.
@@ -551,18 +553,22 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
   const bs = touch ? 28 : 22;
   const cx = selection.x + selection.w + 4;
   const cy = H - 2 - bs;
-  const pair = (x: number, y: number) => [rect(x, y, bs, bs), rect(x + bs + 2, y, bs, bs)];
+  const row = (n: number, x: number, y: number) => Array.from({ length: n }, (_, i) => rect(x + i * (bs + 2), y, bs, bs));
+  const pair = (x: number, y: number) => row(2, x, y);
   const pairW = 2 * (bs + 2) + 4;
   const cmdr = pair(cx, cy);
   // The relics beside them, then a tablet's ship lock. A small one upright has no room for all five: the relics go on top.
   const stacked = touch && cx + 2 * pairW + bs > viewW - 2;
   const relics = stacked ? pair(cx, cy - bs - 2) : pair(cx + pairW, cy);
   const lock = touch ? rect(cx + (stacked ? 1 : 2) * pairW, cy, bs, bs) : null;
+  const holdX = cx + 2 * pairW + (touch ? bs + 4 : 0);
+  const holdBeside = holdX + 3 * (bs + 2) - 2 <= viewW - 2;
+  const hold = holdBeside ? row(3, holdX, cy) : row(3, cx, cy - (stacked ? 2 : 1) * (bs + 2));
   const ch = touch ? 16 : 13;
   const controls = controlStrip(viewW - 2, 2, ch, touch ? 18 : 14, touch ? 20 : 16, touch ? 38 : 32);
   const listH = 4 + 13 * 9 + 2;
   const aimRoom = viewW - 4 - cx;
-  const aim = aimRoom >= AIM_MIN_W ? rect(cx, cy - 3 - AIM_MAX_H, Math.min(touch ? 260 : 240, aimRoom), AIM_MAX_H) : rect(2, groups[0].y - 3 - AIM_MAX_H, Math.min(260, viewW - 4), AIM_MAX_H);
+  const aim = holdBeside && aimRoom >= AIM_MIN_W ? rect(cx, cy - 3 - AIM_MAX_H, Math.min(touch ? 260 : 240, aimRoom), AIM_MAX_H) : rect(2, groups[0].y - 3 - AIM_MAX_H, Math.min(260, viewW - 4), AIM_MAX_H);
   return {
     kind,
     canvas,
@@ -583,6 +589,7 @@ export function desktopLayout(canvas: HudCanvas, kind: 'desktop' | 'tablet'): De
     cmdr,
     relics,
     lock,
+    hold,
     aim,
     materialsList: rect(sidebar.rect.x - 2 - 112, Math.min(sidebar.materials.y - 2, H - 2 - listH), 112, listH),
     popupArea: rect(8, 20, viewW - 16, H - 40),
@@ -672,6 +679,10 @@ const PHONE_INFO_H = 14;
 const PHONE_CARD_H = 30;
 /** The top row: MENU, the clock's panel (two lines of text), RELIC and the clock controls. */
 const PHONE_TOP_H = 22;
+/** The RELIC menu: wide enough for "EMERGENCY THRUSTERS", its rows as high as a finger needs them. */
+const RELIC_MENU_W = 132;
+const RELIC_ROW_H = 20;
+const relicMenuH = (rows: number) => rows * (RELIC_ROW_H + 2) + 4;
 /** The full map's button to the Tactical View: the width of its label. */
 const FULL_OPEN_W = 60;
 /** The command card's width with six full-size buttons, a transport's (see phoneCommandRect). */
@@ -849,7 +860,7 @@ function phoneMap(l: PhoneLayout): PhoneLayout {
     topW: colW - 8,
     topLines,
     relic: m(relic),
-    relicMenu: m(rect(2, relic.y + relic.h + 2, 104, 2 * 20 + 6)),
+    relicMenu: m(rect(2, relic.y + relic.h + 2, RELIC_MENU_W, relicMenuH(2))),
     controls: { pause: m(controls.pause), speeds: controls.speeds.map(m), menu: m(menu) },
     clusters,
     cash: m(cash),
@@ -884,7 +895,7 @@ function phoneLandscape(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
   const relic = rect(controls.pause.x - 6 - 44, 2, 44, PHONE_TOP_H);
   const clockX = menu.x + menu.w + 6;
   const listY = 2 + PHONE_TOP_H;
-  const relicMenu = rect(Math.min(relic.x - 30, W - 2 - 104), relic.y + relic.h + 2, 104, 2 * 20 + 6);
+  const relicMenu = rect(Math.min(relic.x - 30, W - 2 - RELIC_MENU_W), relic.y + relic.h + 2, RELIC_MENU_W, relicMenuH(2));
   // The full map takes the whole height (a 96×96 map gets 2 px per tile from 196 px); its close button is next to it.
   const fs = Math.max(64, Math.min(H, W - 2 * (PHONE_TOP_H + 4)));
   const fullMap = rect(Math.floor((W - fs) / 2), Math.floor((H - fs) / 2), fs, fs);
@@ -942,7 +953,7 @@ function phonePortrait(canvas: HudCanvas, mirrored: boolean): PhoneLayout {
   const minimap = rect(W - 2 - mm, 2, mm, mm);
   const menu = rect(2, 2, 34, PHONE_TOP_H);
   const relic = rect(menu.x + menu.w + 3, 2, 44, PHONE_TOP_H);
-  const relicMenu = rect(2, relic.y + relic.h + 2, 104, 2 * 20 + 6);
+  const relicMenu = rect(2, relic.y + relic.h + 2, RELIC_MENU_W, relicMenuH(2));
   const textY = 2 + PHONE_TOP_H + 2 + 3;
   const topLines = H >= 390 ? 3 : 2;
   const ctlY = textY + topLines * 9 + 3;
@@ -1010,14 +1021,20 @@ interface PhoneParts {
 }
 
 /**
- * The compact command card for `slots` buttons (D-CLIENT-30): a sixth (a transport's Unload) widens it, within the
- * structure card's area, so its buttons stay as wide as five get (at most PHONE_BTN − 4).
+ * The compact command card for `slots` buttons (D-CLIENT-30): more than five (what the units can do, a transport's
+ * Unload) widen it, within the structure card's area, so its buttons stay as wide as five get (at most PHONE_BTN − 4).
  */
 export function phoneCommandRect(l: PhoneLayout, slots: number): Rect {
   const c = l.command;
   const bw = Math.min(PHONE_BTN - 4, Math.floor((c.w - 6 - 4 * 2) / 5));
   const w = Math.min(l.cardArea.w, Math.max(c.w, slots * bw + (slots - 1) * 2 + 6));
   return { x: l.mirrored ? c.x + c.w - w : c.x, y: c.y, w, h: c.h };
+}
+
+/** The RELIC menu with `n` rows: the two slots, and under them what the ship carries (§15.1). */
+export function relicMenu(l: Pick<PhoneLayout, 'relicMenu'>, n: number): { rect: Rect; rows: Rect[] } {
+  const { x, y, w } = l.relicMenu;
+  return { rect: rect(x, y, w, relicMenuH(n)), rows: Array.from({ length: n }, (_, i) => rect(x + 3, y + 3 + i * (RELIC_ROW_H + 2), w - 6, RELIC_ROW_H)) };
 }
 
 /**

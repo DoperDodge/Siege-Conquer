@@ -7,8 +7,8 @@ import { PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, re
 import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
-import { abilityReady, buttonAbility, unitAbilities } from './abilities';
-import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, type AimPreview, type AimState, type AimTarget } from './aim';
+import { abilityReady, buttonAbility, unitAbilities, selectedUnits } from './abilities';
+import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
 import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
 import type { GameClient } from './client';
@@ -20,7 +20,7 @@ import type { Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
-import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, type ClientState, type MarkerEntry } from './state';
+import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, pushAlert, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
 import { contrabandOffer, fenceOffer, sellsContraband, tradeOffer } from './trade';
 
@@ -613,12 +613,7 @@ export class GameController {
   // ------------------------------------------------------------------------------------------ helpers
   /** Own selectable units in the selection (commander included only in the Classic preset or if alone). */
   selectedUnits(): UnitView[] {
-    const out: UnitView[] = [];
-    for (const id of this.st.selection) {
-      const u = this.client.units.get(id);
-      if (u && u.flags & UF.SELECTABLE) out.push(u);
-    }
-    return out;
+    return selectedUnits(this.client);
   }
 
   /** Loaded transports and garrisoned buildings among `ids` let their passengers out where they are (§11.9). */
@@ -1473,6 +1468,8 @@ export class GameController {
     const { x, y } = i;
     const at = x !== undefined && y !== undefined;
     if (i.slot === 'Q' || i.slot === 'E' || i.slot === 'T') {
+      const why = i.slot === 'Q' ? signatureRefusal(c) : '';
+      if (why) pushAlert(this.st, { kind: why, x: 0, y: 0, tick: c.view!.tick, time: c.now() });
       c.send({ t: 'cmdr_ability', slot: i.slot, x: at ? toSub(x) : undefined, y: at ? toSub(y) : undefined, target: i.target });
       return;
     }

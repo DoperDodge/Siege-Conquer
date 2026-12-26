@@ -10,32 +10,36 @@
 //   units are selected or command mode is on. Settings.leftHanded mirrors everything (layout.ts).
 //   Over the whole map (Tactical View, D-CLIENT-46; two fingers together, or TACTICAL beside the full map) the build
 //   panel and the minimap are away, and [×] leads back.
-import { relicDef } from '@fallpoint/shared';
+import { CONTRABAND, relicDef } from '@fallpoint/shared';
 import { P, paletteRGB } from '@fallpoint/shared/data/palette';
 import type { BuildableView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
+import { heldContraband, selectedUnits, type HeldItem } from '../game/abilities';
 import { selectionActions, type SelAction } from '../game/actions';
+import { ABILITY_KEYS, abilityItems, abilityTooltip, heldTooltip, showAbility, showHeld, type AbilityItem } from './abilities';
 import { StructCard, firstFit } from './actions';
 import { touchAiming } from './aim';
 import { CameoGrid, cameoGestures, costText, powerRowTexts } from './cameos';
 import { defName, type HudCtx } from './context';
-import { TABS, clampScroll, maxScroll, phoneCashTap, phoneClockRect, phoneCommandRect, phoneCountAt, rowRects, type PhoneLayout, type Rect } from './layout';
+import { TABS, clampScroll, maxScroll, phoneCashTap, phoneClockRect, phoneCommandRect, phoneCountAt, relicMenu, rowRects, type PhoneLayout, type Rect } from './layout';
 import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
 import { INK, STYLE, Solid, drawPanel } from './panel';
 import { Radar } from './radar';
 import { Region, Z_BUTTON, Z_POPUP, Z_POPUP_BUTTON } from './regions';
-import { CommanderBar, ownUnitsSelected, useRelic } from './selection';
+import { CommanderBar, useRelic } from './selection';
 import { TAB_NAMES } from './sidebar';
 import { fitWidth, PixelText, textWidth } from './text';
 import { ClockControls, TopText } from './topbar';
-import { ditherTexture, hudIcon, sharedIcon } from './textures';
+import { abilityIcon, ditherTexture, hudIcon, sharedIcon } from './textures';
 import { PanelBox, type Button } from './widgets';
 
 /** Compact power bar: segment pitch (3 px lit + 1 px gap). */
 const PSEG = 4;
 
 type Popup = 'none' | 'map' | 'relic';
+
+const NOTHING: readonly AbilityItem[] = [];
 
 export class PhoneHud {
   private readonly view = new Container();
@@ -98,20 +102,29 @@ export class PhoneHud {
   private okKey = -1;
   // ---- compact command card ----
   private readonly cardBg: PanelBox;
+  /** Five for any unit, one for each thing the selected ones can do (Z / X / C), and a transport's Unload. */
   private readonly cardButtons: Button[];
+  private readonly cardDoes: Button[];
+  private readonly cardUnload: Button;
   private readonly cardCount = new PixelText({ color: INK.white, shadow: P.ink });
   private cardKey = -1;
   /** Between the count and its word: a space, or a new line beside the card. */
   private cardGap = ' ';
   private readonly relicKeys: (string | null | undefined)[] = [undefined, undefined];
+  /** What the ship carries, by kind: rows of the RELIC menu, under the slots. */
+  private readonly holdRows: Button[];
+  private held: HeldItem[] = [];
+  private heldFrom: readonly string[] | null = null;
   // Own-unit count of the selection, recomputed only when the selection or the snapshot changes.
   private selFor: unknown = null;
   private selVersion = -1;
   private selUnits = 0;
-  /** The selected transports' Unload (D-CLIENT-30), recomputed with selUnits; the card gets a 6th button for it. */
+  /** What they can do, and the selected transports' Unload (D-CLIENT-30), recomputed with selUnits. */
+  private does: AbilityItem[] = [];
   private selActs: SelAction[] = [];
   private unloadAct: SelAction | null = null;
-  private cardSlots = -1;
+  /** Which buttons the card shows: 1 the five, 2 / 4 / 8 Z / X / C, 16 Unload. */
+  private cardShows = -1;
   private cardRect: Rect | null = null;
   private readonly structCard: StructCard;
 
@@ -196,16 +209,29 @@ export class PhoneHud {
       ctx.button(v, { name: 'card-queue', icon: icon('queue'), iconScale: 2, tap: () => ctx.emit({ t: 'QueueToggle' }) }),
       ctx.button(v, { name: 'card-stop', icon: sharedIcon('stop'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'stop' }) }),
       ctx.button(v, { name: 'card-hold', icon: sharedIcon('hold'), iconScale: 2, tap: () => ctx.emit({ t: 'UnitOrder', order: 'hold' }) }),
-      ctx.button(v, {
-        name: 'card-unload',
-        icon: icon('unload'),
-        iconScale: 2,
-        tap: () => {
-          const a = this.unloadAct;
-          if (a && !a.reason) ctx.emit(a.intent);
-        },
-      }),
     ];
+    this.cardDoes = ABILITY_KEYS.map((key) => {
+      const item = () => this.does.find((a) => a.key === key);
+      return ctx.button(v, {
+        name: `card-${key}`,
+        icon: null,
+        iconScale: 2,
+        tap: () => item() && ctx.emit({ t: 'Ability', slot: key }),
+        tooltip: () => {
+          const a = item();
+          return a ? abilityTooltip(a, ctx.client.view) : null;
+        },
+      });
+    });
+    this.cardUnload = ctx.button(v, {
+      name: 'card-unload',
+      icon: icon('unload'),
+      iconScale: 2,
+      tap: () => {
+        const a = this.unloadAct;
+        if (a && !a.reason) ctx.emit(a.intent);
+      },
+    });
     // Your structure's actions (Core upgrade, research, Coolant / Water Boost, a garrison's Unload): phones have no
     // selection panel, so they get this card in the command card's spot.
     this.structCard = new StructCard(ctx, v);
@@ -249,6 +275,20 @@ export class PhoneHud {
         },
       }),
     );
+    this.holdRows = CONTRABAND.map((_, i) =>
+      ctx.button(pop, {
+        name: `hold-${i}`,
+        label: '',
+        icon: null,
+        z: Z_POPUP_BUTTON,
+        tap: () => {
+          const h = this.held[i];
+          if (h) ctx.emit({ t: 'Contraband', item: h.def.id });
+          this.toggle('none');
+        },
+        tooltip: () => heldTooltip(this.held[i], i, ctx.client.view),
+      }),
+    );
     this.toggle('none');
   }
 
@@ -265,10 +305,19 @@ export class PhoneHud {
     this.fullMap.setVisible(map);
     this.fullClose.setVisible(map);
     this.fullOpen.setVisible(map);
-    const relic = this.popup === 'relic';
-    this.relicBg.set(relic && l ? l.relicMenu : null);
-    for (const b of this.relicSlots) b.setVisible(relic);
-    this.relic.active = relic;
+    this.placeMenu();
+    this.relic.active = this.popup === 'relic';
+  }
+
+  /** The RELIC menu, while it is open: a row for each slot and for each kind the ship carries. */
+  private placeMenu(): void {
+    const n = this.popup === 'relic' && this.l ? 2 + this.held.length : 0;
+    const m = n ? relicMenu(this.l!, n) : null;
+    this.relicBg.set(m && m.rect);
+    [...this.relicSlots, ...this.holdRows].forEach((b, i) => {
+      if (m && i < n) b.setRect(m.rows[i]);
+      b.setVisible(i < n);
+    });
   }
 
   /**
@@ -326,7 +375,7 @@ export class PhoneHud {
     this.down.setVisible(!l.map);
     // Clusters.
     const c = l.clusters;
-    this.cmdr.layout(c.q, c.e, c.lock, []);
+    this.cmdr.layout(c.q, c.e, c.lock);
     this.brk.setRect(c.brk);
     this.rot.setRect(c.rot);
     this.diag.setRect(c.diag);
@@ -341,8 +390,7 @@ export class PhoneHud {
     this.rate.position.set(l.cash.x + l.cash.w - 3, l.cash.y + 2);
     this.powerBg.set(l.power);
     this.powerLabel.position.set(l.power.x + 3, l.power.y + 2);
-    // Compact command card: 5 icon buttons.
-    this.cardSlots = -1;
+    this.cardShows = -1;
     this.structCard.layout(l.cardAnchor, l.cardArea, l.mirrored, l.map);
     // Popups.
     const { full } = l.canvas;
@@ -351,9 +399,6 @@ export class PhoneHud {
     this.fullMap.layout(l.fullMap);
     this.fullClose.setRect(l.fullClose);
     this.fullOpen.setRect(l.fullOpen);
-    const rm = l.relicMenu;
-    rowRects(rm.x + 3, rm.y + 3, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[0].setRect(r));
-    rowRects(rm.x + 3, rm.y + 25, rm.w - 6, 20, 1, 0).forEach((r) => this.relicSlots[1].setRect(r));
     // Re-apply the open popup to the new rects; the full map closes over the whole map.
     const p = l.map && this.popup === 'map' ? 'none' : this.popup;
     this.popup = 'none';
@@ -381,11 +426,21 @@ export class PhoneHud {
     if (!l.map) this.minimap.update(now);
     if (this.popup === 'map') this.fullMap.update(now);
 
-    // ---- RELIC button + slots ----
-    const nRel = you.relics.length;
-    this.relic.muted = nRel === 0;
-    this.relic.setBadge(nRel ? String(nRel) : '', INK.accent);
+    // ---- RELIC button + its menu ----
+    const carried = you.relics.length + you.contraband.length;
+    this.relic.muted = carried === 0;
+    this.relic.setBadge(carried ? String(carried) : '', INK.accent);
+    if (you.contraband !== this.heldFrom) {
+      this.heldFrom = you.contraband;
+      this.held = heldContraband(you);
+      this.placeMenu();
+    }
     if (this.popup === 'relic') {
+      this.held.forEach((h, i) => {
+        const b = this.holdRows[i];
+        b.setLabel(h.def.name.toUpperCase());
+        b.setSub(showHeld(b, h, v, st.aim?.ability), INK.bad);
+      });
       for (let i = 0; i < 2; i++) {
         const id = you.relics[i] ?? null;
         if (id === this.relicKeys[i]) continue;
@@ -472,20 +527,26 @@ export class PhoneHud {
     if (this.selFor !== v || this.selVersion !== st.selectionVersion) {
       this.selFor = v;
       this.selVersion = st.selectionVersion;
-      this.selUnits = ownUnitsSelected(this.ctx);
+      this.selUnits = selectedUnits(this.ctx.client).length;
+      this.does = abilityItems(this.ctx.client);
       this.selActs = this.selUnits ? selectionActions(this.ctx.client, st.selection, this.selActs) : [];
       const a = this.selActs[0];
       this.unloadAct = a && a.kind === 'unload' && a.transport ? a : null;
     }
     const n = this.selUnits;
     const card = n > 0 || st.mode === 'command' || st.mode === 'attack_move';
-    // Five buttons, six with a transport selected (Unload last; the card widens for it).
+    // Five buttons; the card widens for what the units can do and, last, for Unload.
     const ua = card ? this.unloadAct : null;
-    const slots = ua ? 6 : 5;
-    if (slots !== this.cardSlots || !this.cardRect) {
-      this.cardSlots = slots;
-      const cr = (this.cardRect = phoneCommandRect(l, slots));
-      rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, slots, 2).forEach((r, i) => this.cardButtons[i].setRect(r));
+    const does = card ? this.does : NOTHING;
+    let shows = (card ? 1 : 0) + (ua ? 16 : 0);
+    for (const a of does) shows += 2 << ABILITY_KEYS.indexOf(a.key);
+    if (shows !== this.cardShows || !this.cardRect) {
+      this.cardShows = shows;
+      this.cardDoes.forEach((b, i) => b.setVisible((shows & (2 << i)) !== 0));
+      this.cardUnload.setVisible(!!ua);
+      const row = [...this.cardButtons, ...this.cardDoes.filter((b) => b.visible), ...(ua ? [this.cardUnload] : [])];
+      const cr = (this.cardRect = phoneCommandRect(l, row.length));
+      rowRects(cr.x + 3, cr.y + 3, cr.w - 6, cr.h - 6, row.length, 2).forEach((r, i) => row[i].setRect(r));
       const at = phoneCountAt(l, cr);
       this.cardCount.setAlign(at.align);
       this.cardCount.position.set(at.x, at.y);
@@ -493,11 +554,15 @@ export class PhoneHud {
       this.cardKey = -1;
     }
     this.cardBg.set(card ? this.cardRect : null);
-    for (let i = 0; i < this.cardButtons.length; i++) this.cardButtons[i].setVisible(card && i < slots);
+    for (let i = 0; i < this.cardButtons.length; i++) this.cardButtons[i].setVisible(card);
+    for (const a of does) {
+      const b = this.cardDoes[ABILITY_KEYS.indexOf(a.key)];
+      b.setIcon(abilityIcon(a.def.id));
+      showAbility(b, a, v, st.aim?.ability);
+    }
     if (ua) {
-      const b = this.cardButtons[5];
-      b.disabled = !!ua.reason;
-      b.setBadge(ua.count ? String(ua.count) : '', INK.accent);
+      this.cardUnload.disabled = !!ua.reason;
+      this.cardUnload.setBadge(ua.count ? String(ua.count) : '', INK.accent);
     }
     this.cardCount.visible = card;
     this.structCard.update();

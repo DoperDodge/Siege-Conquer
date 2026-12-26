@@ -152,6 +152,9 @@ export class HudImpl implements Hud {
             () => {
               client.state.infoCard = null;
             },
+            (r, at) => {
+              client.state.infoCard = { tip: () => r.tooltip?.(at) ?? null, ...this.ctx.toScreen(at.x, at.y) };
+            },
           )
         : null;
     this.relayout();
@@ -317,7 +320,7 @@ export class HudImpl implements Hud {
     d.top.layout(l);
     d.selection.layout(l);
     d.groups.layout(l.groups);
-    d.cmdr.layout(l.cmdr[0], l.cmdr[1], l.lock, l.relics);
+    d.cmdr.layout(l.cmdr[0], l.cmdr[1], l.lock, l.relics, l.hold);
   }
 
   private layoutPhone(l: PhoneLayout): void {

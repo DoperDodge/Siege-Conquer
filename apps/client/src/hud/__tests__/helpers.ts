@@ -16,6 +16,7 @@ import { createHud, type HudImpl } from '../index';
 import type { Rect } from '../layout';
 import type { Region } from '../regions';
 import type { PixelText } from '../text';
+import type { Button } from '../widgets';
 
 const W = 64;
 const H = 64;
@@ -149,6 +150,7 @@ export function view(tick: number): ViewSnapshot {
     power: { gen: 100_000, demand: 50_000, stored: 0, cap: 0, satisfaction: 1000 }, supply: { used: 4, cap: 20 }, harvesters: 0,
     coreTier: 1, coreId: 50, coreUpgrade: null, commanderId: 1, commanderRespawnTick: -1, commanderDeaths: 0,
     abilities: { boost: 0, flare: 100, signature: 0, payload: 0 }, signature: 'x', cmdr: { assist: true, priority: 0, mineTile: -1 },
+    abilityReady: {}, contraband: [], clouds: [], channel: null,
     queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
     buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
     buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},
@@ -229,6 +231,31 @@ export function texts(s: Setup, from: Container = s.hud.root): { text: string; r
 }
 
 export const says = (s: Setup, text: string): boolean => texts(s).some((t) => t.text === text);
+
+/** The button of that name (whether or not it shows). */
+export function button(s: Setup, name: string): Button {
+  const b = s.hud.ctx.buttons.find((x) => x.region.name === name);
+  if (!b) throw new Error(`no button ${name}`);
+  return b;
+}
+
+/** Hold a finger (or the mouse) on it for longer than a tap, then let go. */
+export function hold(s: Setup, name: string, o: Record<string, unknown> = { pointerType: 'touch' }): void {
+  const r = region(s, name);
+  expect(r.active, name).toBe(true);
+  const p = s.at({ x: r.x, y: r.y, w: r.w, h: r.h });
+  s.canvas.fire('pointerdown', p.x, p.y, o);
+  s.advance(400);
+  s.frame();
+  s.canvas.fire('pointerup', p.x, p.y, o);
+  s.frame();
+}
+
+/** What the tooltip over it says, line by line. */
+export function tip(s: Setup, name: string): string[] {
+  const t = region(s, name).tooltip?.();
+  return t ? [t.title, ...(t.lines ?? []).map((l) => l.text)] : [];
+}
 
 export function region(s: Setup, name: string): Region {
   const r = (s.hud.regions as unknown as { list: Region[] }).list.find((x) => x.name === name);

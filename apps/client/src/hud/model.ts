@@ -229,6 +229,7 @@ const ALERT_TEXT: Record<string, string> = {
   core_tower_lost: 'CORE TOWER LOST',
   bundle_lost: 'SUPPLY BUNDLE LOST',
   bundle_taken: 'SUPPLIES CAPTURED',
+  theft: 'CASH STOLEN',
   low_power: 'LOW POWER',
   supply: 'SUPPLY LIMIT',
   locator: 'LOCATOR SWEEP DETECTED',

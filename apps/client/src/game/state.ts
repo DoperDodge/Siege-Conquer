@@ -144,6 +144,12 @@ export interface SpectateState {
   pick: number;
 }
 
+/** What a tooltip or an info card says. */
+export interface InfoText {
+  title: string;
+  lines?: { text: string; color?: number }[];
+}
+
 export interface ClientState {
   camera: Camera;
   screen: Screen;
@@ -187,8 +193,8 @@ export interface ClientState {
   dragBox: { x0: number; y0: number; x1: number; y1: number } | null;
   /** Floating virtual joystick (touch, Settings.touchFlight 'joystick'), screen px; input writes, HUD draws. */
   joystick: { cx: number; cy: number; x: number; y: number } | null;
-  /** Info card from a long-press on a unit/structure (id) or cameo (defId), anchored at screen px; HUD draws. */
-  infoCard: { id?: number; defId?: string; sx: number; sy: number } | null;
+  /** Info card from a long-press on a unit/structure (id), a cameo (defId) or whatever has a tooltip, anchored at screen px; HUD draws. */
+  infoCard: { id?: number; defId?: string; tip?: () => InfoText | null; sx: number; sy: number } | null;
   sidebar: { tab: SidebarTab; scroll: number };
   /** Commander fly input, each axis −1..1 (desktop WASD / joystick); boost = Shift while flying. */
   commanderFly: { x: number; y: number; boost: boolean };
@@ -223,6 +229,16 @@ export const KILL_FEED_MAX = 8;
 export const CHAT_MAX = 50;
 export const ALERTS_MAX = 16;
 export const ALERT_TTL_MS = 30_000;
+
+/** One more alert; one without a place that only repeats the last is the same line again. */
+export function pushAlert(st: Pick<ClientState, 'alerts' | 'alertCursor'>, a: AlertEntry): void {
+  const last = st.alerts.at(-1);
+  if (last && last.kind === a.kind && !(a.x || a.y || last.x || last.y)) st.alerts.pop();
+  st.alerts.push(a);
+  if (st.alerts.length > ALERTS_MAX) st.alerts.shift();
+  st.alertCursor = -1;
+}
+
 export const MARKER_TTL_MS = 800;
 export const BANNER_MS = 3500;
 

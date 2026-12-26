@@ -5,6 +5,7 @@
 //
 // Regions are long-lived objects toggled with `active` (no per-frame allocation). Later-added regions
 // win ties unless `z` says otherwise (popups use a higher z).
+import type { InfoText } from '../game/state';
 
 /** Region priorities: panels under their buttons, popups (lists, info card, full map) above everything. */
 export const Z_PANEL = 0;
@@ -23,9 +24,7 @@ export interface HudPointerEvent {
   touch: boolean;
 }
 
-export interface TooltipSpec {
-  title: string;
-  lines?: { text: string; color?: number }[];
+export interface TooltipSpec extends InfoText {
   /** Preferred anchor (HUD px); defaults to the pointer. */
   ax?: number;
   ay?: number;
@@ -44,8 +43,8 @@ export interface RegionHandlers {
   drag?(e: HudPointerEvent, dx: number, dy: number): void;
   /** Gesture finished (any outcome). */
   release?(e: HudPointerEvent): void;
-  /** Desktop hover tooltip. */
-  tooltip?(): TooltipSpec | null;
+  /** What it says to a mouse resting on it and to a finger held there (§17.3 "long-press = info"), at that point. */
+  tooltip?(at?: { x: number; y: number }): TooltipSpec | null;
   /**
    * Which part of the region is under (hx, hy), for regions made of several items with their own tooltips (the
    * cameo grid's cells): reaching another part ends a click's tooltip suppression, as reaching another region does.

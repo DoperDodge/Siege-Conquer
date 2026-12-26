@@ -14,7 +14,7 @@ import { emptyCameo, type CameoModel } from '../model';
 import { INK } from '../panel';
 import { fitSegments, textWidth } from '../text';
 import { HudImpl } from '../index';
-import { CAMEO_W, TABS, overlaps, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
+import { CAMEO_W, TABS, overlaps, relicMenu, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 import { PX, setup, struct, unit, view } from './helpers';
 
 describe('HUD contract', () => {
@@ -465,7 +465,7 @@ describe('phone: the whole map on screen (§18.6, D-CLIENT-46)', () => {
     f.click(l.relic, TOUCH);
     const m = f.map(true);
     expect(f.shown()).toContain('relic-menu');
-    expect(f.hud.phone!['relicBg'].region).toMatchObject(m.relicMenu);
+    expect(f.hud.phone!['relicBg'].region).toMatchObject(relicMenu(m, 2).rect);
   });
 
   it('a PC and an iPad keep their HUD as it is', () => {

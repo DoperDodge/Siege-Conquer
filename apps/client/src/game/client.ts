@@ -17,7 +17,7 @@ import type { InitExtras, MatchTransport, TransportStatus } from '../net/transpo
 import { IntentBus } from './intents';
 import { SnapshotTimeline } from './interp';
 import { CommanderPredictor, commanderState, facingOf } from './predict';
-import { ALERTS_MAX, BANNER_MS, CHAT_MAX, KILL_FEED_MAX, putAway, type ClientState } from './state';
+import { BANNER_MS, CHAT_MAX, KILL_FEED_MAX, putAway, type ClientState, pushAlert } from './state';
 
 export type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
 
@@ -471,9 +471,7 @@ export class GameClient {
     const st = this.state;
     switch (e.t) {
       case 'alert':
-        st.alerts.push({ kind: e.kind, x: e.x, y: e.y, tick: this.view?.tick ?? 0, time: now });
-        if (st.alerts.length > ALERTS_MAX) st.alerts.shift();
-        st.alertCursor = -1;
+        pushAlert(st, { kind: e.kind, x: e.x, y: e.y, tick: this.view?.tick ?? 0, time: now });
         break;
       case 'banner':
         st.banners.push({ text: e.text, sub: e.sub, time: now, until: now + BANNER_MS });

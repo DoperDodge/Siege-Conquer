@@ -41,10 +41,10 @@ function world(o: Opts = {}): StatusWorld & { view: ViewSnapshot; info: MatchInf
   const structures = o.structures ?? [];
   const view = {
     tick: T0, phase: o.phase ?? 'live', matchSec: 1000, units: cm ? [cm] : [], structures, ghosts: (o.ghosts ?? []) as GhostView[], fog,
-    you: { pid: 0, commanderId: cm ? 1 : 0, coreId: 0, relaunch: null, exile: null, salvage: null, ...o.you },
+    you: { pid: 0, commanderId: cm ? 1 : 0, coreId: 0, relaunch: null, exile: null, salvage: null, channel: null, ...o.you },
   } as unknown as ViewSnapshot;
   return {
-    info: { you: 0, mapW: N, mapH: N, settings: defaultSettings(), sites: o.sites ?? SITES } as unknown as MatchInfo,
+    info: { you: 0, players: [{ id: 0, faction: 'plunder' }], mapW: N, mapH: N, settings: defaultSettings(), sites: o.sites ?? SITES } as unknown as MatchInfo,
     view,
     fog,
     units: new Map(cm ? [[1, cm]] : []),
@@ -169,12 +169,27 @@ describe('status rows', () => {
     expect(statusRows(world({ you: { salvage: { id: 99, progress: 500 } } }))[0]).toMatchObject({ value: '50%', sub: 'DERELICT', look: null });
   });
 
-  it('stacks them in order: Exile, Relaunch, salvage', () => {
-    const w = world({ you: { ...exile(60), relaunch: { stage: 'prep', untilTick: T0 + 40, ticks: 400, tx: 1, ty: 1 }, salvage: { id: 1, progress: 1 } } });
+  it('a theft: the share done, and what your ship has to stay close to (§15.1)', () => {
+    const channel = (id: number, progress: number, ability = 'smash_and_grab') => ({ you: { channel: { ability, id, progress } } });
+    const a = world({ structures: [struct(70, 'black_market', 20, 10, 2, 2)], ...channel(70, 456) });
+    expect(statusRows(a)[0]).toMatchObject({ kind: 'channel', title: 'SMASH & GRAB', value: '45%', bar: 0.456, sub: 'BLACK MARKET: STAY CLOSE', brief: 'STAY CLOSE', look: { x: 21 * TILE, y: 11 * TILE } });
+    // A Harvester may drive on: the place to look at goes with it.
+    const b = world(channel(80, 999));
+    (b.units as Map<number, UnitView>).set(80, { id: 80, owner: 1, def: 'harvester', x: 300 * 256, y: 200 * 256 } as UnitView);
+    expect(statusRows(b)[0]).toMatchObject({ value: '99%', sub: 'HARVESTER: STAY CLOSE', look: { x: 300, y: 200 } });
+    // Out of sight for a tick; and an ability that isn't your faction's signature.
+    expect(statusRows(world(channel(99, 500)))[0]).toMatchObject({ value: '50%', sub: 'STAY CLOSE', look: null });
+    expect(statusRows(world(channel(99, 500, 'long_hack')))[0].title).toBe('LONG HACK');
+  });
+
+  it('stacks them in order: Exile, Relaunch, salvage, theft', () => {
+    const w = world({
+      you: { ...exile(60), relaunch: { stage: 'prep', untilTick: T0 + 40, ticks: 400, tx: 1, ty: 1 }, salvage: { id: 1, progress: 1 }, channel: { ability: 'smash_and_grab', id: 1, progress: 1 } },
+    });
     const out = statusRows(w);
-    expect(out.map((r) => r.kind)).toEqual(['exile', 'relaunch', 'salvage']);
+    expect(out.map((r) => r.kind)).toEqual(['exile', 'relaunch', 'salvage', 'channel']);
     expect(statusRows(w, out)).toBe(out);
-    expect(out).toHaveLength(3);
+    expect(out).toHaveLength(4);
   });
 });
 

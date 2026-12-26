@@ -32,6 +32,7 @@ import {
   phoneCommandRect,
   phoneCountAt,
   phoneLayout,
+  relicMenu,
   rowRects,
   selectionLayout,
   selectionPanelSize,
@@ -134,7 +135,7 @@ describe('desktop / tablet layout', () => {
         // Game-view furniture stays left of the sidebar and inside the canvas.
         const view = l.view;
         expect(view.w).toBe(l.canvas.W - SIDEBAR_W);
-        const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.controls.pause, ...l.controls.speeds, l.controls.menu];
+        const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, ...l.hold, l.controls.pause, ...l.controls.speeds, l.controls.menu];
         for (const r of furniture) {
           expect(inside(view, r)).toBe(true);
           expect(inside(C, r)).toBe(true);
@@ -164,11 +165,10 @@ describe('selection panel layout', () => {
       const s = selectionLayout(touch);
       const size = selectionPanelSize(touch);
       const panel = { x: 0, y: 0, w: size.w, h: size.h };
-      const rects = [s.portrait, s.hpBar, ...s.stances, ...s.abilities, ...s.orders, s.unload, s.toggleRow, ...s.touchRow, gridRect(s.group), gridRect(s.queue)];
+      const rects = [s.portrait, s.hpBar, ...s.stances, s.abilities, ...s.orders, s.unload, s.toggleRow, ...s.touchRow, gridRect(s.group), gridRect(s.queue)];
       for (const r of rects) expect(inside(panel, r)).toBe(true);
-      expectNoOverlaps([s.portrait, ...s.stances, ...s.abilities, ...s.orders, s.unload, ...s.touchRow], 'command card');
+      expectNoOverlaps([s.portrait, ...s.stances, s.abilities, ...s.orders, s.unload, ...s.touchRow], 'command card');
       expect(s.unload.w).toBeGreaterThanOrEqual(40);
-      expect(s.abilities).toHaveLength(3);
       expect(s.orders).toHaveLength(4);
       expect(s.stances).toHaveLength(4);
     });
@@ -318,7 +318,7 @@ describe('tablets are as readable upright as lying down (D-CLIENT-50)', () => {
 
   it.each(TABLETS)('%s: every button has its place beside the sidebar, and the aim strip room for its text', (name, w, h, dpr, safe) => {
     const l = tabletAt(w, h, dpr, safe);
-    const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.lock!, l.controls.pause, ...l.controls.speeds, l.controls.menu];
+    const furniture = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.lock!, ...l.hold, l.controls.pause, ...l.controls.speeds, l.controls.menu];
     for (const r of [...furniture, l.aim]) expect(inside(l.view, r), JSON.stringify(r)).toBe(true);
     expectInteger([...furniture, l.aim]);
     expectNoOverlaps(furniture, name);
@@ -329,6 +329,37 @@ describe('tablets are as readable upright as lying down (D-CLIENT-50)', () => {
     // 88 px of it are ✗ and USE: two lines of 24 letters are left.
     expect(l.aim.w).toBeGreaterThanOrEqual(236);
     expect(l.clearArea.h).toBeGreaterThanOrEqual(200);
+  });
+
+  it('what the ship carries stands beside the relics, and on top of all of them where the view is too narrow', () => {
+    const right = (r: Rect) => r.x + r.w;
+    for (const [name, w, h] of SIZES) {
+      const l = layoutFor(w, h, 'desktop') as DesktopLayout;
+      expect(l.hold, name).toHaveLength(3);
+      for (const r of l.hold) expect([r.y, r.w, r.h], name).toEqual([l.relics[1].y, l.relics[1].w, l.relics[1].h]);
+      expect(l.hold[0].x, name).toBeGreaterThan(right(l.relics[1]));
+    }
+    const at = (name: string) => {
+      const [, w, h, dpr, safe] = TABLETS.find((t) => t[0] === name)!;
+      return tabletAt(w, h, dpr, safe);
+    };
+    const lying = at('iPad');
+    expect([lying.hold[0].y, lying.hold[0].x > right(lying.lock!)]).toEqual([lying.lock!.y, true]);
+    // Upright they stand over Q; on a small one the relics already do, so over those.
+    for (const [name, under] of [['iPad upright', 'cmdr'], ['iPad mini upright', 'relics']] as const) {
+      const l = at(name);
+      expect(l.hold[0].x, name).toBe(l.cmdr[0].x);
+      expect(l.hold[0].y + l.hold[0].h, name).toBe(l[under][0].y - 2);
+    }
+  });
+
+  it('at any width of a tablet’s window nothing at the bottom lies over anything else', () => {
+    for (let w = 490; w <= 900; w++) {
+      const l = computeLayout({ screenW: w, screenH: 500, hudScale: 1, layout: 'tablet', leftHanded: false }) as DesktopLayout;
+      const all = [l.selection, ...l.groups, ...l.cmdr, ...l.relics, l.lock!, ...l.hold, l.aim];
+      for (const r of all) expect(inside(l.view, r), `${w}: ${JSON.stringify(r)}`).toBe(true);
+      expectNoOverlaps(all, `${w} px wide`);
+    }
   });
 
   it('a PC has no lock button, and its strip stays beside the panel', () => {
@@ -468,6 +499,19 @@ const cardShows = (n: number, area: Rect): boolean => {
 /** The narrowest of a card's `n` buttons. */
 const narrowest = (r: Rect, n: number) => Math.min(...rowRects(r.x + 3, r.y + 3, r.w - 6, r.h - 6, n, 2).map((b) => b.w));
 
+/** The RELIC menu with both slots and three kinds of contraband: whole names, a finger's height, clear of what is above it. */
+const menuFits = (l: PhoneLayout): boolean => {
+  const { rect: m, rows } = relicMenu(l, 5);
+  return (
+    inside(canvasRect(l), m) &&
+    ![l.menu, l.relic, l.minimap, l.close].some((r) => r && overlaps(r, m)) &&
+    rows.length === 5 &&
+    rows.every((r, i) => inside(m, r) && r.h >= 20 && (!i || r.y >= rows[i - 1].y + rows[i - 1].h + 2)) &&
+    // The icon takes 12 px, how many there are 9 px on either side of the middle.
+    rows[0].w >= Math.max(textWidth('EMERGENCY THRUSTERS') + 4, 12 + textWidth('BRIBED INFORMANT') + 2 * 9)
+  );
+};
+
 /** Every canvas a phone can have. They are 16:9 or longer; lying down, a browser's bars only make that flatter. */
 const sweepPhones = (upright: boolean, rules: (W: number, H: number) => string[]): string[] => {
   const bad: string[] = [];
@@ -500,6 +544,9 @@ describe('phone layout on every canvas a phone can have', () => {
     rule(!overlaps(strip(1), l.command), 'one status row and the command card');
     rule(!hits(l.clearArea, fixed) && Math.min(l.clearArea.w, l.clearArea.h) >= 48, 'clear area');
     rule(narrowest(phoneCommandRect(l, 6), 6) >= Math.min(narrowest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
+    // A transport that can do something too (the Kraken).
+    rule(inside(l.cardArea, phoneCommandRect(l, 7)) && narrowest(phoneCommandRect(l, 7), 7) >= 18, 'seven command buttons');
+    rule(menuFits(l), 'relic menu');
     // Upright in a browser, a 16:9 phone with a very dense screen (205x320) has room for three of the four.
     rule(cardShows(H > W && W < 224 && H < 367 ? 2 : 4, l.cardArea), 'structure settings');
     // The smallest maps are 96 tiles: 2 px each on the full map.
@@ -547,6 +594,8 @@ describe('phone layout over the whole map: the Tactical View (D-CLIENT-46)', () 
     rule(!hits(l.aim, [map, l.cash, l.power, l.menu, l.relic, close]) && l.aim.w >= 121 && l.aim.h >= 90, 'aim card');
     const six = phoneCommandRect(l, 6);
     rule(inside(C, six) && narrowest(six, 6) >= Math.min(narrowest(l.command, 5), PHONE_BTN - 4), 'six command buttons');
+    rule(inside(C, phoneCommandRect(l, 7)) && narrowest(phoneCommandRect(l, 7), 7) >= 18, 'seven command buttons');
+    rule(menuFits(l), 'relic menu');
     // How many units the card commands: beside it where there is room, so that the map's lowest rows stay free.
     for (const card of [l.command, six]) {
       const at = phoneCountAt(l, card);

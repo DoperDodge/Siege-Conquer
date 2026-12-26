@@ -1,9 +1,10 @@
-// Ongoing states of yours the HUD keeps on screen (D-CLIENT-33): Exile (§13.5), a Core Relaunch under way (§13.8)
-// and your commander's salvage channel (§13.4, §13.5), plus the Derelict Core sites an Exile can still reboot at.
+// Ongoing states of yours the HUD keeps on screen (D-CLIENT-33): Exile (§13.5), a Core Relaunch under way (§13.8),
+// your commander's salvage channel (§13.4, §13.5) and an ability it is at (§15.1: a theft), plus the Derelict Core sites
+// an Exile can still reboot at.
 // Pure rules over the client view, shared by the status strip, the Exile arrow, the world markers and the radar.
-import { CORE_SIZE, EXILE, PX_PER_TILE, SUB_PER_PX, TICK_RATE, hasStructureDef, structureDef } from '@fallpoint/shared';
+import { CORE_SIZE, EXILE, PX_PER_TILE, SUB_PER_PX, TICK_RATE, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { FOG_SHROUD, type MatchInfo, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
-import { clock } from './aim';
+import { clock, signatureOf } from './aim';
 
 /** What the rules read (a GameClient; tests build it from plain objects). */
 export interface StatusWorld {
@@ -93,8 +94,8 @@ export function exileTarget(w: StatusWorld, sites: ExileSite[] = SITES): { site:
 export type StatusTone = 'bad' | 'warn' | 'good' | 'info';
 
 export interface StatusRow {
-  kind: 'exile' | 'relaunch' | 'salvage';
-  /** 'EXILE' · 'CORE RELAUNCH' · 'CORE IN FLIGHT' · 'SALVAGING'. */
+  kind: 'exile' | 'relaunch' | 'salvage' | 'channel';
+  /** 'EXILE' · 'CORE RELAUNCH' · 'CORE IN FLIGHT' · 'SALVAGING' · 'SMASH & GRAB'. */
   title: string;
   /** The number that matters: the time left ('1:12') or the share done ('45%'). */
   value: string;
@@ -108,7 +109,7 @@ export interface StatusRow {
   tone: StatusTone;
   /** Blink the value: the Exile's last seconds. */
   urgent: boolean;
-  /** Where a tap on the row looks (world px): the site to reach, the landing spot, the derelict; null = nowhere. */
+  /** Where a tap on the row looks (world px): the site to reach, the landing spot, what is being taken apart or robbed; null = nowhere. */
   look: { x: number; y: number } | null;
 }
 
@@ -124,7 +125,7 @@ export function landingSpotOf(v: ViewSnapshot): { tx: number; ty: number; x: num
 
 const secsLeft = (untilTick: number, tick: number) => Math.ceil(Math.max(0, untilTick - tick) / TICK_RATE);
 
-/** The rows to show, in order: Exile, Core Relaunch, salvage (written into `out`). */
+/** The rows to show, in order: Exile, Core Relaunch, salvage, an ability under way (written into `out`). */
 export function statusRows(w: StatusWorld, out: StatusRow[] = []): StatusRow[] {
   out.length = 0;
   const v = w.view;
@@ -143,6 +144,7 @@ export function statusRows(w: StatusWorld, out: StatusRow[] = []): StatusRow[] {
     out.push(it);
   }
   if (you.salvage) out.push(salvageRow(w, you.salvage));
+  if (you.channel) out.push(channelRow(w, you.channel));
   return out;
 }
 
@@ -179,12 +181,32 @@ function exileRow(w: StatusWorld, ex: { untilTick: number; channel: number }): S
   return it;
 }
 
-function salvageRow(w: StatusWorld, s: { id: number; progress: number }): StatusRow {
-  const it = row('salvage', 'SALVAGING', 'good');
+/** Something your ship does to `s.id`: the share done, and where that is. */
+function progressRow(w: StatusWorld, kind: StatusRow['kind'], title: string, s: { id: number; progress: number }): StatusRow {
+  const it = row(kind, title, 'good');
   it.value = `${Math.floor(s.progress / 10)}%`;
   it.bar = s.progress / 1000;
+  const o = w.structures.get(s.id);
+  const u = w.units.get(s.id);
+  if (o) it.look = { x: (o.tx + o.w / 2) * PX_PER_TILE, y: (o.ty + o.h / 2) * PX_PER_TILE };
+  else if (u) it.look = { x: u.x / SUB_PER_PX, y: u.y / SUB_PER_PX };
+  return it;
+}
+
+function channelRow(w: StatusWorld, ch: { ability: string; id: number; progress: number }): StatusRow {
+  const sig = signatureOf(w.info, w.view!.you.pid);
+  const name = sig?.id === ch.ability && sig.name ? sig.name : ch.ability.replace(/_/g, ' ');
+  const it = progressRow(w, 'channel', name.toUpperCase(), ch);
+  const def = (w.structures.get(ch.id) ?? w.units.get(ch.id))?.def ?? '';
+  const what = hasStructureDef(def) ? structureDef(def).name : hasUnitDef(def) ? unitDef(def).name : '';
+  it.brief = 'STAY CLOSE';
+  it.sub = what ? `${what.toUpperCase()}: ${it.brief}` : it.brief;
+  return it;
+}
+
+function salvageRow(w: StatusWorld, s: { id: number; progress: number }): StatusRow {
+  const it = progressRow(w, 'salvage', 'SALVAGING', s);
   const target = w.structures.get(s.id);
-  if (target) it.look = { x: (target.tx + target.w / 2) * PX_PER_TILE, y: (target.ty + target.h / 2) * PX_PER_TILE };
   const def = target?.def ?? '';
   if (def === 'derelict_core') {
     // §13.5: denying the site pays steel and circuits (faction income traits change how much, so no numbers).

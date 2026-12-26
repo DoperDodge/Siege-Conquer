@@ -9,6 +9,7 @@ import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/ind
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { cutOff } from '../game/drivers';
 import { isPowerId, spcPowers } from '../game/powers';
+import type { ClientState } from '../game/state';
 import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
 import { toHud, type Rect } from './layout';
@@ -130,7 +131,7 @@ export class Tooltip {
 // ------------------------------------------------------------------------------------------ info card
 /**
  * Long-press info card (§17.3 "long-press = info"): for a cameo (defId: cost, hotkey, description,
- * disabled reason) or an entity (id: owner, HP, state, description). Anchored above the finger,
+ * disabled reason), an entity (id: owner, HP, state, description) or anything with a tooltip. Anchored above the finger,
  * clamped to the canvas; any pointerdown dismisses it (index.ts). It blocks the pointer while shown.
  */
 export class InfoCard {
@@ -188,8 +189,9 @@ export class InfoCard {
     this.view.visible = true;
   }
 
-  private spec(card: { id?: number; defId?: string }): TooltipSpec | null {
+  private spec(card: Omit<NonNullable<ClientState['infoCard']>, 'sx' | 'sy'>): TooltipSpec | null {
     const c = this.ctx.client;
+    if (card.tip) return card.tip();
     if (card.defId) {
       if (isPowerId(card.defId)) {
         const p = spcPowers(c, this.ctx.st.aim?.kind ?? null).find((x) => x.id === card.defId);

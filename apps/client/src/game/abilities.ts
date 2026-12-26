@@ -1,12 +1,23 @@
 // The selected units' abilities (§17.1 Z / X / C) and what your ship has in its hold (§15.1): what the keys, the
 // buttons and aim mode (game/aim.ts) go by.
 import { CONTRABAND, hasUnitDef, unitDef, type AbilityDef, type ContrabandDef } from '@fallpoint/shared';
-import type { PrivateState, UnitView, ViewSnapshot } from '@fallpoint/shared/net/index';
+import { UF, type PrivateState, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import type { GameClient } from './client';
 
 /** An ability, and those of the units that have it. */
 export interface UnitAbility {
   def: AbilityDef;
   units: number[];
+}
+
+/** The selected units that take your orders (your ship too, once it is in the selection). */
+export function selectedUnits(c: Pick<GameClient, 'state' | 'units'>): UnitView[] {
+  const out: UnitView[] = [];
+  for (const id of c.state.selection) {
+    const u = c.units.get(id);
+    if (u && u.flags & UF.SELECTABLE) out.push(u);
+  }
+  return out;
 }
 
 /** What these units do on that key, in their order. */
@@ -40,7 +51,13 @@ export function buttonAbility(v: ViewSnapshot, units: Iterable<UnitView>, slot: 
   return all.find((g) => abilityReady(v, g.def.id, g.units).ready > 0) ?? all[0];
 }
 
+/** One kind of contraband in the hold, and how many of it. */
+export interface HeldItem {
+  def: ContrabandDef;
+  count: number;
+}
+
 /** What is in the hold: each kind once, in the market's order. */
-export function heldContraband(you: Pick<PrivateState, 'contraband'>): { def: ContrabandDef; count: number }[] {
+export function heldContraband(you: Pick<PrivateState, 'contraband'>): HeldItem[] {
   return CONTRABAND.map((def) => ({ def, count: you.contraband.filter((id) => id === def.id).length })).filter((h) => h.count > 0);
 }
