@@ -1,14 +1,16 @@
 // Unit & commander abilities (§7.2 Flare/Signature, §11.3 Scout Bike Flare, §10.3 Warden Taunt, §15 faction
 // abilities). Abilities are data (AbilityDef) + a handler registered by id. Faction modules (M4) register
 // their own handlers with defineAbility; an ability without a handler can't be cast (no cooldown spent).
+import { entityIs } from '../data/classes';
 import type { AbilityDef } from '../data/types';
 import { secToTicks, SUB_PER_TILE } from '../math/fixed';
 import { canAfford, spend, toMilli } from './resources';
 import { canAct } from './status';
 import { forUnitsInRadius } from './spatial';
-import type { Unit, World } from './types';
+import { dist2ToTarget, isValidTarget } from './targeting';
+import type { Entity, Unit, World } from './types';
 import { addRevealer } from './visibility';
-import { areEnemies, emit, teamOf, weaponsHot } from './world';
+import { areEnemies, emit, getEntity, teamOf, weaponsHot } from './world';
 
 export interface AbilityCast {
   world: World;
@@ -39,8 +41,16 @@ export function abilityCooldownLeft(world: World, u: Unit, id: string): number {
   return Math.max(0, (u.abilityReady[id] ?? 0) - world.tick);
 }
 
+/** Is this a unit or building the ability is for (whether or not anyone sees it)? What does harm is for enemies' only. */
+export function abilitySuits(world: World, pid: number, a: AbilityDef, e: Entity): boolean {
+  if (e.hp <= 0 || (e.kind === 'structure' && e.state !== 'active')) return false;
+  if (a.targeting !== 'point' && a.targeting !== e.kind) return false;
+  if (a.hostile && (e.owner < 0 || !areEnemies(world, pid, e.owner))) return false;
+  return !a.on || a.on.some((cls) => entityIs(e, cls));
+}
+
 /**
- * Cast an ability: checks the unit can act, the cooldown, range (point / entity targets) and cost, runs the
+ * Cast an ability: checks the unit can act, the cooldown, the target, range (to a building's edge) and cost, runs the
  * handler, then starts the cooldown and emits an `fx` event named after the ability.
  */
 export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?: number, target = 0): boolean {
@@ -49,23 +59,21 @@ export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?
   if (abilityCooldownLeft(world, u, a.id) > 0) return false;
   const h = handlers.get(a.id);
   if (!h) return false;
-  let px = x ?? u.x;
-  let py = y ?? u.y;
+  let px = u.x;
+  let py = u.y;
+  let away2 = 0;
   if (a.targeting === 'unit' || a.targeting === 'structure') {
-    const e = world.units.get(target) ?? world.structures.get(target);
-    if (!e) return false;
+    const e = getEntity(world, target);
+    if (!e || !abilitySuits(world, u.owner, a, e) || (a.hostile && !isValidTarget(world, u.owner, e))) return false;
     px = e.x;
     py = e.y;
+    away2 = dist2ToTarget(u.x, u.y, e);
+  } else if (a.targeting === 'point') {
+    px = x ?? u.x;
+    py = y ?? u.y;
+    away2 = (px - u.x) ** 2 + (py - u.y) ** 2;
   }
-  if (a.targeting === 'none' || a.targeting === 'self') {
-    px = u.x;
-    py = u.y;
-  } else if (a.range) {
-    const r = a.range * SUB_PER_TILE;
-    const dx = px - u.x;
-    const dy = py - u.y;
-    if (dx * dx + dy * dy > r * r) return false;
-  }
+  if (a.range && away2 > (a.range * SUB_PER_TILE) ** 2) return false;
   const cost = a.cost && u.owner >= 0 ? toMilli(a.cost) : null;
   if (cost && !canAfford(world.players[u.owner], cost)) return false;
   if (!h({ world, caster: u, ability: a, x: px, y: py, target })) return false;

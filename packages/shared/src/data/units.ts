@@ -5,7 +5,8 @@ import type { UnitDef } from './types';
 import { weapon } from './weapons';
 import { COMMANDER_TIERS } from './constants';
 
-const U = (d: Omit<UnitDef, 'faction' | 'sprite' | 'abilities'> & Partial<Pick<UnitDef, 'faction' | 'sprite' | 'abilities'>>): UnitDef => ({
+/** A unit with the usual sprite for its kind, common to all unless it says whose it is. */
+export const U = (d: Omit<UnitDef, 'faction' | 'sprite' | 'abilities'> & Partial<Pick<UnitDef, 'faction' | 'sprite' | 'abilities'>>): UnitDef => ({
   faction: 'common',
   abilities: [],
   sprite: {

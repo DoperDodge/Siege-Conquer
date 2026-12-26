@@ -55,6 +55,17 @@ export interface StatusApplication {
   magnitude?: number;
 }
 
+/** EXT: more (or less) damage than usual against some targets; everything given must hold. */
+export interface DamageBonus {
+  /** Percent on top of the weapon's damage (−40: 40% less). */
+  pct: number;
+  vs?: ArmorClass;
+  /** Up to this many tiles away. */
+  within?: number;
+  /** Where the target is as seen from the hull (COMBAT.bowDeg): before the bow or off one of the sides. */
+  side?: 'ahead' | 'flank';
+}
+
 export interface WeaponDef {
   id: string;
   damageType: DamageType;
@@ -75,6 +86,7 @@ export interface WeaponDef {
   pierce?: boolean;
   /** EXT: melee weapon (no projectile, range ≤ 1). */
   melee?: boolean;
+  bonus?: DamageBonus[];
 }
 
 export type AbilitySlot = 'Q' | 'E' | 'Z' | 'X' | 'C';
@@ -90,8 +102,10 @@ export interface AbilityDef {
   /** EXT: display name / description for the UI. */
   name?: string;
   desc?: string;
-  /** EXT: hurts or hampers enemies: can't be used during the Grace Period (§15). */
+  /** EXT: hurts or hampers enemies: can't be used during the Grace Period, or on friends (§15). */
   hostile?: boolean;
+  /** EXT: what it works on, any of these classes (data/classes.ts); without it, on whatever `targeting` says. */
+  on?: string[];
 }
 
 export type ProducerKind = 'barracks' | 'war_factory' | 'airpad' | 'core' | 'guardian_bay';
@@ -129,6 +143,8 @@ export interface UnitDef {
   buildSpeed?: number;
   /** EXT: gold harvesting (Harvester). */
   harvest?: { capacity: number; ratePerSec: number };
+  /** EXT: dollars for every enemy unit it kills, on top of the bounty. */
+  killLoot?: number;
   /** EXT: Pre-requisite structures beyond tier gating. */
   requires?: string[];
 }

@@ -12,9 +12,9 @@ import { COMBAT, DEFENSES } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
 import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
-import { atan2Int } from '../../math/trig';
+import { ANGLE_UNITS, angleDiff, atan2Int } from '../../math/trig';
 import { beamCrossing } from '../beams';
-import { damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
+import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { mainSatisfaction, satisfactionOf } from '../grid';
 import { healBase, mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
@@ -297,6 +297,22 @@ export function unitDamagePct(world: World, u: Unit): number {
   return pct;
 }
 
+const BOW = Math.round((COMBAT.bowDeg * ANGLE_UNITS) / 360);
+
+/** What a weapon's own bonuses make of its damage to this target, or to whatever is at that point (percent). */
+function bonusPct(u: Unit, w: WeaponDef, target: Entity | null, x: number, y: number): number {
+  const off = Math.abs(angleDiff(u.facing, atan2Int(y - u.y, x - u.x)));
+  const side = off <= BOW ? 'ahead' : off < ANGLE_UNITS / 2 - BOW ? 'flank' : 'astern';
+  let pct = 100;
+  for (const b of w.bonus!) {
+    if (b.side && b.side !== side) continue;
+    if (b.vs && (!target || armorOf(target) !== b.vs)) continue;
+    if (b.within !== undefined && (x - u.x) ** 2 + (y - u.y) ** 2 > (b.within * SUB_PER_TILE) ** 2) continue;
+    pct += b.pct;
+  }
+  return pct;
+}
+
 function structureDamagePct(world: World, s: Structure, d: StructureDef): number {
   if (s.owner < 0) return 100;
   return modifyStat(world, world.players[s.owner], 'structure', d, 'damagePct', 100);
@@ -354,7 +370,8 @@ function unitFire(world: World, u: Unit): void {
     if (cds[i] > 0) continue;
     if (multPct < 0) multPct = unitDamagePct(world, u);
     if (multPct <= 0) break; // unpowered Guardians can't fight
-    fire(world, u, w, weaponKey(u, i), target, pt.x, pt.y, multPct, forced || !target);
+    const pct = w.bonus ? Math.floor((multPct * bonusPct(u, w, target, pt.x, pt.y)) / 100) : multPct;
+    fire(world, u, w, weaponKey(u, i), target, pt.x, pt.y, pct, forced || !target);
     cds[i] = w.cooldownTicks;
     if (w.chargeTicks) u.chargeTicks = 0;
     u.lastFiredTick = world.tick;

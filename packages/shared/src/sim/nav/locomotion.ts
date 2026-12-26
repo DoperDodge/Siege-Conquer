@@ -40,7 +40,7 @@ const L_SLIDE_TICKS = MOVEMENT.veilSlideTicks;
 export const SLOT_DX = [0, -1024, 1024, -1024, 1024];
 export const SLOT_DY = [0, -1024, -1024, 1024, 1024];
 
-const DIAG_OK = 0;
+export const DIAG_OK = 0;
 const BLOCKED = 1;
 const WAITING = 2;
 /** Waiting for a tile taken up by a parked vehicle. */

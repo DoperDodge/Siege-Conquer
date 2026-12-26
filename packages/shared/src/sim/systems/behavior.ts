@@ -16,26 +16,27 @@
 //   lastSeen {x,y}   last seen position of an attack order's target
 //   tries            times a repair order had to push toward its Depot again
 //   pendingCast      an ability waiting until the unit is in range
+//   fetch            the pickup a collector (§15.1 Magpie) is after, unfetched: the last one it couldn't get to
 //   taunt {by,until} set by the Warden's Taunt (abilities.ts)
 //   scripted         a script (tutorial, map event, test) drives this unit: behavior leaves it alone
-import { BEHAVIOR, CACHES, COMBAT, GUARDIAN, MOVEMENT, NEUTRAL_SITES, VAULT } from '../../data/constants';
+import { BEHAVIOR, CACHES, COMBAT, COMMANDER, GUARDIAN, MOVEMENT, NEUTRAL_SITES, VAULT } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import type { AbilityDef, UnitDef } from '../../data/types';
 import { isqrt, MILLI, secToTicks, SUB_PER_TILE } from '../../math/fixed';
-import { atan2Int, turnToward } from '../../math/trig';
-import { abilityCooldownLeft, castAbility } from '../abilities';
+import { angleDiff, atan2Int, turnToward } from '../../math/trig';
+import { abilityCooldownLeft, abilitySuits, castAbility } from '../abilities';
 import { beamCrossing, beams } from '../beams';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
-import { claimContested, grantPickup, ownVault } from '../pickups';
+import { claimContested, grantPickup, isChannelPickup, ownVault } from '../pickups';
 import { inMendRange, mends } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
 import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
-import type { Entity, Order, Pickup, Structure, Unit, World } from '../types';
-import { teamCanSee } from '../visibility';
-import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox } from '../world';
+import type { Entity, Order, Pickup, PickupKind, Structure, Unit, World } from '../types';
+import { teamCanSee, tileVisible } from '../visibility';
+import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox, weaponsHot } from '../world';
 import { defineCommand, ownedUnits } from './apply';
 
 const tiles = (t: number): number => Math.round(t * SUB_PER_TILE);
@@ -67,12 +68,11 @@ function resetOrderState(world: World, u: Unit): void {
   if (o?.k === 'capture') {
     const s = world.structures.get(o.target);
     if (s?.capture?.by === u.id) s.capture = null;
-  } else if (o?.k === 'claim') {
-    const pk = world.pickups.get(o.target);
-    if (pk?.claim?.by === u.id) pk.claim = null;
   }
-  u.targetId = 0;
   const fx = u.fx;
+  const pk = world.pickups.get(o?.k === 'claim' ? o.target : (fx.fetch ?? 0));
+  if (pk?.claim?.by === u.id) pk.claim = null;
+  u.targetId = 0;
   delete fx.forceTarget;
   delete fx.groundTarget;
   delete fx.resume;
@@ -83,6 +83,8 @@ function resetOrderState(world: World, u: Unit): void {
   delete fx.approach;
   delete fx.lastSeen;
   delete fx.pendingCast;
+  delete fx.fetch;
+  delete fx.unfetched;
   delete fx.tries;
   setSpeedCap(u, 0);
 }
@@ -277,9 +279,14 @@ function retaliationTarget(world: World, u: Unit): Entity | null {
   return a && isValidTarget(world, u.owner, a) && hittable(world, u, a) ? a : null;
 }
 
+/** Turn to what one fights: usually the front, but the nearer side of a ship with its guns along them (§15.1 Broadside). */
 function faceToward(u: Unit, x: number, y: number): void {
   if (x === u.x && y === u.y) return;
-  u.facing = turnToward(u.facing, atan2Int(y - u.y, x - u.x), MOVEMENT.turnRate[moveClassOf(u)] ?? 64);
+  const to = atan2Int(y - u.y, x - u.x);
+  if (weaponsOf(u)[0]?.bonus?.some((b) => b.side === 'flank')) {
+    const side = angleDiff(to, u.facing) < 0 ? -256 : 256;
+    u.facing = turnToward(u.facing, to + side, BEHAVIOR.sideTurn);
+  } else u.facing = turnToward(u.facing, to, MOVEMENT.turnRate[moveClassOf(u)] ?? 64);
 }
 
 /** Where to go to get at `t`: a building has a near side (its center may be closer to a tile behind it). */
@@ -398,9 +405,12 @@ function idleTick(world: World, u: Unit, d: UnitDef): void {
   delete u.fx.resume;
   const anchor = anchorOf(u);
   const stance = u.deployed ? 'hold' : u.owner < 0 ? 'guard' : u.stance;
+  const collects = stance !== 'hold' && flagged(d, 'collector');
+  if (collects && fetchTick(world, u, anchor)) return;
   let t = currentTarget(world, u);
   if (stance === 'hold_fire') {
     if (t && !u.fx.forceTarget) u.targetId = 0;
+    if (collects) returnToAnchor(world, u, anchor);
     return;
   }
   const range = maxWeaponRangeSub(world, u);
@@ -726,18 +736,43 @@ function garrisonTick(world: World, u: Unit): void {
 
 // ------------------------------------------------------------------------------------------ claims (§13.2, §13.4)
 function claimSecFor(u: Unit, pk: Pickup): number {
-  const d = unitDef(u.def);
-  const base = pk.kind === 'vault' ? VAULT.claimSec : CACHES.claimSec;
-  return flagged(d, 'fastClaim') ? base / 2 : base;
+  const base = pk.kind === 'vault' ? VAULT.claimSec : isChannelPickup(pk.kind) ? CACHES.claimSec : COMMANDER.wreckHoverSec;
+  return flagged(unitDef(u.def), 'fastClaim') ? base / 2 : base;
 }
 
-/** Orbital Caches and ground Relics: any unit. Core Vaults: Harvesters (and units flagged 'claimsVaults', e.g. Magpie). */
+/** Orbital Caches and ground Relics: any unit. Core Vaults: Harvesters too. Collectors (§15.1 Magpie): everything. */
 export function canClaim(u: Unit, pk: Pickup): boolean {
   if (u.owner < 0 || ownVault(pk, u.owner)) return false;
-  const d = unitDef(u.def);
   if (pk.kind === 'cache' || pk.kind === 'relic') return true;
-  if (pk.kind === 'vault') return flagged(d, 'harvester') || flagged(d, 'claimsVaults');
-  return flagged(d, 'claimsVaults');
+  const d = unitDef(u.def);
+  return flagged(d, 'collector') || (pk.kind === 'vault' && flagged(d, 'harvester'));
+}
+
+/**
+ * A tick on top of a pickup: its timer runs, and in the end it is taken (true). Caches, Relics and Vaults are channels:
+ * damage starts them over, an enemy next to them holds them up. Wrecks and cash drops are for whoever is first (§8.9).
+ */
+function claimStep(world: World, u: Unit, pk: Pickup): boolean {
+  if (pk.landTick > world.tick) return false;
+  const c = pk.claim;
+  if (c && c.by !== u.id) {
+    // Someone else is at it: wait (allies) or contest it (enemies).
+    const other = world.units.get(c.by);
+    const slack = tiles(CACHES.claimRange) + (SUB_PER_TILE >> 1);
+    if (other && other.hp > 0 && d2(other.x, other.y, pk.x, pk.y) <= slack * slack) return false;
+  }
+  if (!c || c.by !== u.id) pk.claim = { by: u.id, progress: 0, total: secToTicks(claimSecFor(u, pk)) };
+  const cl = pk.claim!;
+  if (isChannelPickup(pk.kind)) {
+    if (u.lastDamagedTick >= world.tick - 1) {
+      cl.progress = 0;
+      return false;
+    }
+    if (claimContested(world, pk, u.owner)) return false;
+  }
+  if (++cl.progress < cl.total) return false;
+  grantPickup(world, pk, u.owner);
+  return true;
 }
 
 function claimTick(world: World, u: Unit, target: number): void {
@@ -746,28 +781,68 @@ function claimTick(world: World, u: Unit, target: number): void {
     finishOrder(world, u);
     return;
   }
-  const reach = tiles(CACHES.claimRange);
-  const r = approach(world, u, pk.x, pk.y, d2(u.x, u.y, pk.x, pk.y), reach, pk.id);
-  if (r === 'failed') finishOrder(world, u);
-  if (r !== 'there' || pk.landTick > world.tick) return;
-  const c = pk.claim;
-  if (c && c.by !== u.id) {
-    // Someone else is channeling: wait (allies) or contest (enemies pause it).
-    const other = world.units.get(c.by);
-    const slack = reach + (SUB_PER_TILE >> 1);
-    if (other && other.hp > 0 && d2(other.x, other.y, pk.x, pk.y) <= slack * slack) return;
+  const r = approach(world, u, pk.x, pk.y, d2(u.x, u.y, pk.x, pk.y), tiles(CACHES.claimRange), pk.id);
+  if (r === 'failed' || (r === 'there' && claimStep(world, u, pk))) finishOrder(world, u);
+}
+
+// ------------------------------------------------------------------------------------------ fetching (§15.1 Magpie)
+/** What a collector brings in by itself (never a Relic: which ones to hold is the player's business). */
+const FETCHED: ReadonlySet<PickupKind> = new Set<PickupKind>(['cache', 'vault', 'loot', 'coins', 'wreck']);
+
+/** Is this lying within reach of a collector's post, where its side sees it (or everybody does)? */
+function fetchable(world: World, u: Unit, pk: Pickup | undefined, post: Pt): pk is Pickup {
+  if (!pk || !FETCHED.has(pk.kind) || pk.landTick > world.tick || pk.id === u.fx.unfetched || !canClaim(u, pk)) return false;
+  const r = tiles(BEHAVIOR.collectTiles);
+  if (d2(post.x, post.y, pk.x, pk.y) > r * r) return false;
+  const tile = Math.floor(pk.y / SUB_PER_TILE) * world.map.width + Math.floor(pk.x / SUB_PER_TILE);
+  return pk.beaconUntil > world.tick || tileVisible(world, teamOf(world, u.owner), tile);
+}
+
+/** The nearest thing to fetch, unless another of the player's collectors is after it and no farther away. */
+function findFetch(world: World, u: Unit, post: Pt): Pickup | undefined {
+  let after: Map<number, number> | undefined;
+  let best: Pickup | undefined;
+  let bd = Infinity;
+  for (const pk of world.pickups.values()) {
+    const dd = d2(u.x, u.y, pk.x, pk.y);
+    if (dd >= bd || !fetchable(world, u, pk, post)) continue;
+    if (!after) {
+      after = new Map(); // each find somebody else is after → how far that one still has to go
+      for (const v of world.units.values()) {
+        const f = v.owner === u.owner && v !== u && world.pickups.get(v.fx.fetch);
+        if (f) after.set(f.id, d2(v.x, v.y, f.x, f.y));
+      }
+    }
+    if ((after.get(pk.id) ?? Infinity) <= dd) continue;
+    best = pk;
+    bd = dd;
   }
-  if (!c || c.by !== u.id) pk.claim = { by: u.id, progress: 0, total: secToTicks(claimSecFor(u, pk)) };
-  const cl = pk.claim!;
-  if (u.lastDamagedTick >= world.tick - 1) {
-    cl.progress = 0; // taking damage interrupts
-    return;
+  return best;
+}
+
+/** A collector's errands around its post. Returns true while it is on one (it shoots on the way like on any move). */
+function fetchTick(world: World, u: Unit, post: Pt): boolean {
+  const was = u.fx.fetch as number | undefined;
+  let pk = was ? world.pickups.get(was) : undefined;
+  if (!fetchable(world, u, pk, post)) pk = undefined;
+  // On its way it looks again: something may have dropped nearer to it, or somebody else be nearer to this one.
+  if ((!pk || isMoving(u)) && due(world, u, BEHAVIOR.acquireTicks)) pk = findFetch(world, u, post);
+  if (pk?.id !== was) {
+    if (isMoving(u)) stopMoving(world, u);
+    delete u.fx.approach;
+    delete u.fx.returning;
+    if (pk) u.fx.fetch = pk.id;
+    else delete u.fx.fetch;
   }
-  if (claimContested(world, pk, u.owner)) return; // the timer pauses while teams contest it
-  if (++cl.progress >= cl.total) {
-    grantPickup(world, pk, u.owner);
-    finishOrder(world, u);
+  if (!pk) return false;
+  const r = approach(world, u, pk.x, pk.y, d2(u.x, u.y, pk.x, pk.y), tiles(CACHES.claimRange), pk.id);
+  if (r === 'moving' || (r === 'there' && !claimStep(world, u, pk))) {
+    fireOnTheMove(world, u);
+    return true;
   }
+  if (r === 'failed') u.fx.unfetched = pk.id;
+  else if (u.stance === 'aggressive') setAnchor(u, u.x, u.y); // from one find to the next
+  return false;
 }
 
 // ------------------------------------------------------------------------------------------ abilities
@@ -783,24 +858,23 @@ interface PendingCast {
   target: number;
 }
 
-function castPoint(world: World, pc: PendingCast): Pt | null {
-  if (!pc.target) return { x: pc.x, y: pc.y };
-  const e = getEntity(world, pc.target);
-  return e && e.hp > 0 ? { x: e.x, y: e.y } : null;
+/** What a player may aim an ability at: what it is for, as far as their team sees or remembers it. */
+function abilityAllowed(world: World, pid: number, a: AbilityDef, t: Entity | undefined): t is Entity {
+  return !!t && abilitySuits(world, pid, a, t) && known(world, pid, t);
 }
 
 /** Walk into range of a targeted ability, then cast it. Returns true while it owns the unit this tick. */
 function pendingCastTick(world: World, u: Unit): boolean {
   const pc = u.fx.pendingCast as PendingCast;
   const a = abilityOf(u, pc.id);
-  const pt = castPoint(world, pc);
-  if (!a || !pt || abilityCooldownLeft(world, u, a.id) > 0) {
+  const t = pc.target ? getEntity(world, pc.target) : undefined;
+  if (!a || abilityCooldownLeft(world, u, a.id) > 0 || (pc.target && !abilityAllowed(world, u.owner, a, t))) {
     finishOrder(world, u);
     return true;
   }
   const r = (a.range ?? 0) * SUB_PER_TILE;
-  if (d2(u.x, u.y, pt.x, pt.y) <= r * r) {
-    castAbility(world, u, a, pt.x, pt.y, pc.target);
+  if ((t ? dist2ToTarget(u.x, u.y, t) : d2(u.x, u.y, pc.x, pc.y)) <= r * r) {
+    castAbility(world, u, a, pc.x, pc.y, pc.target);
     finishOrder(world, u);
     return true;
   }
@@ -808,7 +882,10 @@ function pendingCastTick(world: World, u: Unit): boolean {
     finishOrder(world, u); // couldn't get in range
     return true;
   }
-  if (pc.target && due(world, u, BEHAVIOR.chaseRepathTicks)) issueMove(world, u, pt.x, pt.y);
+  if (t && due(world, u, BEHAVIOR.chaseRepathTicks)) {
+    const at = nearSide(u, t);
+    issueMove(world, u, at.x, at.y);
+  }
   return true;
 }
 
@@ -1112,12 +1189,16 @@ defineCommand('move', (world, pid, cmd) => {
   });
 });
 
+/** Visible now, or a structure the team remembers (attacking a fogged ghost, C&C style). */
+function known(world: World, pid: number, t: Entity): boolean {
+  const team = teamOf(world, pid);
+  return teamCanSee(world, team, t) || (t.kind === 'structure' && !!world.vision[team]?.ghosts.has(t.id));
+}
+
 function attackAllowed(world: World, pid: number, t: Entity | undefined, force: boolean): t is Entity {
   if (!t || t.hp <= 0) return false;
   if (!force && t.owner >= 0 && !areEnemies(world, pid, t.owner)) return false;
-  const team = teamOf(world, pid);
-  // Visible now, or a structure the team remembers (attacking a fogged ghost, C&C style).
-  return teamCanSee(world, team, t) || (t.kind === 'structure' && !!world.vision[team]?.ghosts.has(t.id));
+  return known(world, pid, t);
 }
 
 defineCommand('attack', (world, pid, cmd) => {
@@ -1151,12 +1232,8 @@ defineCommand('stance', (world, pid, cmd) => {
   for (const u of ownedUnits(world, pid, cmd.units ?? [])) {
     if (u.isCommander) continue;
     u.stance = cmd.stance;
-    if (!u.order && (cmd.stance === 'hold' || cmd.stance === 'hold_fire')) {
-      if (isMoving(u) && (u.fx.chasing || u.fx.returning)) stopMoving(world, u);
-      delete u.fx.chasing;
-      delete u.fx.returning;
-      setAnchor(u, u.x, u.y);
-    }
+    // Whatever it went for by itself (a chase, the way back, a find): it stops, and this is its post now.
+    if (!u.order && (cmd.stance === 'hold' || cmd.stance === 'hold_fire')) clearOrders(world, u);
     if (cmd.stance === 'hold_fire' && !u.fx.forceTarget) u.targetId = 0;
   }
 });
@@ -1253,15 +1330,19 @@ defineCommand('ability', (world, pid, cmd) => {
     for (const u of units) castAbility(world, u, abilityOf(u, cmd.ability)!);
     return;
   }
+  if (a0.hostile && !weaponsHot(world)) return;
   // Targeted abilities smart-cast: the closest ready unit casts, walking into range first if needed.
-  const tgt = cmd.target ? getEntity(world, cmd.target) : undefined;
-  if ((a0.targeting === 'unit' || a0.targeting === 'structure') && (!tgt || tgt.kind !== (a0.targeting === 'unit' ? 'unit' : 'structure'))) return;
-  const pt = tgt ? { x: tgt.x, y: tgt.y } : clampToMap(world, cmd.x ?? 0, cmd.y ?? 0);
+  const tgt = a0.targeting !== 'point' ? getEntity(world, cmd.target ?? 0) : undefined;
+  if (a0.targeting !== 'point' && !abilityAllowed(world, pid, a0, tgt)) {
+    vox(world, pid, 'Invalid target.', 2);
+    return;
+  }
+  const pt = clampToMap(world, cmd.x ?? 0, cmd.y ?? 0);
   let caster: Unit | null = null;
   let best = Infinity;
   for (const u of units) {
     if (abilityCooldownLeft(world, u, cmd.ability) > 0 || !canAct(u)) continue;
-    const dd = d2(u.x, u.y, pt.x, pt.y);
+    const dd = tgt ? dist2ToTarget(u.x, u.y, tgt) : d2(u.x, u.y, pt.x, pt.y);
     if (dd < best) {
       best = dd;
       caster = u;
@@ -1275,7 +1356,8 @@ defineCommand('ability', (world, pid, cmd) => {
     return;
   }
   if (caster.deployed) return;
-  const g = moveGoal(world, caster, pt.x, pt.y);
+  const to = tgt ? nearSide(caster, tgt) : pt;
+  const g = moveGoal(world, caster, to.x, to.y);
   assign(world, caster, { k: 'move', x: g.x, y: g.y, force: true }, false);
   caster.fx.pendingCast = { id: a.id, x: pt.x, y: pt.y, target: tgt ? tgt.id : 0 } satisfies PendingCast;
 });

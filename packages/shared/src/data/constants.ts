@@ -287,6 +287,10 @@ export const BEHAVIOR = {
   repairDroneRangeTiles: 3,
   repairDroneHpPerSec: 25,
   repairDroneScanTiles: 12,
+  /** Units that fetch what lies about (§15.1 Magpie): how far from their post (tiles). */
+  collectTiles: 10,
+  /** Units with their guns along the sides turn one of them to the enemy this fast (angle units per tick, 1024 = 360°). */
+  sideTurn: 6,
   /** Armed neutral units within this many tiles of a site block an Engineer capture ("clear any guards first", §13.1). */
   captureGuardTiles: 8,
   /** Capture channel by structure (Ancient Spire 20 s, §16); every other capture is instant (C&C). */
@@ -316,6 +320,8 @@ export const COMBAT = {
   entrenchSec: 3,
   entrenchArmorPct: 30,
   highGroundRangeBonus: 1,
+  /** Up to this far off the bow a target is ahead of a unit, as far off the stern behind it; else on its flank. */
+  bowDeg: 45,
   stealthProximityTiles: 1.5,
   stealthRevealAfterFireSec: 2,
   garrisonDamageTaken: 0.5,

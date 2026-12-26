@@ -12,6 +12,7 @@ export interface WeaponOpts {
   chargeTicks?: number;
   pierce?: boolean;
   melee?: boolean;
+  bonus?: WeaponDef['bonus'];
   /** Damage per shot given directly instead of computed from DPS. */
   perShot?: number;
 }
@@ -39,6 +40,7 @@ export function weapon(id: string, type: DamageType, dps: number, range: number,
     chargeTicks: o.chargeTicks,
     pierce: o.pierce,
     melee: o.melee,
+    bonus: o.bonus,
   };
 }
 

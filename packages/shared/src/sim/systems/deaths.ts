@@ -116,6 +116,8 @@ function creditKill(world: World, credit: Credit, victim: Entity): void {
     ku.kills++;
     const mvp = kp.stats.mvpUnit;
     if (!mvp || ku.kills > mvp.kills) kp.stats.mvpUnit = { def: ku.def, kills: ku.kills };
+    const { killLoot } = unitDef(ku.def);
+    if (killLoot) addCash(world, kp, killLoot * MILLI, 'loot');
   }
   unitKilled(world, credit.owner, victim, ku);
 }

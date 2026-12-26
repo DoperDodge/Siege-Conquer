@@ -1,7 +1,7 @@
 // The classes of things a faction's traits speak of (§15): "all troops −15% HP", "walls and turrets +50% HP". Used by
 // the `mods` in the trait data (data/types.ts TraitMod) and by the code of traits that are more than a number.
 
-import { structureRole, unitRole } from './registry';
+import { structureDef, structureRole, unitDef, unitRole } from './registry';
 import type { StructureDef, UnitDef } from './types';
 
 /** What a building of §10.2 does when it is powered, or null: walls, mines, industry... */
@@ -30,7 +30,8 @@ const ECONOMY = new Set(['harvester', 'refinery', 'mechanical_drill', 'pneumatic
 
 /**
  * Does this unit or building belong to class `cls`?
- * Units: 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops).
+ * Units: 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops); 'ground_units'
+ * and, without the infantry, 'ground_vehicles' are whatever is on the ground, Harvesters, Guardians and the map's own too.
  * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2).
  * Both: 'economy', 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
  */
@@ -53,6 +54,8 @@ export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef,
     }
   }
   const u = def as UnitDef;
+  if (cls === 'ground_units') return u.move !== 'air';
+  if (cls === 'ground_vehicles') return u.move !== 'air' && u.armor !== 'infantry';
   if (!isTroop(u)) return false;
   switch (cls) {
     case 'troops':
@@ -68,4 +71,9 @@ export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef,
     default:
       return false;
   }
+}
+
+/** The same for a unit or building on the map. */
+export function entityIs(e: { kind: 'unit' | 'structure'; def: string }, cls: string): boolean {
+  return e.kind === 'unit' ? inClass('unit', unitDef(e.def), cls) : inClass('structure', structureDef(e.def), cls);
 }

@@ -479,6 +479,14 @@ describe('abilities & claims', () => {
     expect(collect(sim, 2, (e) => e.t === 'fx' && e.id === 'flare').length).toBe(0); // cooling down
   });
 
+  it('a Flare goes where it is aimed, whatever else the command names: it finds nobody by id', () => {
+    const { sim, w } = setup();
+    const bike = unitAt(w, 'scout_bike', 0, FX, FY);
+    const hidden = unitAt(w, 'rifleman', 1, FX, FY + 40); // far beyond the Flare's 20 tiles
+    sim.command(0, { t: 'ability', units: [bike.id], ability: 'flare', x: bike.x + 4 * TILE, y: bike.y, target: hidden.id });
+    expect(collect(sim, 2, (e) => e.t === 'fx' && e.id === 'flare')).toEqual([expect.objectContaining({ x: bike.x + 4 * TILE, y: bike.y })]);
+  });
+
   it('Orbital Cache claim: 4 s within a tile; damage resets it; enemies pause it', () => {
     const { sim, w } = setup();
     const pk: Pickup = { id: 900_000, kind: 'cache', x: (FX + 3) * TILE + TILE / 2, y: FY * TILE + TILE / 2, cash: 2000 * MILLI, materials: {}, beaconUntil: 0, landTick: 0, expiresTick: 0, claim: null, from: -1 };

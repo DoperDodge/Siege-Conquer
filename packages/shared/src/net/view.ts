@@ -30,6 +30,7 @@ import type { CargoId, MapSite, Order, Phase, Player, QueueCategory, SimEvent, S
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
 import { canSee, shownVeils, teamFogStates, tileVisible } from '../sim/visibility';
+import { isStealthed } from '../sim/vision/query';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
 import { relaunchStageTicks } from '../sim/royale/relaunch';
@@ -915,12 +916,6 @@ function orderGoal(o: Order): [number, number] {
   }
 }
 
-function isStealthedNow(world: World, u: Unit, d: UnitDef): boolean {
-  if (u.burrowed) return true;
-  if (d.stealth === 'permanent') return true;
-  return d.stealth === 'stationary' && world.tick - u.lastMovedTick > 40;
-}
-
 function unitView(world: World, pid: number, team: number, u: Unit, visible: Set<number>): UnitView {
   const d = unitDef(u.def);
   const own = u.owner === pid;
@@ -951,7 +946,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
       flags |= UF.INSIDE;
       inside = u.inside;
     } else flags |= UF.SELECTABLE;
-    if (isStealthedNow(world, u, d)) flags |= UF.STEALTHED;
+    if (isStealthed(world, u)) flags |= UF.STEALTHED;
     if (u.order) {
       order = u.order.k;
       [orderX, orderY] = orderGoal(u.order);

@@ -1,4 +1,5 @@
 import { buildBuckets, crushPass, layerFor, prepass, separate } from '../nav/collide';
+import { dragStep } from '../nav/drag';
 import { syncNav, teamKeyOf } from '../nav/grid';
 import { terrainHazards, veilPush } from '../nav/hazards';
 import { moveInfo } from '../nav/info';
@@ -27,6 +28,7 @@ export function movement(world: World): void {
     const layer = air ? null : layerFor(world, nav, u);
     terrainHazards(world, nav, u, mi);
     if (nav.graceActive && veilPush(world, nav, u, mi, layer, tk)) continue;
+    if (u.fx.drag && dragStep(world, nav, u, mi, layer, tk)) continue;
     const st = u.fx.nav as NavState | undefined;
     if (!st) continue;
     if (!st.active) {
