@@ -8,24 +8,15 @@
 import type { StructureDef } from '../data/types';
 import { P, quantizeHex } from '../data/palette';
 import { FACTIONS } from '../data/factions';
+import { factionBuilding } from './factions';
 import { createImage, dither, fillRect, getPx, line, outline, setPx, blit, CLEAR, strokeRect, type IndexedImage } from './image';
-import { mat, MARKER_BASE, projectPoint, renderStack, vbox, vcyl, vdome, voxels, vset, type Voxels } from './stack';
+import { GLOW_AETHER, GLOW_COLD, GLOW_HOT, LIGHT, T1, T2, T3, antenna, block, chimney, dish, door, glyphDeco, lights, pad, roofCorners, type Build, type Builder } from './parts';
+import { mat, projectPoint, renderStack, vbox, vcyl, vdome, voxels, vset, type Voxels } from './stack';
 import { buildSheet, cropImage, opaqueBounds } from './sheet';
 import { ArtRng } from './rng';
 import { cosInt, sinInt, TRIG_ONE } from '../math/trig';
 import { renderText, FONT_5x7, measureLine } from './font';
 import { structureBarrelKey, structureSpriteKey, type SpriteSheet } from './types';
-
-const T1 = P.team1;
-const T2 = P.team2;
-const T3 = P.team3;
-
-/** Blinking team light marker. */
-const LIGHT = MARKER_BASE + 13;
-/** Glow markers flicker between two warm (or cold) shades per frame. */
-const GLOW_HOT = MARKER_BASE + 20;
-const GLOW_COLD = MARKER_BASE + 21;
-const GLOW_AETHER = MARKER_BASE + 22;
 
 function remapFor(frame: number): (m: number) => number {
   return (m) => {
@@ -61,24 +52,6 @@ export function structureAccent(def: StructureDef): number {
   return CATEGORY_ACCENT[def.category];
 }
 
-/** Screen-space decoration drawn after voxel rendering; `oh` = overhang rows above the footprint. */
-type Deco = (img: IndexedImage, frame: number, toScreen: (x: number, y: number, z: number) => [number, number]) => void;
-
-interface Build {
-  W: number;
-  H: number;
-  v: Voxels;
-  decos: Deco[];
-  /** Roof rectangle (model coords) for the letter, or null. */
-  roof: { x0: number; y0: number; x1: number; y1: number; z: number } | null;
-  letter: string | null;
-  /** Extra rows needed above the model by decorations (antennas, smoke). */
-  decoTop: number;
-  accent: number;
-  /** Turret barrel spec (pivot at footprint centre). */
-  barrel?: { z: number; len: number; twin: boolean; color: number; tip: number; head: number; headR: number; style: 'gun' | 'coil' | 'laser' | 'mortar' | 'rail' | 'flak' };
-}
-
 function newBuild(def: StructureDef, w: number, h: number): Build {
   const W = w * 16;
   const H = h * 16;
@@ -92,113 +65,7 @@ function initials(name: string, w: number): string {
   return words[0][0].toUpperCase();
 }
 
-/** Footprint pad: concrete slab under most structures (z 0). */
-function pad(b: Build, inset = 1, color: number = P.slate): void {
-  vbox(b.v, inset, inset, 0, b.W - inset, b.H - inset, 1, mat(color));
-}
-
-/**
- * A building block: walls (south face shows the wall color's darker partner), roof, team trim on the roof rim
- * and an accent band on the walls. Returns the roof rectangle.
- */
-function block(b: Build, x0: number, y0: number, x1: number, y1: number, h: number, opts: { wall?: number; roof?: number; trim?: boolean; band?: boolean; z0?: number } = {}): NonNullable<Build['roof']> {
-  const z0 = opts.z0 ?? 1;
-  const wall = opts.wall ?? P.steel;
-  const roof = opts.roof ?? P.mist;
-  vbox(b.v, x0, y0, z0, x1, y1, z0 + h - 1, mat(wall));
-  vbox(b.v, x0, y0, z0 + h - 1, x1, y1, z0 + h, mat(roof));
-  const zr = z0 + h - 1;
-  if (opts.trim !== false) {
-    for (let x = x0; x < x1; x++) {
-      vset(b.v, x, y0, zr, mat(T2));
-      vset(b.v, x, y1 - 1, zr, mat(T1));
-    }
-    for (let y = y0; y < y1; y++) {
-      vset(b.v, x0, y, zr, mat(T2));
-      vset(b.v, x1 - 1, y, zr, mat(T1));
-    }
-  }
-  if (opts.band !== false && h >= 4) vbox(b.v, x0, y1 - 1, z0 + 1, x1, y1, z0 + 2, mat(b.accent));
-  return { x0, y0, x1, y1, z: zr };
-}
-
-function lights(b: Build, pts: readonly (readonly [number, number, number])[]): void {
-  for (const [x, y, z] of pts) vset(b.v, x, y, z, LIGHT);
-}
-
-function roofCorners(r: NonNullable<Build['roof']>): [number, number, number][] {
-  return [
-    [r.x0 + 1, r.y0 + 1, r.z + 1],
-    [r.x1 - 2, r.y0 + 1, r.z + 1],
-  ];
-}
-
-/** Door on the south wall of a block (screen-space; drawn dark with a team lintel). */
-function door(b: Build, x0: number, x1: number, ySouth: number, h: number, hazard = false): void {
-  b.decos.push((img, _f, ts) => {
-    for (let z = 1; z < 1 + h; z++) {
-      for (let x = x0; x < x1; x++) {
-        const [sx, sy] = ts(x, ySouth, z);
-        const stripe = hazard && ((x + z) & 3) < 2;
-        setPx(img, sx, sy, hazard ? (stripe ? P.yellow : P.night) : z === h ? T1 : P.night);
-      }
-    }
-  });
-}
-
-function chimney(b: Build, x: number, y: number, zBase: number, h: number, smoke = true): void {
-  vbox(b.v, x, y, zBase, x + 2, y + 2, zBase + h, mat(P.lavGrey));
-  vset(b.v, x, y, zBase + h - 1, mat(P.night));
-  if (!smoke) return;
-  b.decoTop = Math.max(b.decoTop, 5);
-  b.decos.push((img, f, ts) => {
-    const [sx, sy] = ts(x, y, zBase + h);
-    const puffs = f === 0 ? [[0, -2], [1, -4]] : [[1, -3], [0, -5], [1, -6]];
-    for (const [dx, dy] of puffs) {
-      setPx(img, sx + dx, sy + dy, P.steel);
-      if (dither(sx + dx + 1, sy + dy, 8)) setPx(img, sx + dx + 1, sy + dy, P.mist);
-    }
-  });
-}
-
-function antenna(b: Build, x: number, y: number, z: number, len: number): void {
-  b.decoTop = Math.max(b.decoTop, len + 1);
-  b.decos.push((img, f, ts) => {
-    const [sx, sy] = ts(x, y, z);
-    line(img, sx, sy, sx, sy - len, P.lavGrey);
-    setPx(img, sx, sy - len - 1, f === 0 ? T3 : T1);
-  });
-}
-
-function dish(b: Build, x: number, y: number, z: number, r: number, spin: boolean): void {
-  b.decos.push((img, f, ts) => {
-    const [sx, sy] = ts(x, y, z);
-    const flip = spin && f === 1;
-    for (let dx = -r; dx <= r; dx++) {
-      const yy = Math.round(Math.abs(dx) * 0.5);
-      setPx(img, sx + (flip ? -dx : dx), sy - 1 - (r - yy) + r, P.mist);
-    }
-    for (let dx = -r + 1; dx <= r - 1; dx++) setPx(img, sx + dx, sy - 1, P.steel);
-    line(img, sx, sy - 1, sx + (flip ? -1 : 1), sy - 3, P.lavGrey);
-    setPx(img, sx + (flip ? -1 : 1), sy - 3, P.brightRed);
-  });
-}
-
-function glyphDeco(b: Build, text: string, color: number): void {
-  b.letter = null;
-  b.decos.push((img, _f, ts) => {
-    const r = b.roof;
-    if (!r) return;
-    const [x0, y0] = ts(r.x0, r.y0, r.z);
-    const [x1, y1] = ts(r.x1, r.y1, r.z);
-    const w = measureLine(text, FONT_5x7);
-    renderText(img, text, Math.floor((x0 + x1 - w) / 2), Math.floor((y0 + y1 - 7) / 2), color, { shadow: P.night });
-  });
-}
-
 // ----------------------------------------------------------------------------------------------- builders
-
-type Builder = (b: Build, def: StructureDef, rng: ArtRng) => void;
 
 const genericBlock: Builder = (b) => {
   pad(b);
@@ -705,6 +572,8 @@ const special: Builder = (b, def, rng) => {
 function builderFor(def: StructureDef): Builder {
   const id = def.id;
   const flags = def.flags ?? [];
+  const own = factionBuilding(id);
+  if (own) return own;
   if (def.turret) return (b) => turretBase(b, def);
   if (flags.includes('landmine')) return mine;
   if (/energy_barrier/.test(id)) return barrier;

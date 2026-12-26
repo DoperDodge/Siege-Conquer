@@ -11,16 +11,13 @@
 
 import type { UnitDef } from '../data/types';
 import { P } from '../data/palette';
+import { factionFigure, factionModel } from './factions';
 import { createImage, line, outline, setPx, getPx, CLEAR, blit, silhouette, type IndexedImage } from './image';
-import { hiColor, sideColor, mat, MARKER_BASE, renderFootprint, renderStack, projectPoint, vbox, vcyl, voxels, vpoly, vset, type Voxels } from './stack';
+import { FLAME_1, FLAME_2, FLAME_3, LIGHT, T0, T1, T2, T3, TREAD_A, TREAD_B, treads, wheel, type Barrel, type InfStyle, type InfWeapon, type Rotor, type UnitModel } from './parts';
+import { hiColor, sideColor, mat, renderFootprint, renderStack, projectPoint, vbox, vcyl, voxels, vpoly, vset, type Voxels } from './stack';
 import { buildSheet, centerCrop, outlineSheet } from './sheet';
 import { ArtRng } from './rng';
 import { unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from './types';
-
-const T0 = P.team0;
-const T1 = P.team1;
-const T2 = P.team2;
-const T3 = P.team3;
 
 export type UnitClass =
   | 'infantry'
@@ -84,20 +81,6 @@ const GUN8: readonly (readonly [number, number])[][] = [
   [[8, 5], [9, 4]],
 ];
 
-type InfWeapon = 'rifle' | 'rocket' | 'tool' | 'flamer' | 'zapper' | 'sniper' | 'none';
-
-interface InfStyle {
-  helmet: number;
-  /** Silhouette extras: merc wide-brim hat, engineer side tool pack. */
-  brim: boolean;
-  sidePack: boolean;
-  skin: number;
-  pants: number;
-  pack: number;
-  weapon: InfWeapon;
-  gun: number;
-}
-
 function infantryStyle(def: UnitDef): InfStyle {
   const w = def.weapons[0];
   let weapon: InfWeapon = 'rifle';
@@ -118,6 +101,7 @@ function infantryStyle(def: UnitDef): InfStyle {
     pack: engineer ? P.orange : P.oliveDark,
     weapon,
     gun: weapon === 'rocket' ? P.olive : weapon === 'flamer' ? P.copper : P.lavGrey,
+    ...factionFigure(def.id),
   };
 }
 
@@ -137,6 +121,8 @@ function drawWeapon(img: IndexedImage, d: number, st: InfStyle, bob: number, sho
       if (st.weapon === 'zapper') c = P.aquaLight;
       else if (st.weapon === 'rocket') c = P.oliveDark;
       else if (st.weapon === 'tool') c = P.mist;
+      if (st.tip !== undefined) c = st.tip;
+      if (st.flared) setPx(img, x + fy, y - fx + bob, c);
     }
     if (st.weapon === 'tool') c = i === 0 ? P.steel : P.mist;
     setPx(img, x, y + bob, c);
@@ -178,7 +164,7 @@ function drawLegs(img: IndexedImage, d: number, phase: number, st: InfStyle): vo
   if (right) setPx(img, 7, 9, P.night);
 }
 
-function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, hit: boolean): void {
+function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, step: number, hit: boolean): void {
   const [, fy] = DIR8[d];
   const back = fy < 0;
   const y0 = 3 + bob;
@@ -210,6 +196,7 @@ function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, 
     setPx(img, 4, y0 + 3, st.pack);
     setPx(img, 4, y0 + 4, P.copper);
   }
+  st.wear?.({ img, d, y: y0, step });
   if (hit) setPx(img, 6, y0 + 3, P.brightRed);
 }
 
@@ -241,7 +228,7 @@ function renderInfantry(st: InfStyle, anim: string, d: number, f: number): Index
     const s = fx !== 0 ? -fx : d === 2 ? 1 : -1;
     if (f === 0) {
       drawLegs(img, d, 0, st);
-      drawTorsoHead(img, d, st, 0, true);
+      drawTorsoHead(img, d, st, 0, 0, true);
     } else if (f === 1) {
       // Mid-fall: legs planted, torso and head tipping backwards.
       setPx(img, 6, 9, P.night);
@@ -275,7 +262,7 @@ function renderInfantry(st: InfStyle, anim: string, d: number, f: number): Index
   }
   if (behind) drawWeapon(img, d, st, bob, shoot, recoil);
   drawLegs(img, d, phase, st);
-  drawTorsoHead(img, d, st, bob, false);
+  drawTorsoHead(img, d, st, bob, phase, false);
   if (anim === 'idle' && f === 1) setPx(img, 6, 3, hiColor(hiColor(st.helmet))); // helmet glint
   if (!behind) drawWeapon(img, d, st, bob, shoot, recoil);
   return outline(img);
@@ -393,16 +380,6 @@ function beastSheet(def: UnitDef): SpriteSheet {
 
 // ============================================================================================ voxel models
 
-/** Tread / wheel stripe markers (alternate per frame so tracks appear to roll). */
-const TREAD_A = MARKER_BASE;
-const TREAD_B = MARKER_BASE + 1;
-/** Thruster flame markers: near / mid / far (far only while thrusting). */
-const FLAME_1 = MARKER_BASE + 10;
-const FLAME_2 = MARKER_BASE + 11;
-const FLAME_3 = MARKER_BASE + 12;
-/** Blinking team light. */
-const LIGHT = MARKER_BASE + 13;
-
 function frameRemap(anim: string, f: number): (m: number) => number {
   const thrust = anim === 'thrust';
   return (m) => {
@@ -423,54 +400,6 @@ function frameRemap(anim: string, f: number): (m: number) => number {
         return 0;
     }
   };
-}
-
-interface Barrel {
-  /** Start / length along the forward axis (model px from the pivot). */
-  f0: number;
-  len: number;
-  /** Lateral offset (right +). */
-  r: number;
-  z: number;
-  color: number;
-  tip: number;
-}
-
-interface Rotor {
-  f: number;
-  r: number;
-  z: number;
-  radius: number;
-}
-
-interface UnitModel {
-  size: number;
-  /** Body voxels (may vary by frame for walkers). */
-  body: (anim: string, frame: number) => Voxels;
-  bodyAnims: Record<string, number>;
-  turret?: Voxels;
-  barrels?: Barrel[];
-  rotors?: Rotor[];
-  air?: boolean;
-  /** Screen lift of airborne bodies above their shadow (px), stored in meta.altitude. */
-  altitude?: number;
-}
-
-function treads(v: Voxels, x0: number, x1: number, y0: number, y1: number, h: number): void {
-  for (let x = x0; x < x1; x++) {
-    const m = x % 2 === 0 ? TREAD_A : TREAD_B;
-    for (let y = y0; y < y1; y++) {
-      for (let z = 0; z < h - 1; z++) vset(v, x, y, z, mat(P.night));
-      vset(v, x, y, h - 1, m);
-    }
-  }
-}
-
-function wheel(v: Voxels, x: number, y: number, len = 2): void {
-  for (let k = 0; k < len; k++) {
-    vset(v, x + k, y, 0, mat(P.night));
-    vset(v, x + k, y, 1, (x + k) % 2 === 0 ? TREAD_A : TREAD_B);
-  }
 }
 
 function seeded(def: UnitDef): ArtRng {
@@ -608,7 +537,7 @@ function walker(def: UnitDef): UnitModel {
   const turret = voxels(10, 10, 11);
   vbox(turret, 3, 2, 6, 8, 8, 8, mat(T1)); // torso
   if (neutral) vbox(turret, 4, 4, 9, 6, 6, 11, mat(accent)); // crest
-  if (lance) vbox(turret, 4, 0, 6, 8, 1, 10, mat(T2)); // shield plate
+  if (lance) vbox(turret, 4, 0, 4, 8, 1, 8, mat(T2)); // shield plate
   vbox(turret, 3, 3, 8, 7, 7, 9, mat(T2));
   vset(turret, 7, 4, 7, mat(accent)); // visor
   vset(turret, 7, 5, 7, mat(accent));
@@ -621,7 +550,7 @@ function walker(def: UnitDef): UnitModel {
     bodyAnims: { move: 2 },
     turret,
     barrels: lance
-      ? [{ f0: 1, len: 7, r: 4, z: 6, color: P.steel, tip: accent }]
+      ? [{ f0: 1, len: 6, r: 4, z: 5, color: P.steel, tip: accent }]
       : melee
       ? [
           { f0: 1, len: 2, r: -4, z: 6, color: P.steel, tip: accent },
@@ -811,6 +740,8 @@ function commander(def: UnitDef): UnitModel {
 }
 
 function modelFor(def: UnitDef, cls: UnitClass): UnitModel {
+  const own = factionModel(def.id);
+  if (own) return own(def);
   switch (cls) {
     case 'light':
       return lightVehicle(def);

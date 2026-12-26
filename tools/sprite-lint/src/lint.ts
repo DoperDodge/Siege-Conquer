@@ -103,6 +103,9 @@ export function checkCanvas(kind: string, w: number, h: number, meta?: Record<st
     }
     case 'projectile':
       return w <= 16 && h <= 16 ? null : `projectile canvas ${w}×${h} larger than 16×16`;
+    case 'effect':
+      // The guide sets no size for effects; the largest is the dust that rolls out from under a landing Core (64×64).
+      return w <= 128 && h <= 128 ? null : `effect canvas ${w}×${h} larger than 128×128`;
     default:
       return w <= 64 && h <= 64 ? null : `${kind} canvas ${w}×${h} larger than 64×64`;
   }
