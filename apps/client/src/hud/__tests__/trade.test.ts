@@ -1,8 +1,10 @@
-// The trade window (§8.8, D-CLIENT-48): its place on every screen, what it says, what its buttons do and what opens it.
-import { MATERIALS, MATERIAL_SHORT, structureDef, type Command, type FactionId, type MaterialId } from '@fallpoint/shared';
+// The trade window (§8.8, D-CLIENT-48) and what a Black Market does on the side (§15.1, D-CLIENT-52): its place on every
+// screen, what it says, what its buttons do and what opens it.
+import { CONTRABAND, MATERIALS, MATERIAL_SHORT, RELICS, contrabandDef, relicDef, structureDef, type Command, type FactionId, type MaterialId } from '@fallpoint/shared';
 import type { BuildableView, PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { exchangePrice } from '@fallpoint/shared/sim/exchange';
 import { describe, expect, it } from 'vitest';
+import { abilityBrief } from '../../game/aim';
 import { PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import { cellRect, computeLayout, overlaps, phoneCashTap, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
@@ -29,7 +31,17 @@ describe('layout', () => {
     // An icon and a short name; "SELL 100": with the button's border.
     rule(l.cells.every((r) => r.w >= 8 + 2 + textWidth('H2O') + 6), 'names fit');
     rule(l.buttons.every((r) => r.w >= textWidth('SELL 100') + 5) && l.auto.w >= textWidth('MISSING MATERIALS ARE BOUGHT') + 5, 'labels fit');
-    if (layout !== 'desktop') rule([...l.cells, ...l.buttons, l.auto].every((r) => r.w >= 33 && r.h >= 26) && l.close.w >= 20 && l.close.h >= 20, 'big enough for a finger');
+    // A Black Market's other side: its button where the materials leave two cells free, the pieces in place of the
+    // materials, the relics in place of the trades. A piece's row has its icon, its name with the price, and what it does.
+    const other = [l.head, l.close, ...l.items, l.detail, ...l.relics, l.auto];
+    const priced = (c: (typeof CONTRABAND)[number]) => c.name.toUpperCase() + ' $' + c.price.toLocaleString('en-US');
+    rule([l.shop, ...other].every((r) => inside(l.rect, r) && [r.x, r.y, r.w, r.h].every(Number.isInteger)), 'the other side: inside');
+    rule(!parts.some((r) => overlaps(r, l.shop)) && !other.some((r, i) => other.slice(i + 1).some((o) => overlaps(r, o))), 'the other side: apart');
+    rule(l.items.length === CONTRABAND.length && l.relics.length === 2 && l.relics.every((r) => inside(l.desk, r)), 'the other side: complete');
+    rule(l.shop.w >= textWidth('CONTRABAND') + 5 && RELICS.every((r) => l.relics[0].w >= textWidth('SELL ' + r.name.toUpperCase()) + 5), 'the other side: labels fit');
+    rule(CONTRABAND.every((c) => l.items[0].w >= Math.max(12 + textWidth(priced(c)), textWidth(abilityBrief(c)) + 2 * 9) + 5), 'the other side: pieces fit');
+    const touched = [...l.cells, ...l.buttons, l.auto, l.shop, ...l.items, ...l.relics];
+    if (layout !== 'desktop') rule(touched.every((r) => r.w >= 33 && r.h >= 26) && l.close.w >= 20 && l.close.h >= 20, 'big enough for a finger');
     return bad;
   }
 
@@ -257,6 +269,135 @@ describe('the trade window', () => {
       expect([s.state.placement?.defId, s.state.trade]).toEqual([def, null]);
       s.hud.destroy();
     }
+  });
+});
+
+describe('what a Black Market does on the side (§15.1, D-CLIENT-52)', () => {
+  const BLACK = { ...PRICES, at: 'black_market' };
+  const PIECES = ['trade-smoke_bomb', 'trade-sticky_mine', 'trade-informant'];
+  const SLOTS = ['trade-relic-0', 'trade-relic-1'];
+  const how = (layout: Layout) => (layout === 'desktop' ? {} : TOUCH);
+  const shown = (s: Setup) => s.hud.ctx.buttons.filter((x) => x.visible && /^trade-/.test(x.region.name)).map((x) => x.region.name);
+  const on = (s: Setup, name: string) => texts(s, button(s, name).view).map((t) => t.text);
+  const sent = (s: Setup) => s.t.sent.filter((c: Command) => c.t === 'contraband_buy' || c.t === 'fence');
+  /** At a Black Market of yours, on its other side. */
+  function other(layout: Layout, w: number, h: number, scale: number, you: Partial<PrivateState> = {}): Setup {
+    const s = setup(layout, w, h, 1, scale);
+    market(s, { copper: 250 }, { trade: BLACK, ...you });
+    s.client.intents.emit({ t: 'Trade', shop: true });
+    s.frame();
+    return s;
+  }
+
+  it('CONTRABAND stands beside the last materials, with what is in the hold; an Exchange has none', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      market(s, { copper: 250 });
+      open(s);
+      expect(shown(s)).not.toContain('trade-contraband');
+      market(s, { copper: 250 }, { trade: BLACK, contraband: ['smoke_bomb'] });
+      expect(on(s, 'trade-contraband')).toEqual(['CONTRABAND', 'HOLD 1/3']);
+      expect(shown(s)).toHaveLength(MATERIALS.length + 6 + 3); // the trades; the way out, this, auto-buy
+      press(s, 'trade-contraband', how(layout));
+      expect(s.state.trade).toEqual({ material: 'copper', shop: true });
+      expect(shown(s).sort()).toEqual(['trade-close', 'trade-materials', ...PIECES, ...SLOTS].sort());
+      expect(reads(s)).toEqual(expect.arrayContaining(['BLACK MARKET', '$4,350', 'YOU CARRY 1 OF 3']));
+      // Back to the material you came from, and shut.
+      press(s, 'trade-materials', how(layout));
+      expect(s.state.trade).toEqual({ material: 'copper' });
+      expect(shown(s)).toHaveLength(MATERIALS.length + 6 + 3);
+      press(s, 'trade-contraband', how(layout));
+      press(s, 'trade-close', how(layout));
+      expect([s.state.trade, shown(s)]).toEqual([null, []]);
+      s.hud.destroy();
+    }
+  });
+
+  it('three pieces, what each costs and does; a press buys one', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = other(layout, w, h, scale, { contraband: ['sticky_mine'], cash: 1_499_000 });
+      expect(PIECES.map((n) => on(s, n))).toEqual([
+        ['SMOKE BOMB $300', 'BLOCKS THE SIGHT FOR 12S'],
+        ['STICKY MINE $400', '1', '400 DAMAGE AFTER 5S'],
+        ['BRIBED INFORMANT $1,500', 'FINDS ONE ENEMY CORE'],
+      ]);
+      expect(PIECES.map((n) => button(s, n).disabled)).toEqual([false, false, true]); // a dollar short
+      for (const n of PIECES) press(s, n, how(layout));
+      expect(sent(s)).toEqual([
+        { t: 'contraband_buy', item: 'smoke_bomb' },
+        { t: 'contraband_buy', item: 'sticky_mine' },
+      ]);
+      expect(region(s, 'trade-informant').tooltip!()).toEqual({ title: 'BRIBED INFORMANT', lines: [{ text: contrabandDef('informant')!.desc }] });
+      s.hud.destroy();
+    }
+  });
+
+  it('a full hold takes no more', () => {
+    const s = other('desktop', 1920, 1080, 3, { contraband: ['smoke_bomb', 'smoke_bomb', 'informant'], cash: 9_000_000 });
+    expect(reads(s)).toContain('YOU CARRY 3 OF 3');
+    expect(PIECES.map((n) => [button(s, n).disabled, on(s, n).at(-1)])).toEqual(PIECES.map(() => [true, 'HOLD FULL']));
+    press(s, 'trade-smoke_bomb');
+    expect(sent(s)).toEqual([]);
+    s.hud.destroy();
+  });
+
+  it('it buys relics too: which one, and for how much', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = other(layout, w, h, scale, { relics: ['gold_seeder'] });
+      expect(SLOTS.map((n) => [...on(s, n), button(s, n).disabled])).toEqual([
+        ['SELL GOLD SEEDER', '+$2,000', false],
+        ['RELIC SLOT 2 IS EMPTY', '$2,000 FOR A RELIC', true],
+      ]);
+      expect(region(s, 'trade-relic-0').tooltip!()).toEqual({ title: 'GOLD SEEDER', lines: [{ text: relicDef('gold_seeder')!.desc }] });
+      expect(region(s, 'trade-relic-1').tooltip!()).toBeNull();
+      for (const n of SLOTS) press(s, n, how(layout));
+      expect(sent(s)).toEqual([{ t: 'fence', slot: 0 }]);
+      s.hud.destroy();
+    }
+  });
+
+  it('on a phone it says where to find what you carry: under RELIC', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = other(layout, w, h, scale);
+      expect(reads(s)).not.toContain('USE: RELIC');
+      market(s, {}, { trade: BLACK, contraband: ['informant'] });
+      expect(reads(s).includes('USE: RELIC')).toBe(layout === 'phone');
+      s.hud.destroy();
+    }
+  });
+
+  it('every text stays inside and off its neighbours, with the longest there are', () => {
+    const longest = [...RELICS].sort((a, c) => textWidth(c.name.toUpperCase()) - textWidth(a.name.toUpperCase()))[0].id;
+    for (const [layout, w, h, scale] of SCREENS) {
+      for (const contraband of [[], ['informant', 'informant'], ['informant', 'informant', 'informant']]) {
+        const s = other(layout, w, h, scale, { contraband, relics: contraband.length ? [longest, longest] : [], cash: 12_345_678_000 });
+        const { rect } = windowOf(s);
+        const pane = { x: rect!.x + 3, y: rect!.y + 3, w: rect!.w - 6, h: rect!.h - 6 };
+        const list = texts(s, windowOf(s)['view']);
+        for (const t of list) expect(inside(pane, t.r), layout + ' ' + t.text).toBe(true);
+        for (let i = 0; i < list.length; i++) for (let k = i + 1; k < list.length; k++) expect(overlaps(list[i].r, list[k].r), [layout, list[i].text, list[k].text].join(' / ')).toBe(false);
+        for (const x of shown(s).map((n) => button(s, n))) {
+          for (const t of texts(s, x.view)) {
+            const edge = t.text === x['badge'].text ? 1 : 2; // the badge has a shadow
+            expect(t.r.x >= x.rect.x + 2 && t.r.x + t.r.w <= x.rect.x + x.rect.w - edge, [layout, t.text, x.region.name].join(' / ')).toBe(true);
+          }
+          if (x['sub'] && !x.disabled) expect(contrast(x['subColor'], STYLE.button.fill), x.region.name).toBeGreaterThan(4);
+        }
+        s.hud.destroy();
+      }
+    }
+  });
+
+  it('the market falls while you are at it: the list of your materials again', () => {
+    const s = other('desktop', 1920, 1080, 3);
+    market(s, { copper: 250 }, { trade: null });
+    expect(shown(s)).not.toContain('trade-smoke_bomb');
+    expect(shown(s)).not.toContain('trade-contraband');
+    expect(reads(s)).toEqual(expect.arrayContaining(['MATERIALS', 'COPPER 250/1,500']));
+    // Rebuilt: on it goes.
+    market(s, { copper: 250 }, { trade: BLACK });
+    expect(shown(s)).toContain('trade-smoke_bomb');
+    s.hud.destroy();
   });
 });
 

@@ -2,11 +2,14 @@
 // picked, in bundles of 10, 100 or as much as goes. Without an Exchange it is the list of your materials (phones have
 // no other) and offers to build one.
 //   PC and iPad: beside the sidebar, with the map in reach. Phones: in the middle; a tap beside it shuts it.
-import { MATERIALS, MATERIAL_SHORT, factionStructureId, hasStructureDef, structureRole, type MaterialId } from '@fallpoint/shared';
+//   A Black Market's window has another side (§15.1, D-CLIENT-52): contraband in place of the materials, and what it gives
+//   for the relics you hold in place of the trades.
+import { CONTRABAND, CONTRABAND_MAX_HELD, FENCE_PRICE, MATERIALS, MATERIAL_SHORT, factionStructureId, hasStructureDef, relicDef, structureRole, type MaterialId } from '@fallpoint/shared';
 import type { BuildableView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container } from 'pixi.js';
+import { abilityBrief } from '../game/aim';
 import type { Layout } from '../game/settings';
-import { BUNDLES, tradeOffer } from '../game/trade';
+import { BUNDLES, contrabandOffer, fenceOffer, sellsContraband, tradeOffer } from '../game/trade';
 import { wrapLines } from './aim';
 import { costText } from './cameos';
 import { defName, type HudCtx } from './context';
@@ -15,7 +18,7 @@ import { fmtInt, fmtRate, fmtShort } from './model';
 import { INK, STYLE } from './panel';
 import { Region, Z_POPUP, Z_POPUP_BUTTON, type TooltipSpec } from './regions';
 import { FONT_METRICS, PixelText, fitWidth, textWidth } from './text';
-import { hudIcon, sharedIcon } from './textures';
+import { abilityIcon, hudIcon, sharedIcon } from './textures';
 import { PanelBox, type Button } from './widgets';
 
 const PAD = 4;
@@ -46,8 +49,13 @@ export interface TradeLayout {
   buttons: Rect[];
   /** Where those are: without an Exchange something else stands there. */
   desk: Rect;
-  /** The switch for auto-buy, under it all. */
+  /** The switch for auto-buy, under it all. On the other side: the way back. */
   auto: Rect;
+  /** The way to a Black Market's other side: where the materials leave cells free. */
+  shop: Rect;
+  /** There: one row per piece of contraband, one per relic slot. */
+  items: Rect[];
+  relics: Rect[];
 }
 
 /** The materials over the buttons, or beside them where the area is low (phones lying down). */
@@ -75,10 +83,14 @@ export function tradeLayout(area: Rect, layout: Layout): TradeLayout {
   const auto = rect(x + PAD, y + h - autoH, w - 2 * PAD, z.btnH);
   const desk = rect(dx, auto.y - PAD - deskH, deskW, deskH);
   const detail = rect(dx, beside ? gy + Math.floor((gridH - deskH - BODY_H) / 2) : gy + gridH + PAD, deskW, BODY_H);
-  const buttons = [0, 1].flatMap((i) => rowRects(desk.x, desk.y + i * (z.btnH + GAP), desk.w, z.btnH, BUNDLES.length, GAP));
+  const relics = [0, 1].map((i) => rect(desk.x, desk.y + i * (z.btnH + GAP), desk.w, z.btnH));
+  const buttons = relics.flatMap((r) => rowRects(r.x, r.y, r.w, r.h, BUNDLES.length, GAP));
+  const items = CONTRABAND.map((_, i) => rect(x + PAD, gy + i * (z.cellH + GAP), colW, z.cellH));
+  const free = cells[cells.length - 1].x + cellW + GAP;
+  const shop = rect(free, gy + (rows - 1) * (z.cellH + GAP), x + PAD + colW - free, z.cellH);
   const close = rect(x + w - 3 - z.close, y + 3, z.close, z.close);
   const head = rect(x + PAD, y + Math.floor((headH - HEAD_H) / 2), close.x - 2 * PAD - x, HEAD_H);
-  return { rect: rect(x, y, w, h), head, close, cells, detail, buttons, desk, auto };
+  return { rect: rect(x, y, w, h), head, close, cells, detail, buttons, desk, auto, shop, items, relics };
 }
 
 /** Whole $ on a button: exact up to six digits. */
@@ -118,6 +130,11 @@ export class TradeWindow {
   private readonly build: Button;
   private readonly buttons: Button[];
   private readonly auto: Button;
+  /** The other side: the way there and back, the contraband and the relics. */
+  private readonly shop: Button;
+  private readonly back: Button;
+  private readonly items: Button[];
+  private readonly relics: Button[];
   private l: TradeLayout | null = null;
   private phone = false;
   /** What is on show: rebuilt with every snapshot, for another material and when the switch moves. */
@@ -170,6 +187,36 @@ export class TradeWindow {
       z: Z_POPUP_BUTTON,
       tap: () => ctx.emit({ t: 'Setting', key: 'autoBuy', value: !ctx.st.settings.autoBuy }),
     });
+    this.shop = ctx.button(this.view, { name: 'trade-contraband', label: 'CONTRABAND', z: Z_POPUP_BUTTON, tap: () => ctx.emit({ t: 'Trade', shop: true }) });
+    this.back = ctx.button(this.view, {
+      name: 'trade-materials',
+      label: 'MATERIALS',
+      z: Z_POPUP_BUTTON,
+      tap: () => ctx.emit({ t: 'Trade', material: ctx.st.trade?.material }),
+    });
+    this.back.setSub('SELL AND BUY', INK.text);
+    this.items = CONTRABAND.map((c) =>
+      ctx.button(this.view, {
+        name: `trade-${c.id}`,
+        icon: abilityIcon(c.id),
+        label: `${c.name.toUpperCase()} $${fmtInt(c.price)}`,
+        z: Z_POPUP_BUTTON,
+        tap: () => ctx.emit({ t: 'BuyContraband', item: c.id }),
+        tooltip: () => ({ title: c.name.toUpperCase(), lines: [{ text: c.desc }] }),
+      }),
+    );
+    this.relics = ([0, 1] as const).map((slot) =>
+      ctx.button(this.view, {
+        name: `trade-relic-${slot}`,
+        label: '',
+        z: Z_POPUP_BUTTON,
+        tap: () => ctx.emit({ t: 'Fence', slot }),
+        tooltip: () => {
+          const r = relicDef(ctx.client.view?.you.relics[slot] ?? '');
+          return r ? { title: r.name.toUpperCase(), lines: [{ text: r.desc }] } : null;
+        },
+      }),
+    );
     this.hide();
   }
 
@@ -190,6 +237,10 @@ export class TradeWindow {
     this.cells.forEach((b, i) => b.setRect(l.cells[i]));
     this.buttons.forEach((b, i) => b.setRect(l.buttons[i]));
     this.auto.setRect(l.auto);
+    this.back.setRect(l.auto);
+    this.shop.setRect(l.shop);
+    this.items.forEach((b, i) => b.setRect(l.items[i]));
+    this.relics.forEach((b, i) => b.setRect(l.relics[i]));
     const { h } = l.buttons[0];
     this.build.setRect(rect(desk.x, desk.y + desk.h - h, desk.w, h));
     this.shownView = null;
@@ -217,6 +268,17 @@ export class TradeWindow {
     const { material } = st.trade;
     this.cash.setText(`$${fmtInt(you.cash / 1000)}`);
     this.title.setText(fitWidth(you.trade ? defName(you.trade.at).toUpperCase() : 'MATERIALS', l.head.w - this.cash.textW - PAD, 'header'));
+    const deals = sellsContraband(you);
+    const other = deals && !!st.trade.shop;
+    this.shop.setVisible(deals && !other);
+    this.shop.setSub(`HOLD ${you.contraband.length}/${CONTRABAND_MAX_HELD}`, INK.text);
+    for (const b of [this.back, ...this.items, ...this.relics]) b.setVisible(other);
+    if (other) {
+      for (const b of [this.build, this.auto, ...this.cells, ...this.buttons]) b.setVisible(false);
+      this.note.visible = false;
+      this.updateShop(you);
+      return;
+    }
     MATERIALS.forEach((m, i) => {
       const b = this.cells[i];
       const n = you.materials[m];
@@ -231,6 +293,28 @@ export class TradeWindow {
     this.auto.setLabel(`AUTO-BUY: ${autoBuy ? 'ON' : 'OFF'}`);
     this.auto.setSub(!you.trade ? `NEEDS ${one(this.name())}` : autoBuy ? 'MISSING MATERIALS ARE BOUGHT' : 'ORDERS WAIT FOR MATERIALS', INK.text);
     this.auto.setVisible(true);
+  }
+
+  /** A Black Market's other side. */
+  private updateShop(you: PrivateState): void {
+    const { length } = you.contraband;
+    this.detail.setText(`YOU CARRY ${length} OF ${CONTRABAND_MAX_HELD}`, length < CONTRABAND_MAX_HELD ? INK.text : INK.accent);
+    this.rate.setText(this.phone && length ? 'USE: RELIC' : '', INK.dim);
+    CONTRABAND.forEach((c, i) => {
+      const b = this.items[i];
+      const o = contrabandOffer(you, c.id);
+      const held = you.contraband.filter((id) => id === c.id).length;
+      b.disabled = !o.ok;
+      b.setSub(o.why || abilityBrief(c), INK.text);
+      b.setBadge(held ? String(held) : '');
+    });
+    this.relics.forEach((b, i) => {
+      const o = fenceOffer(you, i as 0 | 1);
+      const r = relicDef(o.relic);
+      b.disabled = !o.ok;
+      b.setLabel(r ? `SELL ${r.name.toUpperCase()}` : `RELIC SLOT ${i + 1} IS EMPTY`);
+      b.setSub(r ? price(o.cash, false) : `$${fmtInt(FENCE_PRICE)} FOR A RELIC`, INK.gain);
+    });
   }
 
   /** "COPPER 1,240/1,500" and how fast that changes. */
@@ -288,6 +372,6 @@ export class TradeWindow {
     this.scrim.active = false;
     this.bg.set(null);
     this.shownView = null;
-    for (const b of [this.close, this.build, this.auto, ...this.cells, ...this.buttons]) b.setVisible(false);
+    for (const b of [this.close, this.build, this.auto, this.shop, this.back, ...this.cells, ...this.buttons, ...this.items, ...this.relics]) b.setVisible(false);
   }
 }

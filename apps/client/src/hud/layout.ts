@@ -228,8 +228,9 @@ export function selectionLayout(touch: boolean): SelectionLayout {
   const rowH = touch ? 15 : 13;
   const rowY = 48;
   const bw = touch ? 20 : 18;
-  const ox = 3 + 3 * (bw + 1) + 4;
-  const abilities = rect(3, rowY, ox - 2 - 3, rowH);
+  // A letter, a name such as HARPOON and a number.
+  const abilities = rect(3, rowY, touch ? 80 : 76, rowH);
+  const ox = abilities.x + abilities.w + 2;
   const orders = [0, 1, 2, 3].map((i) => rect(ox + i * (bw + 1), rowY, bw, rowH));
   const stances = [0, 1, 2, 3].map((i) => rect(w - 3 - (4 - i) * 15 + 1, 3, 14, 14));
   const ux = ox + 4 * (bw + 1) + 3;

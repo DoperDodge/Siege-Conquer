@@ -2,14 +2,16 @@
 // (§17.3) and the commander Q/E + relic slots (§18.2, §13.3).
 //
 //  - One entity: portrait cameo, HP bar + numbers, veterancy, status icons (§11.7), stance buttons;
-//    own units get the command card [Z][X][C] abilities + [V][H][G][P] stop / hold / guard / patrol
-//    (tablet adds A-Move, Force Fire, Queue toggle, §17.3); own structures get Repair / Sell and, for
-//    producers, their production queue (click a mini-icon to cancel one, §9.6) + Primary / Pause.
+//    own units get the command card [V][H][G][P] stop / hold / guard / patrol (tablet adds A-Move, Force
+//    Fire, Queue toggle, §17.3) and, before it, a button for each ability they have on Z / X / C
+//    (abilities.ts, D-CLIENT-53); own structures get Repair / Sell and, for producers, their production
+//    queue (click a mini-icon to cancel one, §9.6) + Primary / Pause.
 //  - Several entities: a grid of mini-icons with HP (click narrows the selection to that one, Shift+click
 //    removes it, via Select intents).
 //  - Control groups: tap = recall, double-tap = centre, long-press = assign (ControlGroup intents).
-//  - Q signature / E flare with cooldown clock-wipes from PrivateState.abilities; relic slots (Relic).
-//    Point-targeted casts from these buttons aim at the camera centre (keys aim at the cursor).
+//  - Q signature / E flare with cooldown clock-wipes from PrivateState.abilities; relic slots (Relic), and what
+//    the ship carries beside them (Contraband, §15.1). Point-targeted casts from these buttons aim at the camera
+//    centre (keys aim at the cursor).
 //  - Touch follow-camera flight gets a LOCK button that parks the ship (§17.3, state.shipLocked).
 //
 // Per-frame work is change-keyed: text is rebuilt only when the numbers behind it change.
@@ -715,7 +717,7 @@ export class SelectionPanel {
         return;
       }
       const badge = showAbility(b, a, v, aimed);
-      const label = tight ? a.key : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 9);
+      const label = tight ? a.key : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 11);
       b.setIcon(label ? null : abilityIcon(a.def.id));
       b.setLabel(label);
     });

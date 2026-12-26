@@ -105,7 +105,7 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   harpoon: { t: '...aaaaa|......aa|.....a.a|....a..a|...a...a|..a.....|bb......|bb......', a: P.mist, b: P.copper },
   heist: { t: '..aaaa..|...bb...|..aaaa..|.aabbaa.|aabaaaaa|aaabbaaa|aaaaabaa|.aabbaa.', a: P.sand, b: P.ink },
   grapple: { t: '..aaaa..|..a..a..|...aa...|...aa...|a..aa..a|aa.aa.aa|.aaaaaa.|..aaaa..', a: P.mist },
-  smoke_bomb: { t: '..bb....|.bbbb.bb|..bbbbbb|...bbbb.|..aa....|.aaaa...|.aaaa...|..aa....', a: P.lavGrey, b: P.mist },
+  smoke_bomb: { t: '.....bb.|....b.bb|...ab...|.aaaa...|aabaaa..|aaaaaa..|aaaaaa..|.aaaa...', a: P.lavGrey, b: P.mist },
   sticky_mine: { t: 'a..aa..a|.aaaaaa.|.aabbaa.|aabbbbaa|aabbbbaa|.aabbaa.|.aaaaaa.|a..aa..a', a: P.steel, b: P.brightRed },
   informant: { t: '..aaaa..|..aaaa..|aaaaaaaa|..bbbb..|..bbbb..|...bb...|.aaaaaa.|aaaaaaaa', a: P.lavGrey, b: P.sand },
 };

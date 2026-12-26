@@ -257,6 +257,16 @@ describe('Z, X and C on the selection panel (§18.7)', () => {
       for (const o of ['order-stop', 'order-patrol']) expect(overlaps(b.rect, button(s, o).rect)).toBe(false);
     });
 
+    it(`${layout}: letter, name and number stand clear of each other`, () => {
+      const s = setup(layout, 1920, 1080, 1, 3);
+      for (const d of ['scrapjack', 'cutthroat', 'kraken']) {
+        squad(s, [d, d, d]);
+        const list = texts(s, button(s, 'ability-Z').view).map((t) => t.r).sort((a, b) => a.x - b.x);
+        expect(list, d).toHaveLength(3);
+        for (let i = 1; i < 3; i++) expect(list[i].x - (list[i - 1].x + list[i - 1].w), d).toBeGreaterThanOrEqual(4);
+      }
+    });
+
     it(`${layout}: two things share that place, each by its picture`, () => {
       const s = setup(layout, 1920, 1080, 1, 3);
       squad(s, ['htest_two']);
@@ -415,6 +425,9 @@ describe('on a phone', () => {
       expect([button(s, 'relic').muted, reads(s, 'relic')]).toEqual([false, ['RELIC', '1']]);
       see(s, you(carry));
       expect(reads(s, 'relic')).toEqual(['RELIC', '4']);
+      const [word, count] = texts(s, button(s, 'relic').view);
+      expect(overlaps(word.r, count.r)).toBe(false);
+      expect(contains(button(s, 'relic').rect, count.r.x + count.r.w, count.r.y + count.r.h)).toBe(true);
       expect(on(s, MENU)).toEqual([]);
       press(s, 'relic', TOUCH);
       expect(on(s, MENU)).toEqual(MENU.slice(0, 4));

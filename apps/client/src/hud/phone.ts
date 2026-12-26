@@ -1,13 +1,14 @@
 // Phone layout (§18.4 Mindustry style, §17.4 touch controls), drawn when state.layout === 'phone':
 //   top row: [MENU] clock · phase timer · alive (timers on a 2nd line) · [RELIC] (top centre, opens the
-//   relic slots) · pause/speed (local skirmish) · minimap top-right (tap = full map, tap the full map to
-//   jump, long-press = ping);
+//   relic slots, and under them what the ship carries, §15.1) · pause/speed (local skirmish) · minimap top-right
+//   (tap = full map, tap the full map to jump, long-press = ping);
 //   bottom-right build panel: 4×3 cameo grid that scrolls (unit categories live here too), category
 //   column on the far right, selected-item info row with cost + hotkey (tap = Build 1, long-press = 5);
 //   bottom-left clusters as pixel icons: [Q][E](+LOCK) · [BREAK][ROTATE][DIAG] · [X][PAUSE][UNITS][OK]
 //   → SetMode sell, Rotate, ToggleDiagonal, CancelPlans, QueuePause plans, SetMode command, ConfirmPlans;
-//   cash + income (tap = the trade window, with all your materials) and a compact power bar under them; a compact command card (bottom centre) while own
-//   units are selected or command mode is on. Settings.leftHanded mirrors everything (layout.ts).
+//   cash + income (tap = the trade window, with all your materials) and a compact power bar under them;
+//   a compact command card (bottom centre) while own units are selected or command mode is on: orders, a button
+//   for each ability of theirs, UNLOAD. Settings.leftHanded mirrors everything (layout.ts).
 //   Over the whole map (Tactical View, D-CLIENT-46; two fingers together, or TACTICAL beside the full map) the build
 //   panel and the minimap are away, and [×] leads back.
 import { CONTRABAND, relicDef } from '@fallpoint/shared';
@@ -429,7 +430,7 @@ export class PhoneHud {
     // ---- RELIC button + its menu ----
     const carried = you.relics.length + you.contraband.length;
     this.relic.muted = carried === 0;
-    this.relic.setBadge(carried ? String(carried) : '', INK.accent);
+    this.relic.setSub(carried ? String(carried) : '', INK.accent);
     if (you.contraband !== this.heldFrom) {
       this.heldFrom = you.contraband;
       this.held = heldContraband(you);

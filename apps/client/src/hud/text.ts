@@ -42,12 +42,15 @@ export function fitWidth(text: string, maxW: number, font: FontId = 'body'): str
   return `${t.trimEnd()}.`;
 }
 
-/** Greedy word wrap to `maxW` px. */
+/** Greedy word wrap to `maxW` px. A number keeps its unit: "6 s", "3 min". */
 export function wrapWidth(text: string, maxW: number, font: FontId = 'body'): string[] {
   const out: string[] = [];
   for (const para of text.split('\n')) {
     let line = '';
-    for (const word of para.split(' ')) {
+    const words = para.split(' ');
+    for (let i = 0; i < words.length; i++) {
+      let word = words[i];
+      if (/\d$/.test(word) && /^(s|min)\b/.test(words[i + 1] ?? '')) word += ` ${words[++i]}`;
       const cand = line ? `${line} ${word}` : word;
       if (line && textWidth(cand, font) > maxW) {
         out.push(line);
