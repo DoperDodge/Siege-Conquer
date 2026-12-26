@@ -21,6 +21,7 @@ export interface HudPointerEvent {
   shift: boolean;
   ctrl: boolean;
   alt: boolean;
+  /** A finger or a pencil: neither has another button, and a tooltip can only be read by holding it. */
   touch: boolean;
 }
 

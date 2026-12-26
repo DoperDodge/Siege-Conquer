@@ -82,7 +82,7 @@ export class HudPointer {
     ev.shift = e.shiftKey;
     ev.ctrl = e.ctrlKey || e.metaKey;
     ev.alt = e.altKey;
-    ev.touch = e.pointerType === 'touch';
+    ev.touch = e.pointerType === 'touch' || e.pointerType === 'pen';
     return ev;
   }
 
@@ -166,16 +166,17 @@ export class HudPointer {
   }
 
   /**
-   * Per frame: long-press detection, only for regions that handle it, so slow clicks still click. A finger can't rest on
-   * a button without pressing it: held there it reads the tooltip instead.
+   * Per frame: long-press detection, for fingers and pencils (§17.3, §17.4); a mouse has its right button and modifier
+   * keys, and its slow clicks are clicks. A finger can't rest on a button without pressing it: held on one without a
+   * long press of its own it reads the tooltip.
    */
   poll(now: number): void {
     const g = this.gesture;
     const r = g.region;
-    if (!r) return;
     const ev = this.ev;
+    if (!r || !ev.touch) return;
     const at = { x: this.lastX, y: this.lastY };
-    if (!r.longPress && !(ev.touch && r.tooltip?.(at))) return;
+    if (!r.longPress && !r.tooltip?.(at)) return;
     if (!g.pollLong(now)) return;
     this.ui.pressed = null;
     ev.hx = at.x;

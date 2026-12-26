@@ -364,7 +364,7 @@ export class PhoneHud {
     this.cats.forEach((b, i) => b.setRect(l.cats[i]));
     this.tabsShown = null;
     this.showTabs(true);
-    this.grid.layout(l.grid);
+    this.grid.layout(l.grid, true);
     this.grid.setVisible(!l.map);
     this.infoBg.visible = this.info.visible = !l.map;
     this.infoBg.clear();

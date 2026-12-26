@@ -215,7 +215,7 @@ export class Sidebar {
     this.more.setRect(l.more);
     this.buttons.forEach((b, i) => b.setRect(l.buttons[i]));
     this.tabs.forEach((b, i) => b.setRect(l.tabs[i]));
-    this.grid.layout(l.grid);
+    this.grid.layout(l.grid, this.ctx.st.layout === 'tablet');
     this.up.setRect(l.scrollUp);
     this.down.setRect(l.scrollDown);
     this.powerRegion.setRect(l.power);

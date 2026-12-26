@@ -3,8 +3,9 @@
 //
 // Cameo states (§18.3): available · producing (dithered clock wipe + %) · queued ×N badge · placing
 // (yellow frame while the ghost follows the cursor) · disabled (dithered grey + tooltip reason) ·
-// hotkey letter in the corner · ON HOLD when the category queue is paused. The SPC tab's powers (Sweep, Core
-// Relaunch; D-CLIENT-32) reuse them: a clock wipe with the time left while they recharge, the frame while aimed.
+// hotkey letter in the corner · ON HOLD when the category queue is paused · for fingers a minus while units are queued
+// (D-CLIENT-55). The SPC tab's powers (Sweep, Core Relaunch; D-CLIENT-32) reuse them: a clock wipe with the time left
+// while they recharge, the frame while aimed.
 //
 // Cells are pooled (one per visible slot); scrolling or switching tabs only re-points them.
 import { MATERIAL_SHORT, type Cost, type MaterialId } from '@fallpoint/shared';
@@ -18,7 +19,7 @@ import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { defDesc, defName, type HudCtx } from './context';
 import { cameoModel, emptyCameo, fmtAmount, fmtInt, wipeStep, type CameoItem, type CameoModel } from './model';
-import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
+import { INK, STYLE, Solid, drawOutline, drawPanel, drawRect } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
 import { PixelText } from './text';
 import { WIPE_STEPS, ditherTexture, wipeTexture } from './textures';
@@ -91,6 +92,11 @@ export function powerRowTexts(p: PowerItem): string[] {
 /** Words a cameo can show over itself (CameoModel.label), numbered for the change key. */
 const LABELS = ['', 'ON HOLD', 'LAUNCH', 'IN FLIGHT'];
 
+/** The minus that takes queued units out again where there is no right mouse button (D-CLIENT-55): under the ×N. */
+const LESS: Rect = { x: 39, y: 10, w: 17, h: 18 };
+/** A finger means it from here on: halfway between its middle and that of the picture beside it. */
+const LESS_FROM = 34;
+
 export class CameoCell {
   readonly view = new Container();
   private readonly base = new Sprite();
@@ -104,12 +110,15 @@ export class CameoCell {
   private readonly nameBg = new Solid(P.ink);
   private readonly name = new PixelText({ color: INK.white, align: 'center' });
   private readonly wipe = new Sprite();
-  private readonly pct = new PixelText({ color: INK.white, shadow: P.ink, align: 'center' });
-  private readonly hold = new PixelText({ color: INK.warn, shadow: P.ink, align: 'center' });
+  private readonly pctBg = new Solid(P.ink);
+  private readonly pct = new PixelText({ color: INK.white, align: 'center' });
+  private readonly holdBg = new Solid(P.ink);
+  private readonly hold = new PixelText({ color: INK.warn, align: 'center' });
   private readonly hotBg = new Solid(P.ink);
   private readonly hot = new PixelText({ color: INK.accent });
   private readonly countBg = new Solid(P.ink);
   private readonly count = new PixelText({ color: INK.white, align: 'right' });
+  private readonly less = new Graphics();
   private readonly frame = new Graphics();
   private def = '';
   private rampId = -2;
@@ -117,12 +126,12 @@ export class CameoCell {
 
   constructor() {
     this.view.eventMode = 'none';
-    this.view.addChild(this.fallback, this.fallbackName, this.base, this.wipe, this.dim, this.nameBg, this.name, this.pct, this.hold, this.hotBg, this.hot, this.countBg, this.count, this.frame);
+    this.view.addChild(this.fallback, this.fallbackName, this.base, this.wipe, this.dim, this.nameBg, this.name, this.pctBg, this.pct, this.holdBg, this.hold, this.hotBg, this.hot, this.countBg, this.count, this.less, this.frame);
     this.fallbackName.position.set(CAMEO_W >> 1, 16);
-    this.pct.position.set(CAMEO_W >> 1, 12);
-    this.hold.position.set(CAMEO_W >> 1, 20);
     this.hot.position.set(1, 1);
     this.name.position.set(CAMEO_W >> 1, CAMEO_NAME.y + 1);
+    drawPanel(this.less, LESS.x, LESS.y, LESS.w, LESS.h, STYLE.button);
+    drawRect(this.less, LESS.x + 5, LESS.y + 8, 7, 2, P.white);
   }
 
   /** `name` as on the cameo's own name strip (generated art: a def's name, a power's short one). */
@@ -145,14 +154,14 @@ export class CameoCell {
     }
   }
 
-  /** Apply a cameo model; `hover` draws the white hover frame. Cheap when nothing changed. */
-  apply(m: CameoModel, hover: boolean, blink: boolean): void {
+  /** Apply a cameo model; `hover` draws the white hover frame, `less` the minus. Cheap when nothing changed. */
+  apply(m: CameoModel, hover: boolean, blink: boolean, less = false): void {
     const step = m.producing ? wipeStep(m.progress, WIPE_STEPS) : -1;
     // What the wipe shows: a % (0..100), or a clock's seconds (101 + s), −1 = nothing.
     const shown = !m.producing ? -1 : m.secs >= 0 ? 101 + Math.min(m.secs, 3999) : Math.floor(m.progress / 10);
     const label = Math.max(0, LABELS.indexOf(m.label));
     // Numeric change key (no per-frame string building).
-    const flags = (m.disabled ? 1 : 0) | (m.placing ? (blink ? 4 : 2) : 0) | (hover ? 8 : 0) | (m.paused ? 16 : 0);
+    const flags = (m.disabled ? 1 : 0) | (m.placing ? (blink ? 4 : 2) : 0) | (hover ? 8 : 0) | (m.paused ? 16 : 0) | (less ? 32 : 0);
     const key = ((((flags * 8 + label) * 64 + step + 1) * 256 + Math.min(255, m.count)) * 4200 + shown + 1) * 256 + (m.hotkey.charCodeAt(0) || 0);
     if (key === this.key) return;
     this.key = key;
@@ -162,9 +171,10 @@ export class CameoCell {
     this.nameBg.place(CAMEO_NAME.x, CAMEO_NAME.y, this.name.visible ? CAMEO_NAME.w : 0, CAMEO_NAME.h);
     this.wipe.visible = m.producing;
     if (m.producing) this.wipe.texture = wipeTexture(CAMEO_W, CAMEO_H, step);
-    this.pct.setText(shown < 0 ? '' : shown > 100 ? clock(shown - 101) : `${shown}%`);
-    this.hold.setText(m.label);
-    this.hold.visible = m.label !== '';
+    // In the middle of the picture, or of what the minus leaves of it: room for one word.
+    this.write(this.pct, this.pctBg, shown < 0 ? '' : shown > 100 ? clock(shown - 101) : `${shown}%`, less, 10);
+    this.write(this.hold, this.holdBg, less && m.label ? 'HOLD' : m.label, less, 19);
+    this.less.visible = less;
     // Hotkey letter on an ink chip in the top-left corner.
     this.hot.setText(m.hotkey, m.disabled ? INK.off : INK.accent);
     this.hotBg.place(0, 0, m.hotkey ? this.hot.textW + 2 : 0, 9);
@@ -179,11 +189,21 @@ export class CameoCell {
       drawOutline(this.frame, 1, 1, CAMEO_W - 2, CAMEO_H - 2, P.yellow);
     } else if (hover) drawOutline(this.frame, 0, 0, CAMEO_W, CAMEO_H, P.white);
   }
+
+  /** A word over the picture, on an ink chip whose top is at `y`: right on it, letters are lost among its colours. */
+  private write(t: PixelText, bg: Solid, text: string, less: boolean, y: number): void {
+    const mid = (less ? LESS.x : CAMEO_W) >> 1;
+    t.setText(text);
+    t.visible = text !== '';
+    t.position.set(mid, y + 1);
+    bg.place(mid - (t.textW >> 1) - 1, y, text ? t.textW + 2 : 0, 9);
+  }
 }
 
 // ------------------------------------------------------------------------------------------ grid
 export interface CameoGridHandlers {
-  press?(b: CameoItem, e: HudPointerEvent): void;
+  /** `less`: on its minus. */
+  press?(b: CameoItem, e: HudPointerEvent, less: boolean): void;
   tap?(b: CameoItem, e: HudPointerEvent): void;
   longPress?(b: CameoItem, e: HudPointerEvent): void;
   tooltip(b: CameoItem): TooltipSpec;
@@ -201,6 +221,8 @@ export class CameoGrid {
   private readonly models: CameoModel[] = [];
   private dragAcc = 0;
   private hoverIndex = -1;
+  /** For fingers: pictures with units queued have a minus. */
+  private touch = false;
   private readonly tmp: Rect = { x: 0, y: 0, w: 0, h: 0 };
   /** Item pressed by the current gesture. */
   private pressed: CameoItem | null = null;
@@ -216,7 +238,7 @@ export class CameoGrid {
         press: (e) => {
           this.dragAcc = 0;
           this.pressed = this.itemAt(e.hx, e.hy);
-          if (this.pressed) this.h.press?.(this.pressed, e);
+          if (this.pressed) this.h.press?.(this.pressed, e, this.onLess(this.pressed, e.hx));
         },
         tap: (e) => {
           // Snapshots replace the item objects, so compare ids across press → release.
@@ -248,8 +270,9 @@ export class CameoGrid {
     this.region.z = Z_BUTTON;
   }
 
-  layout(spec: GridSpec): void {
+  layout(spec: GridSpec, touch: boolean): void {
     this.spec = spec;
+    this.touch = touch;
     const n = spec.cols * spec.rows;
     while (this.cells.length < n) {
       const c = new CameoCell();
@@ -283,6 +306,15 @@ export class CameoGrid {
     return i >= 0 ? this.items[i] : null;
   }
 
+  private hasLess(b: CameoItem): boolean {
+    return this.touch && b.kind === 'unit' && b.queued > 0;
+  }
+
+  private onLess(b: CameoItem, hx: number): boolean {
+    const r = this.hasLess(b) && cellRect(this.spec, this.items.indexOf(b), this.scroll, this.tmp);
+    return !!r && hx - r.x >= LESS_FROM;
+  }
+
   /** Hovered cell (desktop pointer) for the hover frame and tooltip; pass NaN when not hovering. */
   setHover(hx: number, hy: number): void {
     this.hoverIndex = Number.isNaN(hx) ? -1 : cellAt(this.spec, hx, hy, this.scroll, this.items.length);
@@ -308,17 +340,22 @@ export class CameoGrid {
       cell.setDef(b.id, b.kind === 'power' ? POWER_CAMEO_NAME[b.id] : defName(b.id), ramp);
       const m = (this.models[slot] ??= emptyCameo());
       cameoModel(b, queues, placingDef, m);
-      cell.apply(m, idx === this.hoverIndex, blink);
+      cell.apply(m, idx === this.hoverIndex, blink, this.hasLess(b));
     }
   }
 }
 
 // ------------------------------------------------------------------------------------------ gestures
+/** Taps that follow each other this quickly (from lifting the finger to its next touch) and this closely are one series. */
+const SERIES_MS = 500;
+const SERIES_PX = 14;
+
 /**
  * Cameo gestures shared by the sidebar and the phone build panel (§17.3, §17.4, §18.3):
  *  - press (LMB / finger) on an enabled structure → Build (placement starts at once, so the tablet
  *    "drag a cameo onto the map" gesture works: the input module places where the finger lifts);
  *  - tap a unit → queue 1 (Shift = 5), RMB → cancel 1; RMB on the placing structure → stop placing;
+ *  - its minus (touch layouts, D-CLIENT-55): tap → cancel 1, long-press → cancel all of them;
  *  - long-press (touch) → info card (phone units: queue 5 instead, §17.4); a placement started by that
  *    same press is withdrawn so "long-press = info" doesn't leave a ghost behind;
  *  - touch tap on a disabled cameo → info card with the reason (no hover tooltips on touch);
@@ -327,6 +364,17 @@ export class CameoGrid {
  */
 export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoItem) => void): CameoGridHandlers {
   let started: string | null = null;
+  /** This press takes units out of the queue. */
+  let less = false;
+  /** The last tap on a unit. Quick ones on the same spot go on with it: the minus comes and goes under the finger. */
+  const last = { id: '', less: false, x: 0, y: 0, until: 0 };
+  const done = (b: CameoItem, e: HudPointerEvent) => {
+    last.id = b.id;
+    last.less = less;
+    last.x = e.hx;
+    last.y = e.hy;
+    last.until = ctx.client.now() + SERIES_MS;
+  };
   /** A power (D-CLIENT-32): a tap aims it, again (or RMB) stops aiming; a blocked one shows why on touch. */
   const tapPower = (p: PowerItem, e: HudPointerEvent) => {
     const st = ctx.st;
@@ -342,8 +390,10 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoIte
     ctx.emit(p.intent);
   };
   return {
-    press(b, e) {
+    press(b, e, onLess) {
       started = null;
+      const again = b.id === last.id && ctx.client.now() < last.until && Math.abs(e.hx - last.x) < SERIES_PX && Math.abs(e.hy - last.y) < SERIES_PX;
+      less = again ? last.less : onLess;
       onPick?.(b);
       if (b.kind === 'structure' && e.button === 0 && b.enabled) {
         ctx.emit({ t: 'Build', id: b.id });
@@ -352,6 +402,11 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoIte
     },
     tap(b, e) {
       if (b.kind === 'power') return tapPower(b, e);
+      if (b.kind === 'unit') done(b, e);
+      if (less) {
+        if (b.queued > 0) ctx.emit({ t: 'Build', id: b.id, cancel: true, count: 1 });
+        return;
+      }
       if (!b.enabled && e.touch) {
         ctx.infoCardForDef(b.id, e.hx, e.hy);
         return;
@@ -363,10 +418,13 @@ export function cameoGestures(ctx: HudCtx, phone: boolean, onPick?: (b: CameoIte
     },
     tooltip: (b) => buildableTooltip(b, ctx.client.view?.you),
     longPress(b, e) {
-      // Touch only: a slow mouse click must not swap a placement for the info card (desktop has tooltips).
-      if (!e.touch) return;
       if (b.kind === 'power') {
         ctx.infoCardForDef(b.id, e.hx, e.hy);
+        return;
+      }
+      if (b.kind === 'unit') done(b, e);
+      if (less) {
+        if (b.queued > 0) ctx.emit({ t: 'Build', id: b.id, cancel: true, count: b.queued });
         return;
       }
       if (phone && b.kind === 'unit' && b.enabled) {
