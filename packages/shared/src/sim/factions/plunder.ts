@@ -8,8 +8,8 @@ import { forUnitsInRadius } from '../spatial';
 import { applyStatus } from '../status';
 import { dist2ToTarget, isValidTarget } from '../targeting';
 import { defineTrait } from '../traits';
-import type { Player, Unit, World } from '../types';
-import { emit, removeUnit, vox } from '../world';
+import type { Entity, Player, Unit, World } from '../types';
+import { emit, getEntity, removeUnit, vox } from '../world';
 
 /** Golden Hoard: more of everything that comes in (crafting is a conversion, refunds are no income: sim/traits.ts). */
 defineTrait('golden_hoard', { income: (_world, _p, q, amount) => (amount * (q.incomePct as number)) / 100 });
@@ -20,6 +20,20 @@ export function steal(world: World, thief: Player, victim: Player, milli: number
   victim.cash -= loot;
   return addCash(world, thief, loot, 'theft');
 }
+
+/** A theft the owner learns about at once, and where. */
+function rob(world: World, thief: Player, e: Entity, milli: number): void {
+  steal(world, thief, world.players[e.owner], milli);
+  vox(world, e.owner, 'Cash stolen.');
+  emit(world, { t: 'alert', to: e.owner, kind: 'theft', x: e.x, y: e.y });
+}
+
+/** Smash & Grab (the commander's Q): some of the owner's cash, more with every tier. */
+defineAbility('smash_and_grab', ({ world, caster, ability, target }) => {
+  const p = world.players[caster.owner];
+  rob(world, p, getEntity(world, target)!, (ability.params[`cashT${p.coreTier}`] as number) * MILLI);
+  return true;
+});
 
 /** Plunder Rights: what feeds an enemy is hit harder, and a share of the damage comes out of that player's cash. */
 defineTrait('plunder_rights', {
@@ -50,10 +64,8 @@ defineAbility('harpoon', ({ world, caster, ability, target }) => {
 defineAbility('heist', ({ world, caster, ability, target }) => {
   const q = ability.params as Record<string, number>;
   const s = world.structures.get(target)!;
-  const victim = world.players[s.owner];
-  steal(world, world.players[caster.owner], victim, Math.min(Math.floor((victim.cash * q.cashPct) / 100), q.maxCash * MILLI));
-  vox(world, victim.id, 'Cash stolen.');
-  emit(world, { t: 'alert', to: victim.id, kind: 'theft', x: s.x, y: s.y });
+  const share = Math.floor((world.players[s.owner].cash * q.cashPct) / 100);
+  rob(world, world.players[caster.owner], s, Math.min(share, q.maxCash * MILLI));
   removeUnit(world, caster);
   return true;
 });

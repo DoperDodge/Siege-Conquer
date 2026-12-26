@@ -75,8 +75,8 @@ export const PLUNDER: FactionContent = {
       id: 'black_market',
       faction: 'plunder',
       name: 'Black Market',
-      market: { sellPct: 85, buyPct: 120 },
-      desc: 'Sell materials at 85%, buy at 120%.',
+      market: { sellPct: 85, buyPct: 120, contraband: true },
+      desc: 'Sell materials at 85%, buy at 120%. Deals in contraband and pays for Relics.',
     }),
     reskin('core_tower', {
       id: 'claim_flag',

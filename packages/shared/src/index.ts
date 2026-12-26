@@ -12,6 +12,7 @@ export * from './data/weapons';
 export * from './data/structures';
 export * from './data/units';
 export * from './data/relics';
+export * from './data/contraband';
 export * from './data/registry';
 export { FACTIONS, FACTION_IDS } from './data/factions';
 export * from './data/maps';

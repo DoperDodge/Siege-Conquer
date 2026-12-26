@@ -3,9 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { BEHAVIOR, CACHES, COMMANDER, VAULT } from '../../data/constants';
 import { COMMON_ROSTER, GENERIC_ROSTER, GUARDIAN_ROSTER, factionUnitId, ownRoster, rosterFor, unitDef } from '../../data/registry';
 import { Ore, T } from '../../data/terrain';
-import type { FactionId } from '../../data/types';
 import { ARCHETYPES, type ArchetypeId } from '../../data/units';
-import { MILLI, SUB_PER_TILE } from '../../math/fixed';
+import { MILLI } from '../../math/fixed';
 import { angleDiff, atan2Int, polar } from '../../math/trig';
 import { UF, buildView } from '../../net/view';
 import { abilityCooldownLeft, castAbility, hasAbilityHandler } from '../abilities';
@@ -15,60 +14,11 @@ import type { Sim } from '../sim';
 import { applyStatus, hasStatus, statusSpeedPct } from '../status';
 import { placeBuilt } from '../systems/construction';
 import { coreRadius } from '../systems/matchflow';
-import type { Pickup, SimEvent, Structure, Unit, World } from '../types';
+import type { Pickup, Structure, Unit, World } from '../types';
 import { isStealthed, teamSeesUnit } from '../vision/query';
 import { addStructure, removeUnit, spawnUnit } from '../world';
-import { PLAIN, benchCommander, collect, core, player, run, see, testSim, weaponsFree } from './helpers';
-
-const PLUNDER: FactionId = 'plunder';
-const HOARD = 1.75;
-const TILE = SUB_PER_TILE;
-/** An open field far from both cores (P0's at 60,60; P1's at 190,190). */
-const FX = 120;
-const FY = 120;
-
-/** Plunder (P0) against a faction without traits (P1), the weapons free, the commanders at home. */
-function raid(live = true): { sim: Sim; w: World } {
-  const sim = testSim({ factions: [PLUNDER, PLAIN] });
-  if (live) weaponsFree(sim.world);
-  benchCommander(sim.world, 0);
-  benchCommander(sim.world, 1);
-  return { sim, w: sim.world };
-}
-/** A unit this many tiles from the middle of the field. */
-const unit = (w: World, def: string, pid: number, dx = 0, dy = 0): Unit => spawnUnit(w, def, pid, Math.round((FX + dx) * TILE), Math.round((FY + dy) * TILE));
-/** One that stands where it is, does nothing by itself and survives all of this. */
-function dummy(w: World, def: string, dx: number, dy = 0, pid = 1): Unit {
-  const u = unit(w, def, pid, dx, dy);
-  u.fx.scripted = true;
-  u.hp = u.maxHp = 50_000;
-  return u;
-}
-/** Where a unit is, in tiles from the middle of the field. */
-const at = (u: Unit): [number, number] => [u.x / TILE - FX, u.y / TILE - FY];
-const apart = (a: Unit, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y) / TILE;
-/** Steps until `done`; how many ticks that took (−1: it never was). */
-function until(sim: Sim, done: () => boolean, max: number): number {
-  for (let i = 1; i <= max; i++) {
-    sim.step();
-    if (done()) return i;
-  }
-  return -1;
-}
-/** What `n` ticks after this bring P0 beyond the stipend, in milli-$. */
-function gain(sim: Sim, n: number, act: () => void): number {
-  const p = player(sim);
-  const was = p.cash;
-  sim.step();
-  const stipend = p.cash - was;
-  const from = p.cash;
-  act();
-  run(sim, n);
-  return p.cash - from - n * stipend;
-}
-/** Has this unit been moved from where it stood? */
-const moved = (u: Unit, dx: number, dy = 0) => Math.hypot(at(u)[0] - dx, at(u)[1] - dy) > 0.3;
-const said = (events: SimEvent[], line: string, to = 0) => events.some((e) => e.t === 'vox' && e.to === to && e.line === line);
+import { PLAIN, collect, core, player, run, see } from './helpers';
+import { FX, FY, HOARD, PLUNDER, TILE, apart, at, dummy, gain, moved, raid, said, unit, until } from './plunder_helpers';
 
 describe('the crew', () => {
   it('is the six of the plan, in their factories, at their prices', () => {

@@ -57,6 +57,8 @@ export type Command =
   | { t: 'exchange'; material: MaterialId; amount: number; buy: boolean }
   | { t: 'auto_buy'; on: boolean }
   | { t: 'contraband'; item: string; x?: number; y?: number; target?: number }
+  | { t: 'contraband_buy'; item: string }
+  | { t: 'fence'; slot: 0 | 1 }
   | { t: 'sweep'; x: number; y: number }
   | { t: 'drop_pick'; x: number; y: number }
   | { t: 'drop_lock' }

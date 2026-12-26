@@ -10,7 +10,7 @@ import { forUnitsInRadius } from './spatial';
 import { dist2ToTarget, isValidTarget } from './targeting';
 import type { Entity, Unit, World } from './types';
 import { addRevealer } from './visibility';
-import { areEnemies, emit, getEntity, teamOf, weaponsHot } from './world';
+import { areEnemies, emit, getEntity, inBounds, teamOf, vox, weaponsHot } from './world';
 
 export interface AbilityCast {
   world: World;
@@ -44,36 +44,96 @@ export function abilityCooldownLeft(world: World, u: Unit, id: string): number {
 /** Is this a unit or building the ability is for (whether or not anyone sees it)? What does harm is for enemies' only. */
 export function abilitySuits(world: World, pid: number, a: AbilityDef, e: Entity): boolean {
   if (e.hp <= 0 || (e.kind === 'structure' && e.state !== 'active')) return false;
-  if (a.targeting !== 'point' && a.targeting !== e.kind) return false;
+  if ((a.targeting === 'unit' || a.targeting === 'structure') && a.targeting !== e.kind) return false;
   if (a.hostile && (e.owner < 0 || !areEnemies(world, pid, e.owner))) return false;
   return !a.on || a.on.some((cls) => entityIs(e, cls));
 }
 
+/** Can `u` use it on this right now: something it is for, in sight if it does harm, in range (to a building's edge)? */
+function reaches(world: World, u: Unit, a: AbilityDef, e: Entity): boolean {
+  if (a.range && dist2ToTarget(u.x, u.y, e) > (a.range * SUB_PER_TILE) ** 2) return false;
+  return abilitySuits(world, u.owner, a, e) && (!a.hostile || isValidTarget(world, u.owner, e));
+}
+
+/** The nearest thing it can be used on from here. */
+function nearest(world: World, u: Unit, a: AbilityDef): Entity | undefined {
+  let best: Entity | undefined;
+  let bestD = Infinity;
+  const look = (e: Entity) => {
+    const d = dist2ToTarget(u.x, u.y, e);
+    if (d >= bestD || !reaches(world, u, a, e)) return;
+    best = e;
+    bestD = d;
+  };
+  for (const s of world.structures.values()) look(s);
+  forUnitsInRadius(world, u.x, u.y, a.range! * SUB_PER_TILE, look);
+  return best;
+}
+
+/** An ability that takes its time (`channelSec`), and what for. */
+interface Channel {
+  id: number;
+  start: number;
+}
+
 /**
- * Cast an ability: checks the unit can act, the cooldown, the target, range (to a building's edge) and cost, runs the
- * handler, then starts the cooldown and emits an `fx` event named after the ability.
+ * Cast an ability: checks the unit can act, the cooldown, the target, range and cost, runs the handler, then starts the
+ * cooldown and emits an `fx` event named after the ability. One that takes its time only begins here (`channelTick`).
  */
 export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?: number, target = 0): boolean {
   if (u.hp <= 0 || u.inside || !canAct(u)) return false;
   if (a.hostile && !weaponsHot(world)) return false;
   if (abilityCooldownLeft(world, u, a.id) > 0) return false;
-  const h = handlers.get(a.id);
-  if (!h) return false;
   let px = u.x;
   let py = u.y;
-  let away2 = 0;
-  if (a.targeting === 'unit' || a.targeting === 'structure') {
-    const e = getEntity(world, target);
-    if (!e || !abilitySuits(world, u.owner, a, e) || (a.hostile && !isValidTarget(world, u.owner, e))) return false;
+  if (a.targeting === 'near') {
+    const e = nearest(world, u, a);
+    if (!e) {
+      vox(world, u.owner, 'Invalid target.', 2);
+      return false;
+    }
     px = e.x;
     py = e.y;
-    away2 = dist2ToTarget(u.x, u.y, e);
+    target = e.id;
+  } else if (a.targeting === 'unit' || a.targeting === 'structure') {
+    const e = getEntity(world, target);
+    if (!e || !reaches(world, u, a, e)) return false;
+    px = e.x;
+    py = e.y;
   } else if (a.targeting === 'point') {
     px = x ?? u.x;
     py = y ?? u.y;
-    away2 = (px - u.x) ** 2 + (py - u.y) ** 2;
+    if (!inBounds(world, Math.floor(px / SUB_PER_TILE), Math.floor(py / SUB_PER_TILE))) return false;
+    if (a.range && (px - u.x) ** 2 + (py - u.y) ** 2 > (a.range * SUB_PER_TILE) ** 2) return false;
   }
-  if (a.range && away2 > (a.range * SUB_PER_TILE) ** 2) return false;
+  if (a.channelSec) {
+    if (u.fx.channel) return false; // at it already
+    u.fx.channel = { id: target, start: world.tick } satisfies Channel;
+    return true;
+  }
+  return goOff(world, u, a, px, py, target);
+}
+
+/** Per tick: an ability that takes its time goes off once the caster has been in reach for that long. */
+export function channelTick(world: World, u: Unit, a: AbilityDef): void {
+  const c = u.fx.channel as Channel | undefined;
+  if (!c) return;
+  const e = getEntity(world, c.id);
+  const there = !!e && canAct(u) && reaches(world, u, a, e);
+  if (there && world.tick - c.start < secToTicks(a.channelSec!)) return;
+  delete u.fx.channel;
+  if (there) goOff(world, u, a, e.x, e.y, e.id);
+}
+
+/** What it is after and how far it is (0..1000), for the view. */
+export function channelProgress(world: World, u: Unit, a: AbilityDef): { ability: string; id: number; progress: number } | null {
+  const c = u.fx.channel as Channel | undefined;
+  return c ? { ability: a.id, id: c.id, progress: Math.floor(((world.tick - c.start) * 1000) / secToTicks(a.channelSec!)) } : null;
+}
+
+function goOff(world: World, u: Unit, a: AbilityDef, px: number, py: number, target: number): boolean {
+  const h = handlers.get(a.id);
+  if (!h) return false;
   const cost = a.cost && u.owner >= 0 ? toMilli(a.cost) : null;
   if (cost && !canAfford(world.players[u.owner], cost)) return false;
   if (!h({ world, caster: u, ability: a, x: px, y: py, target })) return false;

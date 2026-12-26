@@ -13,8 +13,8 @@ import { satisfactionOf } from '../grid';
 import { forUnitsInRadius } from '../spatial';
 import { canAct } from '../status';
 import { modifyStat } from '../traits';
-import type { Ping, Player, Structure, World } from '../types';
-import { addRevealer, tileExplored } from '../visibility';
+import type { Ping, Player, Structure, Unit, World } from '../types';
+import { addRevealer, teamCanSee, tileExplored } from '../visibility';
 import { areEnemies, coreOf, emit, teamOf, vox } from '../world';
 import { defineCommand } from '../systems/apply';
 
@@ -225,24 +225,55 @@ export function pulse(world: World, p: Player, loc: Structure): void {
  * cache itself when they have none), D-BR-7. Jammers widen it but never hide a core from Intel.
  */
 export function intelPings(world: World, pid: number, x: number, y: number): number {
-  const p = world.players[pid];
-  const own = coreOf(world, pid);
-  const fx = own ? own.x : x;
-  const fy = own ? own.y : y;
-  const jammers = jammersByOwner(world);
-  const targets: { q: Player; core: Structure; d: number }[] = [];
+  const [fx, fy] = tipFrom(world, pid, x, y);
+  const targets = enemyCores(world, pid).map((c) => ({ ...c, d: dist(fx, fy, c.core.x, c.core.y) }));
+  targets.sort((a, b) => a.d - b.d || a.q.id - b.q.id);
+  const picked = targets.slice(0, LOCATOR.intelTargets);
+  tip(world, pid, fx, fy, picked, pct(LOCATOR.intelErrorMult));
+  return picked.length;
+}
+
+/**
+ * Bribed Informant (§15.1): the same for one enemy Core picked at random among those the team can't see right now, measured
+ * from the own Core or, without one, from the ship. False if there's nothing to tell.
+ */
+export function informantPing(world: World, ship: Unit, errorPct: number): boolean {
+  const team = teamOf(world, ship.owner);
+  const targets = enemyCores(world, ship.owner).filter((c) => !teamCanSee(world, team, c.core));
+  if (!targets.length) return false;
+  const [fx, fy] = tipFrom(world, ship.owner, ship.x, ship.y);
+  tip(world, ship.owner, fx, fy, [world.rng.locator.pick(targets)], errorPct);
+  return true;
+}
+
+interface CoreTarget {
+  q: Player;
+  core: Structure;
+}
+
+/** The living enemies' Cores; one in flight can't be fixed (§13.8). */
+function enemyCores(world: World, pid: number): CoreTarget[] {
+  const out: CoreTarget[] = [];
   for (const q of world.players) {
     if (!q.alive || !areEnemies(world, pid, q.id)) continue;
     const core = coreOf(world, q.id);
-    if (core && !core.fx.flying) targets.push({ q, core, d: dist(fx, fy, core.x, core.y) });
+    if (core && !core.fx.flying) out.push({ q, core });
   }
-  targets.sort((a, b) => a.d - b.d || a.q.id - b.q.id);
-  const picked = targets.slice(0, LOCATOR.intelTargets);
-  for (const t of picked) {
-    storePing(p, makePing(world, world.rng.locator, t.q, t.core, { kind: 'intel', fromX: fx, fromY: fy, mults: [pct(LOCATOR.intelErrorMult)], jammed: jammed(jammers, t.q.id, t.core) }));
+  return out;
+}
+
+/** Where the distance of a tip is measured from: the player's Core, else (x, y). */
+function tipFrom(world: World, pid: number, x: number, y: number): [number, number] {
+  const own = coreOf(world, pid);
+  return own ? [own.x, own.y] : [x, y];
+}
+
+function tip(world: World, pid: number, fromX: number, fromY: number, targets: CoreTarget[], errorPct: number): void {
+  const jammers = jammersByOwner(world);
+  for (const t of targets) {
+    storePing(world.players[pid], makePing(world, world.rng.locator, t.q, t.core, { kind: 'intel', fromX, fromY, mults: [errorPct], jammed: jammed(jammers, t.q.id, t.core) }));
     warnPinged(world, t.q.id);
   }
-  return picked.length;
 }
 
 // ------------------------------------------------------------------------------------------ system

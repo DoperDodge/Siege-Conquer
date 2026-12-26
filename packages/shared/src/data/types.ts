@@ -93,11 +93,15 @@ export type AbilitySlot = 'Q' | 'E' | 'Z' | 'X' | 'C';
 
 export interface AbilityDef {
   id: string;
-  hotkeySlot: AbilitySlot;
+  /** The key it is on; contraband has none. */
+  hotkeySlot?: AbilitySlot;
   cooldownSec: number;
   cost?: Cost;
-  targeting: 'none' | 'point' | 'unit' | 'structure' | 'self';
+  /** 'near': whatever it works on is nearest within `range`; there's nothing to aim. */
+  targeting: 'none' | 'point' | 'unit' | 'structure' | 'self' | 'near';
   range?: number;
+  /** EXT: takes so long, and the caster has to stay in range all the while; breaking off costs nothing. */
+  channelSec?: number;
   params: Record<string, number | string | boolean>; // implemented in code by id
   /** EXT: display name / description for the UI. */
   name?: string;
@@ -175,7 +179,7 @@ export interface StructureDef {
   turret?: WeaponDef;
   shield?: { radius: number; hp: number; regenPerSec: number };
   /** EXT: trades materials (§8.8): what it pays and asks, in percent of their value. */
-  market?: { sellPct: number; buyPct: number };
+  market?: { sellPct: number; buyPct: number; contraband?: boolean };
   /** EXT: mends its team's hurt units within `radius` tiles of its edge (Repair Depot, Airpad §9.2), at most `max` at once. */
   repair?: { pctPerSec: number; radius: number; max?: number; airOnly?: boolean };
   node?: { range: number; links: number };

@@ -10,7 +10,7 @@ import { factionDef, structureRole } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { AbilityDef, MaterialId } from '../../data/types';
 import { HALF_TILE, isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
-import { castAbility } from '../abilities';
+import { castAbility, channelTick } from '../abilities';
 import { footprintInArea } from '../buildarea';
 import { isMoving, issueMove, stopMoving } from '../nav';
 import { claimContested, grantPickup, isChannelPickup, ownVault } from '../pickups';
@@ -234,9 +234,12 @@ function assistTargetOk(world: World, p: Player, s: Structure | undefined, a: As
   return s.state === 'active' && s.hp < s.maxHp;
 }
 
-/** Taking something over time where it hovers: a pickup (§8.9, §13.2, §13.4), a salvage (§13.4, §13.5) or a reboot (§13.5). */
+/**
+ * Taking something over time where it hovers: a pickup (§8.9, §13.2, §13.4), a salvage (§13.4, §13.5), a reboot (§13.5) or
+ * what its signature is after (Smash & Grab).
+ */
 function channeling(p: Player, u: Unit): boolean {
-  return !!u.fx.hover || !!u.fx.siteSalvage || !!u.fx.salvage || (p.exile?.channel ?? -1) >= 0;
+  return !!u.fx.channel || !!u.fx.hover || !!u.fx.siteSalvage || !!u.fx.salvage || (p.exile?.channel ?? -1) >= 0;
 }
 
 /** Assist mode (§7.2): after 3 s without fly input, build/repair own plans within 20 tiles, then return. */
@@ -359,6 +362,7 @@ function respawn(world: World, p: Player): void {
 
 function tickCommander(world: World, p: Player, u: Unit): void {
   if (!p.connected) autopilot(world, p, u);
+  channelTick(world, u, factionDef(p.faction).commander.signature);
   const c = p.cmdr;
   if (!canAct(u)) {
     if (isMoving(u)) stopMoving(world, u);
@@ -389,7 +393,9 @@ function tickCommander(world: World, p: Player, u: Unit): void {
       u.fx.flying = false;
     }
   }
-  const mining = mine(world, p, u, flying);
+  // Once it is after something (Q), the ship stays; mining goes on afterwards.
+  if (u.fx.channel) u.mineTile = -1;
+  const mining = !u.fx.channel && mine(world, p, u, flying);
   deposit(world, p, u);
   hoverPickups(world, p, u);
   // Assist never flies off in the middle of a channel; it picks up again right after.
@@ -437,7 +443,10 @@ defineCommand('cmdr_ability', (world, pid, cmd) => {
   const u = world.units.get(p.commanderId);
   if (!u || u.hp <= 0) return;
   if (cmd.slot === 'E') castAbility(world, u, COMMANDER_FLARE, cmd.x, cmd.y, cmd.target ?? 0);
-  else if (cmd.slot === 'Q') castAbility(world, u, factionDef(p.faction).commander.signature, cmd.x, cmd.y, cmd.target ?? 0);
+  else if (cmd.slot === 'Q') {
+    castAbility(world, u, factionDef(p.faction).commander.signature, cmd.x, cmd.y, cmd.target ?? 0);
+    if (u.fx.channel) stopMoving(world, u);
+  }
   // 'T' payload (T3) lands with the faction/payload work (D-CMDR-6).
 });
 

@@ -1,9 +1,9 @@
 // The 10 factions (§15). This file holds faction metadata; traits/rosters/superweapons are filled in by
 // per-faction modules (M4/M5). Until a faction's roster exists, it uses the generic archetype roster (D-010).
 
-import type { FactionDef, FactionId } from '../types';
+import type { AbilityDef, FactionDef, FactionId } from '../types';
 
-const sig = (id: string, name: string, cooldownSec: number, targeting: FactionDef['commander']['signature']['targeting'], desc: string, params: Record<string, number | string | boolean> = {}, range?: number) => ({
+const sig = (id: string, name: string, cooldownSec: number, targeting: AbilityDef['targeting'], desc: string, params: AbilityDef['params'] = {}, range?: number, more: Partial<AbilityDef> = {}) => ({
   id,
   hotkeySlot: 'Q' as const,
   cooldownSec,
@@ -12,12 +12,13 @@ const sig = (id: string, name: string, cooldownSec: number, targeting: FactionDe
   name,
   desc,
   range,
+  ...more,
 });
 
 export const FACTIONS: Record<FactionId, FactionDef> = {
   plunder: {
     id: 'plunder', name: 'Plunder', tagline: "Everything's for sale. Especially yours.", palette: ['#f9c22b', '#ae2334', '#2e222f'], difficulty: 1,
-    commander: { tierNames: ['Skiff', 'Corsair', 'Galleon'], statMods: { speed: 1.1, hp: 0.9 }, signature: sig('smash_and_grab', 'Smash & Grab', 45, 'structure', 'Hover over an enemy Refinery/Exchange/Depot/Core/Harvester for 3 s to steal $300/$600/$1,000.') },
+    commander: { tierNames: ['Skiff', 'Corsair', 'Galleon'], statMods: { speed: 1.1, hp: 0.9 }, signature: sig('smash_and_grab', 'Smash & Grab', 45, 'near', 'Stay over an enemy Refinery, Exchange, Depot, Core or Harvester for 3 s to steal $300 / $600 / $1,000 (by tier).', { cashT1: 300, cashT2: 600, cashT3: 1000 }, 1.5, { channelSec: 3, hostile: true, on: ['role:refinery', 'role:exchange', 'role:depot', 'role:core', 'role:harvester'] }) },
     traits: [], drawbacks: [], uniqueStructures: ['black_market'], roster: [], reskins: { exchange: 'black_market', core_tower: 'claim_flag' }, superweapon: 'gilded_broadside',
     headline: '×1.75 cash and materials from every income source', ruleBent: 'Economy', strength: 'Snowballing, raids, theft', weakness: 'Fragile, pays double bounties, easy to find',
     howItPlays: ['Snowball an economy faster than anyone.', 'Raid enemy Harvesters and Refineries to steal cash.', 'Everyone wants to kill you: every kill on you pays double.'],

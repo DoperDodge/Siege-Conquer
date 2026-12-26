@@ -179,6 +179,8 @@ export interface Player {
   abilityReady: Record<string, number>;
 
   relics: string[];
+  /** What the ship has in its hold from a Black Market (data/contraband.ts), at most CONTRABAND_MAX_HELD pieces. */
+  contraband: string[];
   pings: Ping[];
   locatorNextTick: number;
   locatorOfflineUntil: number;

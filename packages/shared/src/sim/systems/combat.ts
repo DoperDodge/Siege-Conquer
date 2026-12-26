@@ -15,6 +15,7 @@ import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { ANGLE_UNITS, angleDiff, atan2Int } from '../../math/trig';
 import { beamCrossing } from '../beams';
 import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
+import { stickyMineTick } from '../factions/contraband';
 import { mainSatisfaction, satisfactionOf } from '../grid';
 import { healBase, mendTick } from '../repair';
 import { forUnitsInRadius } from '../spatial';
@@ -788,6 +789,7 @@ export function combat(world: World): void {
   for (const u of world.units.values()) {
     if (u.hp <= 0) continue;
     if (isAegis(u)) aegisTick(world, u);
+    stickyMineTick(world, u);
     unitFire(world, u);
   }
   stepProjectiles(world);

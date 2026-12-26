@@ -227,6 +227,10 @@ function build(c: Record<string, unknown>): Command {
       return { t: 'auto_buy', on: bool(c.on) };
     case 'contraband':
       return clean({ t: 'contraband', item: ident(c.item), x: optCoord(c.x), y: optCoord(c.y), target: optRef(c.target) });
+    case 'contraband_buy':
+      return { t: 'contraband_buy', item: ident(c.item) };
+    case 'fence':
+      return { t: 'fence', slot: int(c.slot, 0, 1) as 0 | 1 };
     case 'sweep':
       return { t: 'sweep', x: coord(c.x), y: coord(c.y) };
     case 'drop_pick':

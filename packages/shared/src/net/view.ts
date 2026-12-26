@@ -22,7 +22,9 @@ import { factionDef, mapDef, rosterFor, structureDef, structuresFor, unitDef, un
 import type { Cost, FactionId, MaterialId, SidebarTab, StatusId, UnitDef } from '../data/types';
 import { isqrt, MILLI, SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
+import { channelProgress } from '../sim/abilities';
 import { beams, beamTileAt } from '../sim/beams';
+import { isMined } from '../sim/factions/contraband';
 import type { LobbySettings } from '../sim/settings';
 import { allGrids, mainGridPower } from '../sim/grid';
 import { missingRequirement } from '../sim/tech';
@@ -30,6 +32,7 @@ import type { CargoId, MapSite, Order, Phase, Player, QueueCategory, SimEvent, S
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
 import { canSee, shownVeils, teamFogStates, tileVisible } from '../sim/visibility';
+import { inDisc } from '../sim/vision/los';
 import { isStealthed } from '../sim/vision/query';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
@@ -43,7 +46,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 19;
+export const VIEW_VERSION = 20;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -86,6 +89,8 @@ export const UF = {
   BUILDING: 1 << 17,
   /** Being mended by a Repair Depot or Airpad (§9.2). */
   MENDING: 1 << 18,
+  /** A Sticky Mine is ticking on it (§15.1). */
+  MINED: 1 << 19,
 } as const;
 
 /** StructureView.flags bitmask. */
@@ -427,6 +432,8 @@ export interface PrivateState {
   commanderRespawnTick: number;
   commanderDeaths: number;
   abilities: AbilityCooldowns;
+  /** Your units' own abilities that are cooling down: unit id → ability id → the tick it is ready again. */
+  abilityReady: Record<number, Record<string, number>>;
   /** Faction signature ability id (Q). */
   signature: string;
   cmdr: { assist: boolean; priority: number; mineTile: number };
@@ -441,6 +448,8 @@ export interface PrivateState {
   controlGroups: number[][];
   primary: Record<QueueCategory, number>;
   relics: string[];
+  /** What your ship has in its hold from the Black Market (§15.1). */
+  contraband: string[];
   /** Your Locator pings only (§21.5). */
   pings: { target: number; x: number; y: number; r: number; tick: number; army?: string; kind?: string }[];
   locatorNextTick: number;
@@ -460,6 +469,8 @@ export interface PrivateState {
   veils: { owner: number; x: number; y: number }[];
   /** Energy Barrier beams (§10.1): every stretch your team has in view. */
   beams: BeamView[];
+  /** Smoke that blocks sight (§12.3), if your team sees any of it: centre in sub-units, radius in tiles, until which tick. */
+  clouds: { x: number; y: number; r: number; until: number }[];
   /** What your isolated Grids hold (§8.5.3); empty ones aren't listed. */
   outposts: OutpostView[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
@@ -474,6 +485,8 @@ export interface PrivateState {
   exileUsed: boolean;
   /** The commander's salvage channel (§13.4, §13.5): the derelict's id and progress 0..1000. */
   salvage: { id: number; progress: number } | null;
+  /** The commander's signature (Q) while it takes its time (Smash & Grab, §15.1): what it is after and progress 0..1000. */
+  channel: { ability: string; id: number; progress: number } | null;
   /** Relic effects running until these ticks (0 = none): Chrono Battery, Nanite Cloud (§13.3). */
   chronoUntil: number;
   naniteUntil: number;
@@ -931,6 +944,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (d.move === 'air') flags |= UF.AIR;
   if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
   if ((u.fx.mendUntil ?? 0) > tick) flags |= UF.MENDING;
+  if (isMined(u)) flags |= UF.MINED;
   if (u.isCommander && u.boostUntil > tick) flags |= UF.BOOSTING;
   if (!still && u.mineTile >= 0) flags |= UF.MINING;
   const beam = !still && u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;
@@ -1309,7 +1323,8 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
   }
 
   const cmdr = p.commanderId ? world.units.get(p.commanderId) : undefined;
-  const signature = factionDef(p.faction).commander.signature.id;
+  const sig = factionDef(p.faction).commander.signature;
+  const signature = sig.id;
   const primary = {} as Record<QueueCategory, number>;
   for (const c of QUEUE_CATEGORIES) primary[c] = p.primary[c];
 
@@ -1340,6 +1355,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
       signature: cmdr ? remaining(cmdr.abilityReady[signature], tick) : 0,
       payload: cmdr ? remaining(cmdr.abilityReady.payload, tick) : 0,
     },
+    abilityReady: coolingDown(world, p.id),
     signature,
     cmdr: { assist: p.cmdr.assist, priority: p.cmdr.priority, mineTile: p.cmdr.mineTile },
     queues: queues(world, p),
@@ -1352,6 +1368,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     controlGroups: p.controlGroups.map((g) => g.slice()),
     primary,
     relics: p.relics.slice(),
+    contraband: p.contraband.slice(),
     pings: p.pings.map((g) => ({ target: g.target, x: g.x, y: g.y, r: g.r, tick: g.tick, army: g.army, kind: g.kind })),
     locatorNextTick: p.locatorNextTick,
     locatorPaused: locatorStalled(world, p),
@@ -1361,6 +1378,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     vote: voteView(world, reader),
     veils: shownVeils(world, p.team),
     beams: shownBeams(world, state.scratch),
+    clouds: shownClouds(world, state.scratch),
     outposts: outposts(world, p.id),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     relaunch: p.relaunch ? { stage: p.relaunch.stage, untilTick: p.relaunch.untilTick, ticks: relaunchStageTicks(p.relaunch.stage, p.relaunch.emergency), tx: p.relaunch.tx, ty: p.relaunch.ty } : null,
@@ -1369,6 +1387,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     exile: p.exile ? { untilTick: p.exile.untilTick, channel: exileChannelProgress(world, p) } : null,
     exileUsed: p.exileUsed,
     salvage: cmdr ? salvageProgress(world, cmdr) : null,
+    channel: cmdr ? channelProgress(world, cmdr, sig) : null,
     chronoUntil: p.fx.chronoUntil ?? 0,
     naniteUntil: p.fx.nanite?.until ?? 0,
     stats: { kills: p.stats.kills, unitsLost: p.stats.unitsLost, structuresKilled: p.stats.structuresKilled, structuresLost: p.stats.structuresLost, cashEarned: p.stats.cashEarned },
@@ -1376,6 +1395,16 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     summary: world.phase === 'ended' ? summaryOf(world) : null,
     spectate: null,
   };
+}
+
+/** What of the units' own abilities isn't ready yet; the commander's are in `abilities`. */
+function coolingDown(world: World, pid: number): PrivateState['abilityReady'] {
+  const out: PrivateState['abilityReady'] = {};
+  for (const u of world.units.values()) {
+    if (u.owner !== pid) continue;
+    for (const a of unitDef(u.def).abilities) if (u.abilityReady[a.id] > world.tick) (out[u.id] ??= {})[a.id] = u.abilityReady[a.id];
+  }
+  return out;
 }
 
 function surgeView(world: World): PrivateState['surge'] {
@@ -1432,6 +1461,24 @@ function shownBeams(world: World, fog: Uint8Array): BeamView[] {
       else out.push({ owner: b.owner, x0: start ?? b.x0, y0: b.y0, x1: end ?? b.x1, y1: b.y1, since });
       i = j;
     }
+  }
+  return out;
+}
+
+/** The smoke clouds the viewer sees at least one tile of. */
+function shownClouds(world: World, fog: Uint8Array): PrivateState['clouds'] {
+  const W = world.map.width;
+  const out: PrivateState['clouds'] = [];
+  for (const c of world.losSmoke ?? []) {
+    const tx = Math.floor(c.x / SUB_PER_TILE);
+    const ty = Math.floor(c.y / SUB_PER_TILE);
+    let seen = false;
+    for (let y = Math.max(0, ty - c.r); y <= Math.min(world.map.height - 1, ty + c.r) && !seen; y++) {
+      for (let x = Math.max(0, tx - c.r); x <= Math.min(W - 1, tx + c.r) && !seen; x++) {
+        seen = fog[y * W + x] === FOG_VISIBLE && inDisc(x - tx, y - ty, c.r);
+      }
+    }
+    if (seen) out.push({ x: c.x, y: c.y, r: c.r, until: c.untilTick });
   }
   return out;
 }
