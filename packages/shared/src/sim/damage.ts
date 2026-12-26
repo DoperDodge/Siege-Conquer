@@ -7,7 +7,9 @@ import { CORE_UPGRADING_DAMAGE_MULT, COMBAT } from '../data/constants';
 import { applyMatrix } from '../data/damage';
 import { structureDef, unitDef } from '../data/registry';
 import type { ArmorClass, DamageType } from '../data/types';
-import { dist2, SUB_PER_TILE } from '../math/fixed';
+import { dist2, HALF_TILE, SUB_PER_TILE } from '../math/fixed';
+import { ANGLE_UNITS, angleDiff, atan2Int } from '../math/trig';
+import { isSetUp } from './deploy';
 import { holderOf } from './garrison';
 import { forUnitsInRadius } from './spatial';
 import { damageDealt, modifyDamage } from './traits';
@@ -28,6 +30,8 @@ export interface DamageOpts {
   trueDamage?: boolean;
   /** Ignore grace protection (environment hazards). */
   environment?: boolean;
+  /** Where it comes from: a front shield covers one side only. Without it, from nowhere a shield would be in the way. */
+  from?: { x: number; y: number };
 }
 
 export type DamageHook = (world: World, target: Entity, amount: number, o: DamageOpts) => number;
@@ -44,7 +48,7 @@ export function onAfterDamage(h: (world: World, target: Entity, dealt: number, o
 }
 
 export function armorOf(e: Entity): ArmorClass {
-  if (e.kind === 'unit') return unitDef(e.def).armor;
+  if (e.kind === 'unit') return isSetUp(e) && unitDef(e.def).deploy?.wall ? 'wall' : unitDef(e.def).armor;
   const d = structureDef(e.def);
   return d.armor ?? 'structure';
 }
@@ -83,9 +87,17 @@ function hitGarrison(world: World, s: Structure, amount: number, o: DamageOpts):
     if (!u || u.hp <= 0) continue;
     if (!areEnemies(world, o.attackerOwner, u.owner)) return;
     const share = COMBAT.garrisonDamageTaken * (o.type === 'fire' ? COMBAT.fireVsGarrisonMult : 1);
-    deal(world, u, amount, { ...o, multPct: Math.floor((o.multPct ?? 100) * share) });
+    deal(world, u, amount, { ...o, multPct: Math.floor((o.multPct ?? 100) * share), from: undefined });
     return;
   }
+}
+
+/** What a unit's front shield (§15.6) lets through of a hit from there. */
+function pastShield(u: Unit, from: { x: number; y: number }, dmg: number): number {
+  const shield = unitDef(u.def).frontShield;
+  if (!shield) return dmg;
+  const off = Math.abs(angleDiff(u.facing, atan2Int(from.y - u.y, from.x - u.x)));
+  return off * 720 > shield.arcDeg * ANGLE_UNITS ? dmg : Math.max(1, Math.floor((dmg * (100 - shield.pct)) / 100));
 }
 
 function deal(world: World, target: Entity, amount: number, o: DamageOpts): number {
@@ -94,12 +106,15 @@ function deal(world: World, target: Entity, amount: number, o: DamageOpts): numb
   if (o.multPct !== undefined && o.multPct !== 100) dmg = Math.max(1, Math.floor((dmg * o.multPct) / 100));
   const by = o.attackerOwner >= 0 && areEnemies(world, o.attackerOwner, target.owner) ? world.players[o.attackerOwner] : undefined;
   if (by) dmg = modifyDamage(world, by, target, dmg);
+  if (o.from && !o.trueDamage && target.kind === 'unit') dmg = pastShield(target, o.from, dmg);
 
-  // Statuses on the target.
+  // Statuses on the target, and what it has gained by setting itself up.
+  let armor = target.kind === 'unit' && isSetUp(target) ? (unitDef(target.def).deploy?.armorPct ?? 0) : 0;
   for (const st of target.statuses) {
     if (st.id === 'corroded') dmg = Math.floor((dmg * (100 + COMBAT.corrodePctPerStack * st.stacks)) / 100);
-    if (st.id === 'entrenched') dmg = Math.floor((dmg * 100) / (100 + COMBAT.entrenchArmorPct));
+    if (st.id === 'entrenched') armor += COMBAT.entrenchArmorPct;
   }
+  if (armor) dmg = Math.floor((dmg * 100) / (100 + armor));
   if (target.kind === 'structure') {
     if (o.splash && structureDef(target.def).flags?.includes('splashResist60')) dmg = Math.floor((dmg * 40) / 100);
     if (target.def === 'core' && target.owner >= 0 && world.players[target.owner].coreUpgrade) {
@@ -149,12 +164,14 @@ export interface AreaOpts extends DamageOpts {
  * Damage everything in a radius (sub-units). Falloff: damage at the edge = edgePct% of center damage
  * (100 = flat). Hits ground units/structures; air only if includeAir (or only air if airOnly). Uses the spatial
  * hash for units and the occupancy grid for structures, so cost scales with the radius, not the world.
+ * Unless `from` says otherwise it hits from its center outwards; what it falls on has nothing in between.
  */
 export function damageArea(world: World, x: number, y: number, radius: number, amount: number, o: AreaOpts): number {
   let total = 0;
   const r2 = radius * radius;
   const edge = o.edgePct ?? 100;
   const opts: DamageOpts = { type: o.type, attackerId: o.attackerId, attackerOwner: o.attackerOwner, multPct: o.multPct, splash: true, trueDamage: o.trueDamage, environment: o.environment };
+  const center = { x, y };
   const hit = (e: Entity, d2: number) => {
     if (e.id === o.excludeId || e.hp <= 0) return;
     if (!o.friendly && !o.environment && o.attackerOwner >= 0 && e.owner >= 0 && !areEnemies(world, o.attackerOwner, e.owner)) return;
@@ -166,6 +183,7 @@ export function damageArea(world: World, x: number, y: number, radius: number, a
       dmg = Math.floor((amount * pctNow) / 100);
     }
     if (dmg <= 0) return;
+    opts.from = o.from ?? (d2 > HALF_TILE * HALF_TILE ? center : undefined);
     const dealt = damageEntity(world, e, dmg, opts);
     total += dealt;
     if (dealt > 0 && o.onHit) o.onHit(e, dealt);

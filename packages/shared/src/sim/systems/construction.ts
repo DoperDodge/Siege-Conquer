@@ -14,11 +14,12 @@ import { footprintInArea, updateBuildAreas, validatePlacement } from '../buildar
 import { issueMove, isMoving, moveClassOf, nearestPassable, stopMoving } from '../nav';
 import { linkLimit, nodeRange, nodeTakes, onMainGrid, spareLinksOf } from '../grid';
 import { conducts, needsGrid, nodeReaches, rectsTouch } from '../placerules';
+import { ramparts } from '../ramparts';
 import { healBase, repairPct } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, hasAll, LACK_VOX, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
-import { addStructure, areEnemies, emit, indexPlan, markStructuresChanged, removeStructure, setStructureState, spawnUnit, structureMaxHp, unitMaxHp, unitSpeed, vox } from '../world';
+import { addStructure, areEnemies, emit, indexPlan, markStructuresChanged, removeStructure, setStructureState, spawnUnit, structureMaxHp, teamOf, unitMaxHp, unitSpeed, vox } from '../world';
 import { defineCommand } from './apply';
 import { structureExit } from './production';
 
@@ -114,35 +115,36 @@ function stall(world: World, s: Structure, why: string | null): void {
   if (why) vox(world, s.owner, why, BUILD.brokeVoxCooldownSec);
 }
 
-/** Ground units standing on a footprint: own/allied ones are nudged out; enemies block the start. */
-function clearFootprint(world: World, s: Structure): boolean {
-  const minX = s.tx * SUB_PER_TILE;
-  const minY = s.ty * SUB_PER_TILE;
-  const maxX = (s.tx + s.w) * SUB_PER_TILE;
-  const maxY = (s.ty + s.h) * SUB_PER_TILE;
+/**
+ * The ground units of its own side that have to make room for a building of `owner`'s on these tiles. Null = nothing can go
+ * up there now: an enemy stands there or is a wall there (§15.6), or somebody has set up there (§11.6).
+ */
+export function inTheWay(world: World, owner: number, tx: number, ty: number, w: number, h: number): Unit[] | null {
+  const minX = tx * SUB_PER_TILE;
+  const minY = ty * SUB_PER_TILE;
+  const maxX = (tx + w) * SUB_PER_TILE;
+  const maxY = (ty + h) * SUB_PER_TILE;
+  const W = world.map.width;
+  const on = (t: number) => t % W >= tx && t % W < tx + w && Math.floor(t / W) >= ty && Math.floor(t / W) < ty + h;
+  if (ramparts(world).some((r) => r.team !== teamOf(world, owner) && r.tiles.some(on))) return null;
   const inside: Unit[] = [];
   for (const u of world.units.values()) {
     if (u.inside || u.x < minX || u.x >= maxX || u.y < minY || u.y >= maxY) continue;
     const mc = moveClassOf(u);
     if (mc === 'air' || mc === 'burrowed') continue;
-    if (areEnemies(world, u.owner, s.owner)) return false;
+    if (areEnemies(world, u.owner, owner) || u.deployed) return null;
     inside.push(u);
   }
-  for (const u of inside) u.fx.nudgeFrom = s.id;
-  return true;
+  return inside;
 }
 
-function nudgeUnitsOut(world: World, s: Structure): void {
-  for (const u of world.units.values()) {
-    if (u.fx.nudgeFrom !== s.id) continue;
-    delete u.fx.nudgeFrom;
-    const spot = nearestPassable(world, u.x, u.y, moveClassOf(u), u.owner, 8);
-    if (spot) {
-      u.x = spot.x;
-      u.y = spot.y;
-      stopMoving(world, u);
-    }
-  }
+/** Off to the nearest free spot: something has gone up where it stood. */
+export function stepAside(world: World, u: Unit): void {
+  const spot = nearestPassable(world, u.x, u.y, moveClassOf(u), u.owner, 8);
+  if (!spot) return;
+  u.x = spot.x;
+  u.y = spot.y;
+  stopMoving(world, u);
 }
 
 /**
@@ -157,6 +159,7 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
     return false;
   }
   const d = structureDef(s.def);
+  let men: Unit[] | null = [];
   if (s.state === 'plan') {
     for (let y = s.ty; y < s.ty + s.h; y++) {
       for (let x = s.tx; x < s.tx + s.w; x++) {
@@ -167,7 +170,8 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
         }
       }
     }
-    if (!clearFootprint(world, s)) {
+    men = inTheWay(world, s.owner, s.tx, s.ty, s.w, s.h);
+    if (!men) {
       stall(world, s, null);
       return false;
     }
@@ -182,7 +186,7 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
   if (s.state === 'plan') {
     setStructureState(world, s, 'building');
     s.hp = Math.max(1, hpAtProgress(s.maxHp, 0));
-    nudgeUnitsOut(world, s);
+    for (const u of men) stepAside(world, u);
     emit(world, { t: 'sound', id: 'build_start', x: s.x, y: s.y });
   }
   s.spentCash += pay.cash;
@@ -196,8 +200,7 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
 }
 
 /** Finish a structure: it becomes active, VOX, Refinery's free Harvester, node auto-links (§7.4, §8.3, §8.5). */
-export function completeStructure(world: World, s: Structure): void {
-  if (s.state === 'plan') nudgeUnitsOut(world, s);
+function completeStructure(world: World, s: Structure): void {
   setStructureState(world, s, 'active');
   s.progress = PPM;
   s.hp = Math.max(1, Math.min(s.hp, s.maxHp));
@@ -357,6 +360,7 @@ function finishSell(world: World, s: Structure): void {
 /** Remember a destroyed structure as a Rebuild Ghost for its owner (3 min). Called by the deaths system. */
 export function addRebuildGhost(world: World, s: Structure): void {
   if (s.owner < 0 || s.def === 'core' || s.state === 'plan') return;
+  if (s.fx.fieldWork && !footprintInArea(world, s)) return; // put up by an ability where no plan can be
   const d = structureDef(s.def);
   if (d.hidden) return;
   const p = world.players[s.owner];
@@ -781,7 +785,7 @@ defineCommand('link', (world, pid, cmd) => {
   else if (canLink(world, b, a)) link(world, b, a);
 });
 
-/** Testing / scripting helper: place a structure fully built (no cost). */
+/** Puts up a finished building (field works, tests). It counts as paid for: whoever calls this sees to that. */
 export function placeBuilt(world: World, defId: string, pid: number, tx: number, ty: number, rot = 0): Structure {
   const s = addStructure(world, defId, pid, tx, ty, rot, 'active');
   s.spentCash = costFor(world, world.players[pid], 'structure', structureDef(defId)).cash;

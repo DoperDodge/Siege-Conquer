@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import '../../index';
 import { T } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
-import { findPath, goalWasUnreachable, isMoving, issueMove, navStats, passable, reachable, nearestPassable, stopMoving } from '../nav';
-import { MAX_NODES } from '../nav/consts';
+import { findPath, goalWasUnreachable, isMoving, issueMove, navStats, passable, pathEnd, reachable, nearestPassable, stopMoving } from '../nav';
+import { ENDS_CACHE, MAX_NODES } from '../nav/consts';
 import type { NavWorld } from '../nav/types';
 import { coreRadius } from '../systems/matchflow';
 import { movement } from '../systems/movement';
@@ -13,7 +13,7 @@ import { Sim } from '../sim';
 import { defaultSettings } from '../settings';
 import type { Unit, World } from '../types';
 import { addStructure, removeStructure, removeUnit, spawnUnit } from '../world';
-import { PLAIN, commander, core as coreOf, moveCore, run, testSim } from './helpers';
+import { PLAIN, commander, core as coreOf, moveCore, run, testSim, weaponsFree } from './helpers';
 
 const S = SUB_PER_TILE;
 const sub = (t: number): number => t * S + (S >> 1);
@@ -224,6 +224,218 @@ describe('nav: paths', () => {
     const most = Math.max(...nav.layers.flatMap((l) => l?.graph?.clusters.map((c) => c.n) ?? []));
     expect(most).toBeGreaterThan(20);
     expect(most).toBeLessThanOrEqual(MAX_NODES);
+  });
+
+  /** Ridges down the whole map; the only pass in each (rows 50 and 51) is closed by a gate of player 0's. */
+  const pass = (...at: number[]): World => {
+    const w = arena().world;
+    for (const x of at.length ? at : [180]) {
+      for (let y = 0; y < w.map.height; y++) if (y !== 50 && y !== 51) w.map.terrain[y * w.map.width + x] = T.Cliff;
+      addStructure(w, 'gate', 0, x, 50, 1, 'active');
+    }
+    w.map.version++;
+    return w;
+  };
+
+  it('ends right in front of what is closed to its side only, however far away that is', () => {
+    const w = pass();
+    for (const from of [186, 192, 216]) {
+      const u = spawnUnit(w, 'battle_tank', 1, sub(from), sub(38));
+      issueMove(w, u, sub(174), sub(50));
+      stepNav(w, 20);
+      expect([from, goalWasUnreachable(u), pathEnd(u)]).toEqual([from, true, { x: sub(181), y: sub(50) }]);
+      const path = findPath(w, 'tracked', 1, sub(from), sub(38), sub(174), sub(50))!;
+      expect(path[path.length - 1]).toBe(50 * w.map.width + 181);
+      runUntilIdle(w, [u], 900);
+      expect(distTiles(u, 181, 50)).toBeLessThan(1);
+      // Once there it stays, also when it is told so again.
+      const s0 = navStats(w).expansions;
+      issueMove(w, u, sub(174), sub(50));
+      stepNav(w, 20);
+      expect(isMoving(u)).toBe(false);
+      expect(navStats(w).expansions - s0).toBeLessThan(4000);
+      removeUnit(w, u);
+    }
+  });
+
+  it('gets as close as it can when it is close by already', () => {
+    const w = pass();
+    const u = spawnUnit(w, 'battle_tank', 1, sub(184), sub(56));
+    issueMove(w, u, sub(174), sub(56));
+    stepNav(w, 20);
+    expect(pathEnd(u)).toEqual({ x: sub(181), y: sub(56) });
+  });
+
+  it('goes a long way round to get closer to it', () => {
+    const w = pass();
+    // A wall of its own side's enemies runs along in front of the pass, 25 tiles each way.
+    wallLine(w, 186, 25, 186, 75);
+    const u = spawnUnit(w, 'battle_tank', 1, sub(190), sub(50));
+    issueMove(w, u, sub(174), sub(50));
+    stepNav(w, 20);
+    expect(pathEnd(u)).toEqual({ x: sub(181), y: sub(50) });
+    runUntilIdle(w, [u], 1600);
+    expect(distTiles(u, 181, 50)).toBeLessThan(1);
+  });
+
+  /**
+   * Sends them there again every half second, as a chase does, for 10 s. How far they get on average (tiles), and how
+   * much searching that takes per tick.
+   */
+  const chase = (w: World, us: Unit[], x: number, y: number) => {
+    stepNav(w, 60); // (the planner has its maps ready then)
+    const from = us.map((u) => [u.x, u.y]);
+    const e0 = navStats(w).expansions;
+    for (let i = 0; i < 20; i++) {
+      for (const u of us) issueMove(w, u, x, y);
+      stepNav(w, 10);
+    }
+    const way = us.map((u, i) => Math.hypot(u.x - from[i][0], u.y - from[i][1]) / S);
+    return { tiles: way.reduce((a, b) => a + b, 0) / us.length, work: (navStats(w).expansions - e0) / 200 };
+  };
+  const squad = (w: World, def: string, n: number, tx: number, ty: number) =>
+    Array.from({ length: n }, (_, i) => spawnUnit(w, def, 1, sub(tx + 2 * (i % 5)), sub(ty + 2 * Math.floor(i / 5))));
+  /** A ring of player 0's large walls from (152, 42) to (169, 59): nobody crushes those. */
+  const bulky = (w: World) => {
+    for (let i = 0; i < 9; i++) for (let k = 0; k < 9; k++) if (i % 8 === 0 || k % 8 === 0) addStructure(w, 'large_copper_wall', 0, 152 + 2 * i, 42 + 2 * k, 0, 'active');
+  };
+
+  it('lets a whole group share one search for a way that is closed to its side', () => {
+    const w = pass();
+    const { tiles, work } = chase(w, squad(w, 'battle_tank', 40, 200, 42), sub(174), sub(50));
+    expect(tiles).toBeGreaterThan(13); // (they drive 1.6 tiles/s)
+    expect(work).toBeLessThan(400);
+  });
+
+  it('doesn’t search again for every change on the map, the less the longer it took', () => {
+    /** The searching per tick, for units sent there in every tick, while somebody far away builds and tears down all the time. */
+    const busy = (def: string, sent: boolean) => {
+      const heavy = def === 'titan_walker'; // (one of those has to look at the whole map)
+      const w = heavy ? arena().world : pass();
+      if (heavy) bulky(w);
+      const us = squad(w, def, 8, 200, 46);
+      stepNav(w, 60);
+      const e0 = navStats(w).expansions;
+      for (let i = 0; i < 100; i++) {
+        if (i % 2) removeStructure(w, [...w.structures.values()].at(-1)!);
+        else addStructure(w, 'depot', 0, 20, 20, 0, 'active');
+        if (sent) for (const u of us) issueMove(w, u, sub(heavy ? 160 : 174), sub(50));
+        stepNav(w);
+      }
+      expect(us.every((u) => goalWasUnreachable(u) === sent)).toBe(true);
+      return (navStats(w).expansions - e0) / 100;
+    };
+    // (The rest is the upkeep of the planner's own map.)
+    expect(busy('battle_tank', true) - busy('battle_tank', false)).toBeLessThan(1000);
+    expect(busy('titan_walker', true) - busy('titan_walker', false)).toBeLessThan(2000);
+  });
+
+  it('sends heavy units straight at a building, whatever they could crush on the way', () => {
+    const w = arena().world;
+    const s = addStructure(w, 'refinery', 0, 160, 50, 0, 'active');
+    const { tiles, work } = chase(w, squad(w, 'titan_walker', 8, 190, 48), s.x, s.y);
+    expect(tiles).toBeGreaterThan(8.5); // (1 tile/s)
+    expect(work).toBeLessThan(200);
+    // Nor do they scan the map again and again where the walls are too large for them.
+    bulky(w);
+    const again = chase(w, squad(w, 'titan_walker', 8, 190, 70), s.x, s.y);
+    expect(again.tiles).toBeGreaterThan(8);
+    expect(again.work).toBeLessThan(1000);
+  });
+
+  /** A ring of player 0's walls from (150, 40) to (170, 60), with a gate in it or without. */
+  const walled = (gate: boolean): World => {
+    const w = arena().world;
+    weaponsFree(w); // (nothing is crushed during the Grace Period)
+    for (const y of [40, 60]) wallLine(w, 150, y, 170, y);
+    for (const x of [150, 170]) {
+      wallLine(w, x, 41, x, gate && x === 170 ? 54 : 59);
+      if (gate && x === 170) wallLine(w, x, 57, x, 59);
+    }
+    if (gate) addStructure(w, 'gate', 0, 170, 55, 1, 'active');
+    return w;
+  };
+
+  /** Where its way leads to: a tile. */
+  const last = (w: World, u: Unit) => [u.path!.at(-1)! % w.map.width, Math.floor(u.path!.at(-1)! / w.map.width)];
+
+  it('sends heavy units through walls that stop the others', () => {
+    const w = walled(true);
+    const [tank, titan] = [spawnUnit(w, 'battle_tank', 1, sub(186), sub(50)), spawnUnit(w, 'titan_walker', 1, sub(186), sub(46))];
+    for (const u of [tank, titan, tank, titan]) {
+      stopMoving(w, u);
+      issueMove(w, u, sub(164), sub(50));
+      stepNav(w, 20);
+    }
+    expect(pathEnd(tank)).toEqual({ x: sub(171), y: sub(50) });
+    expect(goalWasUnreachable(tank)).toBe(true);
+    expect(last(w, titan)).toEqual([164, 50]);
+    expect(goalWasUnreachable(titan)).toBe(false);
+  });
+
+  it('sends them right up to a building behind walls, and onto a wall if told so', () => {
+    const w = walled(false);
+    const s = addStructure(w, 'refinery', 0, 159, 49, 0, 'active');
+    const titan = spawnUnit(w, 'titan_walker', 1, sub(186), sub(50));
+    issueMove(w, titan, s.x, s.y);
+    stepNav(w, 20);
+    const [x, y] = last(w, titan);
+    expect(Math.max(Math.abs(x - 160), Math.abs(y - 50))).toBe(2);
+    issueMove(w, titan, sub(170), sub(45));
+    stepNav(w, 20);
+    expect(last(w, titan)).toEqual([170, 45]);
+  });
+
+  it('lets them through as soon as it opens', () => {
+    const w = pass();
+    const us = squad(w, 'battle_tank', 6, 186, 46);
+    chase(w, us, sub(174), sub(50));
+    expect(us.every((u) => u.x > sub(180))).toBe(true);
+    removeStructure(w, w.structures.get(w.occ[50 * w.map.width + 180])!);
+    chase(w, us, sub(174), sub(50));
+    expect(us.filter((u) => u.x < sub(180)).length).toBe(6);
+  });
+
+  it('ends elsewhere for whoever stands elsewhere', () => {
+    const w = pass(160, 214);
+    const [outside, between] = [spawnUnit(w, 'battle_tank', 1, sub(219), sub(30)), spawnUnit(w, 'battle_tank', 1, sub(176), sub(60))];
+    for (let i = 0; i < 4; i++) {
+      for (const u of i % 2 ? [outside, between] : [between, outside]) {
+        stopMoving(w, u);
+        issueMove(w, u, sub(154), sub(50));
+      }
+      stepNav(w, 20);
+      expect([pathEnd(outside)!.x, pathEnd(between)!.x], String(i)).toEqual([sub(215), sub(161)]);
+      expect([last(w, outside), last(w, between)], String(i)).toEqual([[215, 50], [161, 50]]);
+    }
+    runUntilIdle(w, [outside, between], 600);
+    expect(distTiles(outside, 215, 50)).toBeLessThan(1);
+    expect(distTiles(between, 161, 50)).toBeLessThan(1);
+  });
+
+  it('ends elsewhere once somebody builds right there', () => {
+    const w = pass();
+    const us = squad(w, 'battle_tank', 10, 200, 46);
+    const send = () => {
+      for (const u of us) issueMove(w, u, sub(174), sub(50));
+      stepNav(w, 2);
+    };
+    stepNav(w, 60);
+    send();
+    expect(us.map((u) => pathEnd(u))).toEqual(us.map(() => ({ x: sub(181), y: sub(50) })));
+    addStructure(w, 'gate', 0, 181, 50, 1, 'active');
+    send();
+    expect(us.map((u) => pathEnd(u))).toEqual(us.map(() => ({ x: sub(181), y: sub(49) })));
+  });
+
+  it('remembers only so many of them', () => {
+    const w = pass();
+    const u = spawnUnit(w, 'battle_tank', 1, sub(186), sub(50));
+    for (let i = 0; i < 80; i++) {
+      issueMove(w, u, sub(165 + (i % 10)), sub(40 + Math.floor(i / 10)));
+      stepNav(w, 2);
+    }
+    expect((w.cache.nav as NavWorld).ends!.size).toBe(ENDS_CACHE);
   });
 
   it('plans long paths with HPA* (adjacent, passable, no corner cutting)', () => {

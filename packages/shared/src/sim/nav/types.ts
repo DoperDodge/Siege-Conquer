@@ -94,6 +94,15 @@ export interface FlowField {
   local: (Int32Array | null)[];
 }
 
+/** Where a way ends whose goal is closed to a team (a gate, a beam, walls too large to crush). */
+export interface ClosedGoal {
+  end: number;
+  graphVersion: number;
+  epoch: number;
+  /** Until this tick it is good enough even if something has changed since. */
+  until: number;
+}
+
 /** A Grace Veil disc (§5.1): core center (sub-units) and owner team key. */
 export interface VeilDisc {
   x: number;
@@ -163,6 +172,8 @@ export interface NavWorld {
   debt: number;
 
   flows: Map<number, FlowField>;
+  /** Closed goals, so that a group sent to one pays for one search (key: see planner.ts `endKey`). */
+  ends?: Map<number, ClosedGoal>;
 
   // Per-tick movement scratch: vehicle tile reservations (stamp = tick), unit tile buckets, infantry slots.
   resvId: Int32Array;

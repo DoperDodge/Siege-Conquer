@@ -245,9 +245,10 @@ function inGracePhase(world: World): boolean {
 /**
  * Validate placing a structure plan for `pid` (§9.1 rules; costs are paid during construction, §7.4).
  * Returns per-tile preview statuses (0 white, 1 red, 2 yellow) and the first blocking reason.
- * `ignore` lists structure ids to treat as absent (plan_shift moves a group of plans together).
+ * `ignore` lists structure ids to treat as absent (plan_shift moves a group of plans together). `fieldWork`: put up in the
+ * field by an ability (sim/fieldworks.ts), so it needn't be in the Build Area.
  */
-export function validatePlacement(world: World, pid: number, defId: string, tx: number, ty: number, rot: number, ignore?: ReadonlySet<number>): PlacementResult {
+export function validatePlacement(world: World, pid: number, defId: string, tx: number, ty: number, rot: number, ignore?: ReadonlySet<number>, fieldWork = false): PlacementResult {
   const p = world.players[pid];
   if (!p) return { ok: false, reason: 'No player' };
   if (!hasStructureDef(defId)) return { ok: false, reason: 'Unknown structure' };
@@ -275,7 +276,7 @@ export function validatePlacement(world: World, pid: number, defId: string, tx: 
   const { width: W, height: H } = world.map;
   const area = ensureArea(world, pid);
   const severed = p.severed;
-  const field = isFieldWork(d);
+  const field = fieldWork || isFieldWork(d);
   const plans = teamPlanTiles(world, p.team);
   let special = false;
 

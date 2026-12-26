@@ -47,6 +47,14 @@ export const FLOW_MIN_GROUP = 6;
 export const FLOW_CACHE = 24;
 /** A flow field built on an older graph is rebuilt once it is at least this old (ticks). */
 export const FLOW_REFRESH_TICKS = 40;
+/** Closed goals remembered per world. */
+export const ENDS_CACHE = 64;
+/**
+ * How long (ticks) one stays in use at least, even if something on the map has changed: a tick per so many expansions
+ * it took to find out, but no less than the first number.
+ */
+export const ENDS_MIN_TICKS = 10;
+export const ENDS_WORK_PER_TICK = 1000;
 /** Keep at least this many refined tiles ahead of a unit following an HPA* path. */
 export const REFINE_AHEAD = 24;
 /** Path waypoints checked for straight-line skipping each time a unit advances. */

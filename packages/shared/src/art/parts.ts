@@ -34,12 +34,13 @@ export const GLOW_AETHER = MARKER_BASE + 22;
 
 export type InfWeapon = 'rifle' | 'rocket' | 'tool' | 'flamer' | 'zapper' | 'sniper' | 'none';
 
-/** One frame of a standing or walking figure: `d` 0 = east … 7 = north-east, `y` the row of its helmet, `step` 0 = standing, 1 / 2 = a stride. */
+/** One frame of a figure on its feet: `d` 0 = east … 7 = north-east, `y` the row of its helmet, `step` 0 = standing, 1 / 2 = a stride. */
 export interface FigureFrame {
   img: IndexedImage;
   d: number;
   y: number;
   step: number;
+  anim: string;
 }
 
 export interface InfStyle {

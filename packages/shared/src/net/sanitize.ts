@@ -162,7 +162,7 @@ function build(c: Record<string, unknown>): Command {
     case 'unload':
       return { t: 'unload', unit: id(c.unit), x: coord(c.x), y: coord(c.y) };
     case 'deploy':
-      return { t: 'deploy', units: ids(c.units) };
+      return clean({ t: 'deploy', units: ids(c.units), queue: optBool(c.queue) });
     case 'ability':
       return clean({ t: 'ability', units: ids(c.units), ability: ident(c.ability), x: optCoord(c.x), y: optCoord(c.y), target: optRef(c.target) });
     case 'claim':

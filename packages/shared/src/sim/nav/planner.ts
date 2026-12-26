@@ -1,7 +1,9 @@
 // Path requests (§21.6): a deterministic FIFO, time-sliced by a node-expansion budget per tick (no wall
 // clock). Serving picks the cheapest adequate strategy:
 //   unreachable goal → closest reachable point (component ids, O(1) check)
-//   near goal → one bounded A*;  group order → shared flow field;  otherwise → HPA* + lazy refinement.
+//   near goal → one bounded A*;  group order → shared flow field;  otherwise → HPA* + lazy refinement;
+//   goal closed to this team only (gates, beams) → right up to what closes the way (`closeIn`); the first of a group
+//   finds that place, the others go there (`knownEnd`).
 // Wall crushers (§11.1) plan with a full-map A* that may cross crushable walls.
 import { MOVEMENT } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
@@ -13,6 +15,9 @@ import {
   COST_PER_TILE,
   DIRECT_CAP,
   DIRECT_MARGIN,
+  ENDS_CACHE,
+  ENDS_MIN_TICKS,
+  ENDS_WORK_PER_TICK,
   FLOW_MIN_GROUP,
   FULL_CAP,
   H_SCALE,
@@ -286,10 +291,11 @@ function fail(u: Unit, st: NavState): void {
   clearPlan(u, st);
 }
 
-function setPath(u: Unit, st: NavState, tiles: number[]): void {
+function setPath(u: Unit, st: NavState, tiles: number[]): number {
   u.path = tiles.slice();
   u.pathI = 0;
   st.mode = 1;
+  return tiles[tiles.length - 1];
 }
 
 /** Closest tile to `t` in the start's component that the team may enter (−1 = none). */
@@ -312,6 +318,33 @@ function boundsAround(nav: NavWorld, a: number, b: number, margin: number, o: Se
 
 const opts: SearchOpts = { x0: 0, y0: 0, x1: 0, y1: 0, tk: -1, cap: 0, partial: false, crush: null, parked: 0 };
 const absBuf: number[] = [];
+
+/** One bounded A* around `s` and `t`; result as in `SearchResult.status`, the path in nav.out. */
+function search(world: World, nav: NavWorld, layer: NavLayer, tk: number, s: number, t: number): number {
+  boundsAround(nav, s, t, DIRECT_MARGIN, opts);
+  opts.tk = tk;
+  opts.cap = DIRECT_CAP;
+  opts.partial = true;
+  opts.crush = null;
+  return astar(world, nav, layer, s, t, opts).status;
+}
+
+/**
+ * HPA* ends a path to where there is no way at the waypoint closest to it, which may be a dozen tiles off: this takes
+ * it on to the closest tile of all around there. 0 = it can get to `t` after all.
+ */
+function closeIn(world: World, nav: NavWorld, layer: NavLayer, tk: number, t: number, way: number[]): number {
+  const status = search(world, nav, layer, tk, way[way.length - 1], t);
+  if (status >= 0) way.push(nav.out[nav.out.length - 1]);
+  return status;
+}
+
+/** The unit's path ends at tile `i` instead of its goal. */
+function endAt(nav: NavWorld, st: NavState, i: number): void {
+  st.partial = true;
+  st.gx = tileCenterX(nav, i);
+  st.gy = tileCenterY(nav, i);
+}
 
 /** What a parked vehicle in the way costs this unit in a path search (D-NAV-13). */
 function parkedCost(info: MoveInfo): number {
@@ -339,44 +372,74 @@ function serve(world: World, nav: NavWorld, u: Unit, st: NavState, groupLeft: nu
   }
   const info = moveInfo(u.def);
   opts.parked = parkedCost(info);
-  if (info.crushesWalls) {
-    if (serveCrusher(world, nav, layer, tk, u, st, s)) return;
-  }
-  // Goal: replace an unreachable/forbidden goal with the closest reachable point (§21.6).
+  // Goal: replace an unreachable/forbidden goal with the closest reachable point (§21.6). What a crusher can reach
+  // only its own search can tell.
   let t = tileOfSub(nav, st.gx, st.gy);
+  const crush = info.crushesWalls ? crushCost(world, nav, layer, u.owner) : null;
+  const enter = (i: number): boolean => openFor(world, nav, layer, i, tk) || (crush !== null && crush(i) > 0);
   const comp = compOf(nav, g, s);
-  if (!openFor(world, nav, layer, t, tk) || compOf(nav, g, t) !== comp) {
-    const t2 = closestReachable(world, nav, layer, g, tk, comp, t);
+  if (!enter(t) || (!crush && compOf(nav, g, t) !== comp)) {
+    const t2 = crush ? spiralFind(nav, t, NEAREST_MAX_R, enter) : closestReachable(world, nav, layer, g, tk, comp, t);
     if (t2 < 0) return fail(u, st);
     t = t2;
-    st.partial = true;
-    st.gx = tileCenterX(nav, t);
-    st.gy = tileCenterY(nav, t);
+    endAt(nav, st, t);
   }
-  if (s === t) {
+  const go = (to: number): number => {
+    clearPlan(u, st);
     st.mode = 0;
-    return;
-  }
+    if (s === to) return to;
+    return crush ? fullAstar(world, nav, layer, tk, u, st, s, to, crush) : plan(world, nav, layer, g, tk, u, st, s, to, groupLeft);
+  };
+  const key = ((t * 32 + tk) * 2 + (crush ? 1 : 0)) * 8 + layer.idx;
+  const known = knownEnd(world, nav, g, key);
+  if (known >= 0 && enter(known) && go(known) === known) return endAt(nav, st, known);
+  const n0 = WORK.n;
+  const end = go(t);
+  if (end === t) return;
+  // Closed: this is as close as it gets. (Whoever stands in another place than the last one may have to end elsewhere.)
+  if (end < 0) fail(u, st);
+  else endAt(nav, st, end);
+  rememberEnd(world, nav, g, key, end < 0 ? s : end, WORK.n - n0);
+}
+
+/** Where others of the team who were sent to the same closed goal ended up lately, −1 = not known. */
+function knownEnd(world: World, nav: NavWorld, g: HpaGraph, key: number): number {
+  const e = nav.ends?.get(key);
+  if (!e) return -1;
+  const fresh = e.graphVersion === g.version && e.epoch === nav.veilEpoch;
+  return fresh || world.tick < e.until ? e.end : -1;
+}
+
+/** `work` = what it took to find out. */
+function rememberEnd(world: World, nav: NavWorld, g: HpaGraph, key: number, end: number, work: number): void {
+  const ends = (nav.ends ??= new Map());
+  ends.delete(key);
+  ends.set(key, { end, graphVersion: g.version, epoch: nav.veilEpoch, until: world.tick + Math.max(ENDS_MIN_TICKS, Math.ceil(work / ENDS_WORK_PER_TICK)) });
+  if (ends.size > ENDS_CACHE) ends.delete(ends.keys().next().value!);
+}
+
+/** Gives the unit a path from tile s to t, or to the closest tile it can get to; returns where that ends (−1 = it stays). */
+function plan(world: World, nav: NavWorld, layer: NavLayer, g: HpaGraph, tk: number, u: Unit, st: NavState, s: number, t: number, groupLeft: number): number {
   const W = nav.w;
   const cheb = Math.max(Math.abs((s % W) - (t % W)), Math.abs(Math.floor(s / W) - Math.floor(t / W)));
-  if (cheb <= NEAR_DIRECT) {
-    boundsAround(nav, s, t, DIRECT_MARGIN, opts);
-    opts.tk = tk;
-    opts.cap = DIRECT_CAP;
-    opts.partial = false;
-    opts.crush = null;
-    if (astar(world, nav, layer, s, t, opts).status === 0) return setPath(u, st, nav.out);
+  const direct = cheb <= NEAR_DIRECT;
+  let near: number[] | null = null; // the way to the closest tile the direct search found
+  if (direct) {
+    const status = search(world, nav, layer, tk, s, t);
+    if (status === 0) return setPath(u, st, nav.out);
+    if (status === 1) near = nav.out.slice();
   }
-  if (!st.noFlow && clusterOfTile(nav, s) !== clusterOfTile(nav, t) && tryFlow(world, nav, layer, g, tk, u, st, s, t, groupLeft)) return;
+  if (!st.noFlow && clusterOfTile(nav, s) !== clusterOfTile(nav, t) && tryFlow(world, nav, layer, g, tk, u, st, s, t, groupLeft)) return t;
   // HPA* with lazy refinement.
   const status = hpaSearch(world, nav, layer, g, tk, s, t, absBuf);
+  if (status === 1 || (status < 0 && direct)) {
+    // Closed to this team. (Nothing closer around, and no way round to anything closer: it stays where it is.)
+    if (near && (status < 0 || octileTiles(nav, near[near.length - 1], t) <= octileTiles(nav, absBuf[absBuf.length - 1], t))) return setPath(u, st, near);
+    if (status < 0) return -1;
+    closeIn(world, nav, layer, tk, t, absBuf);
+  }
   if (status >= 0 && absBuf.length > 0) {
-    if (status === 1) {
-      const end = absBuf[absBuf.length - 1];
-      st.partial = true;
-      st.gx = tileCenterX(nav, end);
-      st.gy = tileCenterY(nav, end);
-    }
+    const end = absBuf[absBuf.length - 1];
     st.abs = absBuf.slice();
     st.absI = 0;
     st.refTail = s;
@@ -384,13 +447,13 @@ function serve(world: World, nav: NavWorld, u: Unit, st: NavState, groupLeft: nu
     u.pathI = 0;
     st.mode = 1;
     refineMore(world, nav, u, st);
-    return;
+    return end;
   }
   // Last resort: bounded full-map A* toward the closest point it can reach.
-  fullAstar(world, nav, layer, tk, u, st, s, t, null);
+  return fullAstar(world, nav, layer, tk, u, st, s, t, null);
 }
 
-function fullAstar(world: World, nav: NavWorld, layer: NavLayer, tk: number, u: Unit, st: NavState, s: number, t: number, crush: CrushFn | null): boolean {
+function fullAstar(world: World, nav: NavWorld, layer: NavLayer, tk: number, u: Unit, st: NavState, s: number, t: number, crush: CrushFn | null): number {
   opts.x0 = 0;
   opts.y0 = 0;
   opts.x1 = nav.w;
@@ -401,28 +464,15 @@ function fullAstar(world: World, nav: NavWorld, layer: NavLayer, tk: number, u: 
   opts.crush = crush;
   const r = astar(world, nav, layer, s, t, opts);
   opts.crush = null;
-  if (r.status < 0) {
-    fail(u, st);
-    return false;
-  }
-  if (r.status === 1) {
-    st.partial = true;
-    st.gx = tileCenterX(nav, r.end);
-    st.gy = tileCenterY(nav, r.end);
-  }
-  setPath(u, st, nav.out);
-  return true;
+  return r.status < 0 ? -1 : setPath(u, st, nav.out);
 }
 
 /** Wall crushers (§11.1 "T3 units also crush walls ≤ 1×1") may plan through crushable enemy walls. */
-function serveCrusher(world: World, nav: NavWorld, layer: NavLayer, tk: number, u: Unit, st: NavState, s: number): boolean {
-  const t = tileOfSub(nav, st.gx, st.gy);
-  if (t === s) return false;
-  const crush: CrushFn = (i) => {
-    if (layer.terrainCost[nav.eff[i]] === 0) return 0;
-    return crushableWallAt(world, u.owner, i) ? layer.terrainCost[nav.eff[i]] * 3 : 0;
+function crushCost(world: World, nav: NavWorld, layer: NavLayer, owner: number): CrushFn {
+  return (i) => {
+    const cost = layer.terrainCost[nav.eff[i]];
+    return cost !== 0 && crushableWallAt(world, owner, i) ? cost * 3 : 0;
   };
-  return fullAstar(world, nav, layer, tk, u, st, s, t, crush);
 }
 
 /**
@@ -584,6 +634,8 @@ export function planNow(world: World, move: GroundMove, owner: number, s: number
   if (s === t) return [];
   const status = hpaSearch(world, nav, layer, g, tk, s, t, absBuf);
   if (status < 0) return null;
+  opts.parked = 0;
+  if (status === 1) closeIn(world, nav, layer, tk, t, absBuf);
   const path: number[] = [];
   let from = s;
   for (const to of absBuf.slice()) {

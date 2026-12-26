@@ -4,21 +4,79 @@
 // off, sold or lost, or when something is built on the line; it comes back a second after everything is fine
 // again, once no enemy stands in its way.
 //
-// Runs last in the tick, so what a snapshot holds and what the next tick sees are the same.
+// Runs last in the tick, so what a snapshot holds and what the next tick sees are the same. The walls that units make of
+// themselves (sim/ramparts.ts) come and go here as well.
 
 import { DEFENSES } from '../../data/constants';
+import { unitDef } from '../../data/registry';
+import { SUB_PER_TILE } from '../../math/fixed';
 import { beams, beamsChanged, beamTileAt, isEmitter, type Beam, type BeamKey, type BeamLink } from '../beams';
+import { isSetUp } from '../deploy';
 import { satisfactionOf } from '../grid';
+import { moveClassOf, passable } from '../nav';
 import { BK_NONE, blockKindOf } from '../nav/grid';
+import { ramparts, rampartsChanged } from '../ramparts';
+import { forUnitsInRadius } from '../spatial';
 import { canAct } from '../status';
 import { isAirborne } from '../targeting';
-import type { Structure, World } from '../types';
+import type { Structure, Unit, World } from '../types';
 import { emit, teamOf } from '../world';
 
 const RAISE_TICKS = DEFENSES.energyBarrierRaiseSec * 20;
 const MIN_SAT = DEFENSES.energyBarrierMinSatPct * 10_000; // ppm
 
 export function barriers(world: World): void {
+  raiseRamparts(world);
+  raiseBeams(world);
+}
+
+/** Every unit that is set up as a wall closes its tiles, each as soon as no enemy stands on it. */
+function raiseRamparts(world: World): void {
+  let changed = ramparts(world).some((r) => world.units.get(r.unit)?.owner !== r.owner);
+  for (const u of world.units.values()) {
+    const had = u.fx.rampart as number[] | undefined;
+    if (!had && !u.deployed) continue;
+    const n = u.hp > 0 && isSetUp(u) ? (unitDef(u.def).deploy?.wall ?? 0) : 0;
+    if (!n) {
+      if (had) changed = true;
+      delete u.fx.rampart;
+      continue;
+    }
+    const now = wallOf(world, u, n).filter((t) => passable(world, t, moveClassOf(u), u.owner) && (had?.includes(t) || !enemyOn(world, u, t)));
+    if (had && now.length === had.length && now.every((t, i) => t === had[i])) continue;
+    u.fx.rampart = now;
+    changed = true;
+  }
+  if (changed) rampartsChanged(world);
+}
+
+/** The tiles of a wall `n` tiles long, across the way the unit looks. */
+function wallOf(world: World, u: Unit, n: number): number[] {
+  const W = world.map.width;
+  const t = beamTileAt(world, u.x, u.y);
+  const tx = t % W;
+  const ty = (t - tx) / W;
+  const alongX = u.facing % 512 !== 0;
+  const tiles: number[] = [];
+  for (let i = -(n >> 1); i <= n >> 1; i++) {
+    const x = alongX ? tx + i : tx;
+    const y = alongX ? ty : ty + i;
+    if (x >= 0 && y >= 0 && x < W && y < world.map.height) tiles.push(y * W + x);
+  }
+  return tiles;
+}
+
+/** Does somebody it would keep out stand on this tile? */
+function enemyOn(world: World, u: Unit, tile: number): boolean {
+  const W = world.map.width;
+  let there = false;
+  forUnitsInRadius(world, ((tile % W) + 0.5) * SUB_PER_TILE, (Math.floor(tile / W) + 0.5) * SUB_PER_TILE, SUB_PER_TILE, (v) => {
+    if (v.hp > 0 && !v.inside && !isAirborne(v) && teamOf(world, v.owner) !== teamOf(world, u.owner) && beamTileAt(world, v.x, v.y) === tile) there = true;
+  });
+  return there;
+}
+
+function raiseBeams(world: World): void {
   const before = beams(world);
   let changed = false;
   let up = 0;

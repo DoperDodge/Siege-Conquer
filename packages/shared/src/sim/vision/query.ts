@@ -138,7 +138,11 @@ export function teamSeesUnit(world: World, team: number, u: Unit, viewerFaction?
   tx = tx < 0 ? 0 : tx >= W ? W - 1 : tx;
   ty = ty < 0 ? 0 : ty >= world.map.height ? world.map.height - 1 : ty;
   const tile = ty * W + tx;
-  if (!teamSeesTile(world, team, tile)) return false;
+  if (!teamSeesTile(world, team, tile)) {
+    // One that has made a wall of itself (§15.6) is seen wherever that is seen: from its end the first tile hides the unit.
+    const wall = u.fx.rampart as number[] | undefined;
+    if (!wall?.some((t) => teamSeesTile(world, team, t))) return false;
+  }
   if (isStealthed(world, u)) return stealthRevealed(world, team, u, tile, PROXIMITY_SUB);
   if (inTallGrass(world, u)) return stealthRevealed(world, team, u, tile, TALL_GRASS_SUB);
   return true;

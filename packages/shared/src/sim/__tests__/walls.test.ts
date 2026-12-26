@@ -159,12 +159,12 @@ describe('a ring of walls with no way round', () => {
 
   it('is broken where it is an enemy’s, not where it is nobody’s', () => {
     const c = field();
-    const theirs = ring(c.w, 'copper_wall', RING, (x) => x === RING[0], -1);
-    const his = ring(c.w, 'copper_wall', RING, (x) => x !== RING[0]);
+    const nobodys = ring(c.w, 'copper_wall', RING, (x) => x === RING[0], -1);
+    const foes = ring(c.w, 'copper_wall', RING, (x) => x !== RING[0]);
     send(c, 'attack', ...tanks(c.w));
     expect(storm(c, 90)).toBe(true);
-    expect(untouched(theirs)).toBe(true);
-    expect(fallen(c, his).length).toBeGreaterThan(0);
+    expect(untouched(nobodys)).toBe(true);
+    expect(fallen(c, foes).length).toBeGreaterThan(0);
   });
 
   it('is a ring even where the walls touch only at their corners', () => {
@@ -321,6 +321,18 @@ describe('walls so near to a building that a gun reaches it from outside', () =>
     const c = field();
     const walls = ring(c.w, 'copper_wall', NEAR);
     send(c, 'attack', ...tanks(c.w));
+    expect(storm(c, 60)).toBe(true);
+    expect(untouched(walls)).toBe(true);
+  });
+
+  it.each([
+    ['north', 115, 103, 1, 0],
+    ['east', 135, 117, 0, 1],
+  ])('may stand with a gate in them, too, whichever side they come from (%s)', (_side, x, y, dx, dy) => {
+    const c = field();
+    const walls = [placeBuilt(c.w, 'gate', 0, 118, NEAR[1])];
+    walls.push(...ring(c.w, 'copper_wall', NEAR, (tx, ty) => ty !== NEAR[1] || tx < 118 || tx > 119));
+    send(c, 'attack', ...Array.from({ length: 6 }, (_, i) => unit(c.w, 'battle_tank', x + i * dx, y + i * dy)));
     expect(storm(c, 60)).toBe(true);
     expect(untouched(walls)).toBe(true);
   });

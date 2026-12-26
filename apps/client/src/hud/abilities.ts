@@ -32,10 +32,10 @@ export function abilityItems(c: GameClient): AbilityItem[] {
 
 const titleOf = (a: AbilityDef) => (a.name ?? a.id).toUpperCase();
 
-/** The state of its button: how many could do it now, or a clock wipe and the seconds until the first can. Returns the badge. */
+/** The state of its button: how often it could be done now, or a clock wipe and the seconds until the first can. Returns the badge. */
 export function showAbility(b: Button, a: AbilityItem, v: ViewSnapshot, aimed: AbilityDef | undefined): string {
-  const { ready, wait } = abilityReady(v, a.def.id, a.units);
-  const badge = !ready ? String(Math.ceil(wait / TICK_RATE)) : a.units.length > 1 ? String(ready) : '';
+  const { ready, of, wait } = abilityReady(v, a.def, a.units);
+  const badge = !ready ? String(Math.ceil(wait / TICK_RATE)) : of > 1 ? String(ready) : '';
   b.active = aimed === a.def;
   b.disabled = abilityBlocked(v, a.def) !== '';
   b.setCooldown(ready ? 0 : cooldownFrac(wait, a.def.cooldownSec * TICK_RATE));
@@ -46,7 +46,7 @@ export function showAbility(b: Button, a: AbilityItem, v: ViewSnapshot, aimed: A
 /** Its name, on a button that is ready and has the room for it beside its letter and the badge, else ''. */
 export function abilityLabel(a: AbilityItem, v: ViewSnapshot, badge: string, room: (text: string) => boolean): string {
   const name = titleOf(a.def);
-  return badge.length < 2 && abilityReady(v, a.def.id, a.units).ready && room(name) ? name : '';
+  return badge.length < 2 && abilityReady(v, a.def, a.units).ready && room(name) ? name : '';
 }
 
 export function abilityTooltip(a: AbilityItem, v: ViewSnapshot | null): TooltipSpec {
@@ -54,9 +54,9 @@ export function abilityTooltip(a: AbilityItem, v: ViewSnapshot | null): TooltipS
   const lines: { text: string; color?: number }[] = def.desc ? [{ text: def.desc }] : [];
   if (def.cooldownSec) lines.push({ text: `COOLDOWN ${def.cooldownSec}S`, color: INK.dim });
   if (v) {
-    const { ready, wait } = abilityReady(v, def.id, units);
+    const { ready, of, wait } = abilityReady(v, def, units);
     if (!ready) lines.push({ text: `READY IN ${clock(wait / TICK_RATE)}`, color: INK.warn });
-    else if (units.length > 1) lines.push({ text: `${ready} OF ${units.length} READY`, color: INK.text });
+    else if (of > 1) lines.push({ text: `${ready} OF ${of} READY`, color: INK.text });
     const blocked = abilityBlocked(v, def);
     if (blocked) lines.push({ text: blocked, color: INK.bad });
   }

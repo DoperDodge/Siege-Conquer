@@ -59,7 +59,7 @@ export function allStructureDefs(): StructureDef[] {
 export function weaponById(id: string): WeaponDef | undefined {
   if (!weaponMap) {
     weaponMap = new Map();
-    for (const u of unitMap.values()) for (const w of u.weapons) if (!weaponMap.has(w.id)) weaponMap.set(w.id, w);
+    for (const u of unitMap.values()) for (const w of [...u.weapons, ...(u.deploy?.guns ? [u.deploy.guns.weapon] : [])]) if (!weaponMap.has(w.id)) weaponMap.set(w.id, w);
     for (const { turret: w } of structureMap.values()) if (w && !weaponMap.has(w.id)) weaponMap.set(w.id, w);
   }
   return weaponMap.get(id);

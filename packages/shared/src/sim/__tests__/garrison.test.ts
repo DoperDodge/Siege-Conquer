@@ -169,6 +169,14 @@ describe('a hit on the building', () => {
     expect(second.hp).toBe(second.maxHp);
   });
 
+  it('finds no shield in its way: behind walls everybody is hit alike', () => {
+    const { sim, s, men } = post('keep', ['shieldwall']);
+    men[0].hp = 1000;
+    men[0].facing = 0;
+    for (const x of [-9, 9]) damageEntity(sim.world, s, 40, { type: 'bullet', ...by, from: { x: s.x + x * SUB_PER_TILE, y: s.y } });
+    expect(men[0].hp).toBe(1000 - 2 * 20);
+  });
+
   it('takes them one after the other; whoever falls is a kill like any other and leaves room', () => {
     const { sim, s, men } = post('keep_tower', ['rifleman', 'rifleman']);
     const w = sim.world;

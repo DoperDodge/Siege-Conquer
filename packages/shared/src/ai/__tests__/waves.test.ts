@@ -746,6 +746,15 @@ describe('what it builds', () => {
     expect(picks(t3, 'infantry', 5)).toEqual({ deckhand: 5 });
   });
 
+  it('Bulwark: Shieldwall Troopers with a Mortar Team for every two, then Walkers, Crawlers and Colossi', () => {
+    const t2 = setup(20, 'bulwark');
+    t2.bot.seen = { air: true, armor: true, infantry: true };
+    expect(picks(t2, 'infantry', 6)).toEqual({ shieldwall: 4, mortar_team: 2 });
+    expect(picks(t2, 'vehicles', 8)).toEqual({ rampart_walker: 6, siege_crawler: 2 });
+    expect(picks(t2, 'aircraft', 3)).toEqual({}); // its Observers carry no guns
+    expect(picks(lab(setup(20, 'bulwark')), 'vehicles', 10)).toEqual({ rampart_walker: 6, siege_crawler: 2, bastion_colossus: 2 });
+  });
+
   it('counts the units of its own faction when it looks for what is missing', () => {
     // An army whose names the common mix doesn't know: Broadsides for the tanks, Scrapjacks for the buggies, three to two.
     const { sim, w, p, bot, hx, hy } = setup(20, madeUp('xroster', { roster: ['deckhand', 'scrapjack', 'broadside'] }));

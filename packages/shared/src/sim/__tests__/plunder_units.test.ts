@@ -10,7 +10,6 @@ import { UF, buildView } from '../../net/view';
 import { abilityCooldownLeft, castAbility, hasAbilityHandler } from '../abilities';
 import { isMoving } from '../nav';
 import { spawnCache, spawnLoot, spawnRelicPickup, spawnVault, spawnWreck } from '../pickups';
-import type { Sim } from '../sim';
 import { applyStatus, hasStatus, statusSpeedPct } from '../status';
 import { placeBuilt } from '../systems/construction';
 import { coreRadius } from '../systems/matchflow';
@@ -18,7 +17,7 @@ import type { Pickup, Structure, Unit, World } from '../types';
 import { isStealthed, teamSeesUnit } from '../vision/query';
 import { addStructure, removeUnit, spawnUnit } from '../world';
 import { PLAIN, collect, core, player, run, see } from './helpers';
-import { FX, FY, HOARD, PLUNDER, TILE, apart, at, dummy, gain, moved, raid, said, unit, until } from './plunder_helpers';
+import { FX, FY, HOARD, PLUNDER, TILE, apart, at, dummy, gain, moved, raid, said, shot, unit, until } from './plunder_helpers';
 
 describe('the crew', () => {
   it('is the six of the plan, in their factories, at their prices', () => {
@@ -58,19 +57,6 @@ describe('the crew', () => {
     for (const b of mine) expect(b.hotkey, b.id).toMatch(/^[A-Z]$/);
   });
 });
-
-/** What the next shot `u` fires at `t` takes off it (both stand still, whatever else is near). */
-function shot(sim: Sim, u: Unit, t: Unit): number {
-  u.fx.scripted = true;
-  u.cooldowns.fill(0);
-  see(sim.world);
-  u.targetId = t.id;
-  const hp = t.hp;
-  expect(until(sim, () => t.hp < hp, 30)).toBeGreaterThan(0);
-  u.targetId = 0;
-  run(sim, 20); // whatever is still in the air
-  return hp - t.hp;
-}
 
 describe('Deckhand', () => {
   it('fires a scattergun: range 4, 10 damage a second, half as much again at infantry within 2 tiles', () => {
@@ -188,7 +174,7 @@ describe('Scrapjack: the Harpoon', () => {
     const t = prey(w);
     see(w);
     const hook = () => sim.command(0, { t: 'ability', units: [jack.id], ability: 'harpoon', target: t.id });
-    const spent = () => abilityCooldownLeft(w, jack, 'harpoon') > 0;
+    const spent = () => abilityCooldownLeft(w, jack, unitDef('scrapjack').abilities[0]) > 0;
     return { sim, w, jack, t: t as Unit, hook, spent };
   }
 
@@ -763,7 +749,7 @@ describe('Kraken', () => {
     const beast = unit(w, 'kraken', 0);
     beast.stance = 'hold_fire';
     const grab = (dx: number, dy = 0) => sim.command(0, { t: 'ability', units: [beast.id], ability: 'grapple', x: (FX + dx) * TILE, y: (FY + dy) * TILE });
-    const spent = () => abilityCooldownLeft(w, beast, 'grapple') > 0;
+    const spent = () => abilityCooldownLeft(w, beast, unitDef('kraken').abilities[0]) > 0;
     return { sim, w, beast, grab, spent };
   }
 

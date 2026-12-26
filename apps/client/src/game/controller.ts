@@ -1482,7 +1482,7 @@ export class GameController {
     let used = false;
     let toAim: AimTarget | null = null;
     for (const g of at ? unitAbilities(units, i.slot) : one ? [one] : []) {
-      if (!abilityReady(v, g.def.id, g.units).ready) continue;
+      if (!abilityReady(v, g.def, g.units).ready) continue;
       if (g.def.targeting === 'none' || g.def.targeting === 'self') {
         c.send({ t: 'ability', units: g.units, ability: g.def.id });
         used = true;

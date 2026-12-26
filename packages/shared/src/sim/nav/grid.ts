@@ -6,6 +6,7 @@ import { structureDef } from '../../data/registry';
 import { T, TERRAIN, terrainSpeedPct } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { beams, beamsRev } from '../beams';
+import { ramparts } from '../ramparts';
 import { coreRadius } from '../systems/matchflow';
 import type { World } from '../types';
 import { CLUSTER, CLUSTER_SHIFT, COST_BASE, MAX_NODES } from './consts';
@@ -315,11 +316,11 @@ export function syncNav(world: World): NavWorld {
   return nav;
 }
 
-/** Turn the tiles of the standing Energy Barrier beams into walls for the other teams (§10.1). */
+/** Turn the tiles of the standing Energy Barrier beams (§10.1) and of units that are walls (§15.6) into walls for the other teams. */
 function applyBeams(world: World, nav: NavWorld): void {
   nav.beamsRev = beamsRev(world);
   const next = new Map<number, number>();
-  for (const b of beams(world)) {
+  for (const b of [...beams(world), ...ramparts(world)]) {
     const tk = b.team + 1;
     for (const i of b.tiles) {
       const other = next.get(i);

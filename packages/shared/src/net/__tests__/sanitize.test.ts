@@ -24,6 +24,7 @@ const GOOD: Command[] = [
   { t: 'repair', units: [3, 4], target: 7, queue: true },
   { t: 'unload', unit: 3, x: 5, y: 6 },
   { t: 'deploy', units: [3] },
+  { t: 'deploy', units: [3], queue: true },
   { t: 'ability', units: [3], ability: 'taunt', x: 1, y: 2, target: 0 },
   { t: 'claim', units: [3], target: 8 },
   { t: 'cmdr', fx: -1024, fy: 1024, boost: true, priority: 0, mineTile: -1, fireX: null, fireY: null, assist: true },

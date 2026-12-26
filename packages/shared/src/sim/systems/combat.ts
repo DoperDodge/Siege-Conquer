@@ -12,9 +12,10 @@ import { COMBAT, DEFENSES } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
 import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
-import { ANGLE_UNITS, angleDiff, atan2Int } from '../../math/trig';
+import { ANGLE_UNITS, angleDiff, atan2Int, polar } from '../../math/trig';
 import { beamCrossing } from '../beams';
 import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
+import { isSetUp } from '../deploy';
 import { stickyMineTick } from '../factions/contraband';
 import { postOf } from '../garrison';
 import { mainSatisfaction, satisfactionOf } from '../grid';
@@ -77,12 +78,15 @@ interface Hit {
   chain?: WeaponDef['chain'];
   onHit?: StatusApplication[];
   fx: string;
+  /** Where the shot was fired; a shell that falls from above has no such place, it hits from where it bursts. */
+  from?: { x: number; y: number };
 }
 
-function hitOf(src: number, owner: number, w: WeaponDef, multPct: number, forced: boolean): Hit {
+function hitOf(src: number, owner: number, w: WeaponDef, multPct: number, forced: boolean, from: { x: number; y: number }): Hit {
   return {
     src,
     owner,
+    from,
     damage: w.damage,
     type: w.damageType,
     splash: w.splashRadius ? Math.round(w.splashRadius * SUB_PER_TILE) : 0,
@@ -111,6 +115,7 @@ function hitOfProjectile(pr: Projectile): Hit {
     chain: w?.chain,
     onHit: w?.onHit,
     fx: pr.weapon,
+    from: pr.arc ? undefined : { x: pr.sx, y: pr.sy },
   };
 }
 
@@ -139,6 +144,7 @@ function impact(world: World, h: Hit, target: Entity | null, x: number, y: numbe
       includeAir: h.air,
       airOnly: h.air && !h.ground,
       friendly: h.forced,
+      from: h.from,
       onHit: h.onHit ? (e) => applyOnHit(world, h, e) : undefined,
     });
     emit(world, { t: 'fx', id: 'boom', x, y, r: h.splash, owner: h.owner });
@@ -147,7 +153,7 @@ function impact(world: World, h: Hit, target: Entity | null, x: number, y: numbe
   let t = target;
   if (!t && h.forced) t = structureAt(world, x, y) ?? null;
   if (!t || t.hp <= 0) return;
-  const dealt = damageEntity(world, t, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct });
+  const dealt = damageEntity(world, t, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: h.from });
   if (dealt > 0) applyOnHit(world, h, t);
   if (h.chain && t.kind === 'unit') chainFrom(world, h, t);
 }
@@ -176,7 +182,7 @@ function chainFrom(world: World, h: Hit, first: Unit): void {
     const next = best.u;
     if (!next) return;
     emit(world, { t: 'fx', id: 'chain', x: cur.x, y: cur.y, x2: next.x, y2: next.y, owner: h.owner });
-    const dealt = damageEntity(world, next, dmg, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct });
+    const dealt = damageEntity(world, next, dmg, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: { x: cur.x, y: cur.y } });
     if (dealt > 0) applyOnHit(world, h, next);
     hit.push(next.id);
     cur = next;
@@ -224,7 +230,7 @@ function pierceBeam(world: World, h: Hit, x0: number, y0: number, tx: number, ty
   for (const e of victims) {
     if (e.hp <= 0 || !isDamageable(e)) continue;
     if (!areEnemies(world, h.owner, e.owner)) continue;
-    const dealt = damageEntity(world, e, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct });
+    const dealt = damageEntity(world, e, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: h.from });
     if (dealt > 0) applyOnHit(world, h, e);
   }
   emit(world, { t: 'fx', id: 'beam', x: x0, y: y0, x2: ex, y2: ey, owner: h.owner });
@@ -232,9 +238,8 @@ function pierceBeam(world: World, h: Hit, x0: number, y0: number, tx: number, ty
 
 // ------------------------------------------------------------------------------------------ firing
 /** Fire one weapon of `shooter` at a target (or a ground point when target is null). */
-function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: Entity | null, px: number, py: number, multPct: number, forced: boolean): void {
-  const from = firePos(world, shooter);
-  const h = hitOf(shooter.id, shooter.owner, w, multPct, forced);
+function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: Entity | null, px: number, py: number, multPct: number, forced: boolean, from = firePos(world, shooter)): void {
+  const h = hitOf(shooter.id, shooter.owner, w, multPct, forced, from);
   const over = overBarriers(shooter, w, target);
   // (An aimed shot has a clear line: inWeaponRange. One at the ground may end in a beam.)
   const stop = w.pierce || w.projectile || over ? null : beamCrossing(world, shooter.owner, from.x, from.y, px, py);
@@ -385,6 +390,41 @@ function unitFire(world: World, u: Unit): void {
       }
     }
   } else u.chargeTicks = 0;
+}
+
+/** One of the guns a unit has while it is set up (plain data in `Unit.fx.guns`): its target and its cooldown. */
+interface Gun {
+  target: number;
+  cooldown: number;
+}
+
+/** They fire by themselves, each at what is nearest to it (§15.6 Bastion Colossus). */
+function gunsTick(world: World, u: Unit): void {
+  const d = isSetUp(u) ? unitDef(u.def).deploy?.guns : undefined;
+  if (!d) return;
+  const guns = (u.fx.guns ??= d.at.map(() => ({ target: 0, cooldown: 0 }) satisfies Gun)) as Gun[];
+  const w = d.weapon;
+  const may = canAct(u) && u.stance !== 'hold_fire';
+  const reach = weaponRangeSub(world, u, w) + (COMBAT.highGroundRangeBonus + 1) * SUB_PER_TILE;
+  const hits = (e: Entity) => weaponCanHit(w, e) && inWeaponRange(world, u, w, e);
+  guns.forEach((g, i) => {
+    if (g.cooldown > 0) g.cooldown--;
+    let t = may ? getEntity(world, g.target) : undefined;
+    if (t && !(isValidTarget(world, u.owner, t) && hits(t))) t = undefined;
+    const at = gunPos(u, d.at[i]);
+    if (!t && may && (world.tick + u.id + i) % COMBAT.turretScanTicks === 0) t = findTarget(world, u, at.x, at.y, reach, 'nearest', hits, [w]) ?? undefined;
+    g.target = t ? t.id : 0;
+    if (!t || g.cooldown > 0) return;
+    fire(world, u, w, '', t, t.x, t.y, unitDamagePct(world, u), false, at);
+    g.cooldown = w.cooldownTicks;
+    u.lastFiredTick = world.tick;
+  });
+}
+
+function gunPos(u: Unit, [ahead, right]: readonly [number, number]): { x: number; y: number } {
+  const a = polar(u.facing, ahead * SUB_PER_TILE);
+  const b = polar(u.facing + ANGLE_UNITS / 4, right * SUB_PER_TILE);
+  return { x: u.x + a.x + b.x, y: u.y + a.y + b.y };
 }
 
 // ------------------------------------------------------------------------------------------ structures
@@ -585,7 +625,7 @@ function menderTick(world: World, s: Structure): void {
 
 /** Landmine: hostile ground units within 0.75 tiles detonate it (300 explosive, 1-tile splash), consuming it. */
 function mineTick(world: World, s: Structure): void {
-  if (s.owner < 0 || s.derelict) return;
+  if (s.owner < 0 || s.derelict || world.tick < (s.fx.liveTick ?? 0)) return;
   const trig = { hit: false };
   forUnitsInRadius(world, s.x, s.y, Math.round(COMBAT.landmineTriggerTiles * SUB_PER_TILE), (u) => {
     if (trig.hit || u.hp <= 0 || u.inside || u.burrowed || isAirborne(u)) return;
@@ -790,6 +830,7 @@ export function combat(world: World): void {
     if (isAegis(u)) aegisTick(world, u);
     stickyMineTick(world, u);
     unitFire(world, u);
+    if (u.deployed) gunsTick(world, u);
   }
   stepProjectiles(world);
 }

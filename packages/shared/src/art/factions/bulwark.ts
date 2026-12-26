@@ -1,8 +1,9 @@
 // BULWARK (§15.6): granite grey, steel blue, banners; blocky stone with battlements.
+import type { UnitDef } from '../../data/types';
 import { P } from '../../data/palette';
-import { fillRect, line, setPx } from '../image';
-import { GLOW_HOT, T1, T2, T3, lights, pad, type Builder, type FactionLooks } from '../parts';
-import { mat, vbox, vset, type Voxels } from '../stack';
+import { fillRect, line, setPx, type IndexedImage } from '../image';
+import { GLOW_HOT, T1, T2, T3, lights, pad, treads, type Builder, type FactionLooks, type FigureFrame, type UnitModel } from '../parts';
+import { mat, vbox, vcyl, voxels, vset, type Voxels } from '../stack';
 
 const BLUE = P.indigo;
 
@@ -51,6 +52,188 @@ function slits(v: Voxels, xs: readonly number[], y: number, z: number): void {
     vbox(v, x, y, z, x + 1, y + 1, z + 3, mat(P.ink));
     vset(v, x, y, z + 1, GLOW_HOT);
   }
+}
+
+// ================================================================================================= infantry
+
+/** A column of pixels from row `y` down, light to dark. */
+function column(img: IndexedImage, x: number, y: number, colors: readonly number[]): void {
+  colors.forEach((c, i) => setPx(img, x, y + i, c));
+}
+
+/** Shieldwall Trooper: a helmet with a plume, and a tall shield with a cross in its owner's color, held the way it looks. */
+function shieldbearer({ img, d, y }: FigureFrame): void {
+  const s = d >= 3 && d <= 5 ? -1 : 1;
+  setPx(img, 6 - s, y - 1, T2);
+  setPx(img, 6, y - 1, T3);
+  const [M, S, G] = [P.mist, P.steel, P.lavGrey];
+  if (d === 2) {
+    [[S, M, T2, M, S], [M, M, T3, M, S], [T3, T2, P.yellow, T2, T1], [M, M, T2, S, S], [S, M, T1, S, G]].forEach((row, r) => row.forEach((c, k) => setPx(img, 4 + k, y + 2 + r, c)));
+  } else if (d === 1 || d === 3) {
+    [[S, M, T3, M, S], [M, M, T2, M, S], [T3, T2, P.yellow, T2, T1], [M, S, T2, S, G]].forEach((c, k) => column(img, 6 + k * s, y + 3 - (k >> 1), c));
+  } else if (d === 0 || d === 4) {
+    column(img, 6 + 3 * s, y + 1, [M, M, T3, M, S, G]);
+    setPx(img, 6 + 4 * s, y + 3, P.yellow);
+    setPx(img, 6 + 2 * s, y + 3, T1);
+  } else {
+    // From behind: its bare back shows past the shoulders.
+    const at = d === 6 ? [-2, 2] : [2 * s, 3 * s];
+    at.forEach((k, i) => column(img, 6 + k, y + 1 + (d === 6 ? 0 : i), [S, G, S, G, G]));
+  }
+}
+
+/** Mortar Team: two of them and a tube: one stands by, a mate kneels. On the march the tube lies on a shoulder. */
+function mortarCrew({ img, d, y, step, anim }: FigureFrame): void {
+  const s = d >= 3 && d <= 6 ? -1 : 1; // the side the tube stands on
+  const mate = 6 - 4 * s;
+  for (let k = -1; k <= 1; k++) {
+    setPx(img, mate + k, y + 2, k === -1 ? P.mist : P.steel);
+    setPx(img, mate + k, y + 3, d < 5 && (d === 2 || k !== -s) ? P.peach : P.lavGrey);
+    setPx(img, mate + k, y + 4, [T3, T2, T1][k + 1]);
+    setPx(img, mate + k, y + 5, [T2, T1, T1][k + 1]);
+  }
+  setPx(img, mate - 1, 9, step === 2 ? 255 : P.night);
+  setPx(img, mate + 1, 9, step === 1 ? 255 : P.night);
+  if (anim === 'walk') {
+    for (let k = -1; k <= 4; k++) {
+      setPx(img, 6 + k * s, y + 2, k === 4 ? P.ink : P.mist);
+      setPx(img, 6 + k * s, y + 3, k === 4 ? P.ink : P.lavGrey);
+    }
+    return;
+  }
+  // Base plate, tube, muzzle: it leans the way it fires.
+  for (let k = 2; k <= 4; k++) setPx(img, 6 + k * s, 9, P.lavGrey);
+  for (let r = 0; r < 5; r++) {
+    const k = d === 2 || d === 6 || r > 1 ? 3 : 2;
+    setPx(img, 6 + k * s, 8 - r, r === 4 ? P.ink : P.mist);
+    setPx(img, 6 + (k + 1) * s, 8 - r, r === 4 ? P.ink : P.steel);
+  }
+}
+
+/** Sapper: a lamp on the helmet, a pick over the shoulder, charges on its back and one in the hand. */
+function sapper({ img, d, y, anim }: FigureFrame): void {
+  const s = d >= 3 && d <= 5 ? -1 : 1; // the side of its hand
+  if (d >= 5) {
+    for (let x = 5; x <= 7; x++) column(img, x, y + 2, [P.brightRed, P.tan, P.crimson]);
+  } else {
+    setPx(img, d === 2 ? 6 : 6 + s, y, P.paleYellow);
+    column(img, 6 - 2 * s, y + 3, [P.brightRed, P.crimson]);
+  }
+  // The pick: its handle from the hip up behind the shoulder, its head across.
+  const at = (k: number) => 6 - k * s;
+  setPx(img, at(2), y + 2, P.copper);
+  setPx(img, at(3), y + 1, P.copper);
+  setPx(img, at(3), y, P.copper);
+  for (const [k, r] of [[5, 1], [5, 0], [4, -1], [3, -1], [2, -1], [1, -2]]) setPx(img, at(k), y + r, r < 0 ? P.white : P.steel);
+  const hand = 6 + 2 * s;
+  if (anim === 'shoot') {
+    setPx(img, hand, y + 1, P.peach);
+    setPx(img, hand, y + 2, T1);
+    return;
+  }
+  // The charge, its fuse lit.
+  setPx(img, hand, y + 3, P.yellow);
+  for (const k of [0, s]) column(img, hand + k, y + 4, k ? [P.peachLight, P.tan] : [P.tan, P.copper]);
+}
+
+// ================================================================================================== vehicles
+
+/** Rampart Walker: a hull on four legs that carries a piece of wall before it, battlements and all; its gun looks over the top. */
+function rampartWalker(def: UnitDef): UnitModel {
+  const bodyAt = (stride: number): Voxels => {
+    const v = voxels(11, 11, 7);
+    for (const [x, y] of [[1, 1], [1, 8], [5, 1], [5, 8]] as const) {
+      const o = (x === 1) === (y === 1) ? stride : 0;
+      vbox(v, x + o, y, 0, x + o + 2, y + 2, 1, mat(P.night));
+      vbox(v, x + o, y, 1, x + o + 1, y + 2, 2, mat(P.lavGrey));
+    }
+    vbox(v, 1, 2, 2, 8, 9, 3, mat(T1));
+    vbox(v, 1, 3, 3, 8, 8, 4, mat(T2));
+    vbox(v, 7, 0, 1, 10, 11, 4, mat(P.steel));
+    vbox(v, 9, 0, 2, 10, 11, 3, mat(T3)); // a band in its owner's color
+    for (const [a, b] of [[0, 2], [4, 7], [9, 11]] as const) vbox(v, 8, a, 4, 10, b, 5, mat(P.mist));
+    return v;
+  };
+  const frames = [bodyAt(0), bodyAt(1)];
+  const turret = voxels(11, 11, 7);
+  vbox(turret, 2, 4, 4, 6, 7, 5, mat(P.lavGrey));
+  vset(turret, 3, 5, 4, mat(P.night));
+  return {
+    size: def.sprite.size || 20,
+    body: (_a, f) => frames[f % 2],
+    bodyAnims: { move: 2 },
+    turret,
+    barrels: [{ f0: 0, len: 4, r: 0, z: 5, color: P.slate, tip: P.ink }],
+  };
+}
+
+/** Siege Crawler: a short carriage on tracks, a spade behind to hold it: the rest is barrel. */
+function siegeCrawler(def: UnitDef): UnitModel {
+  const v = voxels(14, 9, 4);
+  treads(v, 2, 10, 0, 2, 2);
+  treads(v, 2, 10, 7, 9, 2);
+  vbox(v, 2, 2, 0, 10, 7, 2, mat(T1));
+  vbox(v, 3, 1, 2, 9, 8, 3, mat(T2));
+  vbox(v, 1, 2, 0, 2, 7, 2, mat(P.yellow));
+  const turret = voxels(14, 9, 6);
+  vbox(turret, 4, 2, 3, 7, 7, 4, mat(P.slate));
+  vbox(turret, 2, 3, 3, 8, 6, 5, mat(P.lavGrey)); // breech
+  return {
+    size: def.sprite.size || 20,
+    body: () => v,
+    bodyAnims: { move: 2 },
+    turret,
+    barrels: [
+      { f0: 0, len: 8, r: 0, z: 3.5, color: P.mist, tip: P.ink },
+      { f0: 0, len: 8, r: -1, z: 3.5, color: P.steel, tip: P.steel },
+      { f0: 0, len: 8, r: 1, z: 3.5, color: P.steel, tip: P.steel },
+    ],
+  };
+}
+
+/** Bastion Colossus: a castle on tracks: a tower at each corner, a banner down every wall, the great guns turning in the middle. */
+function bastionColossus(def: UnitDef): UnitModel {
+  const v = voxels(18, 18, 11);
+  for (const y of [1, 13]) treads(v, 1, 17, y, y + 4, 3);
+  vbox(v, 1, 5, 1, 17, 13, 3, mat(P.slate));
+  stone(v, 3, 3, 15, 15, 3, 7, P.mist, P.steel);
+  vbox(v, 4, 4, 5, 14, 14, 7, 0);
+  vbox(v, 4, 4, 4, 14, 14, 5, mat(P.lavGrey)); // the yard
+  battlements(v, 3, 3, 15, 15, 7, 1, P.mist, 1);
+  for (const x of [2, 12]) {
+    for (const y of [2, 12]) {
+      stone(v, x, y, x + 4, y + 4, 3, 8, P.mist, P.steel);
+      vbox(v, x, y, 7, x + 4, y + 4, 9, mat(T2));
+      vbox(v, x + 1, y + 1, 9, x + 3, y + 3, 10, mat(T3));
+    }
+  }
+  for (const y of [3, 14]) banner(v, 7, y, 6, 4, 4);
+  for (const x of [3, 14]) banner(v, x, 7, 6, 4, 4, 'y');
+  const turret = voxels(18, 18, 11);
+  vcyl(turret, 9, 9, 4, 5, 7, mat(P.steel));
+  vcyl(turret, 9, 9, 3.4, 7, 8, mat(BLUE));
+  vcyl(turret, 9, 9, 2, 8, 9, mat(P.blue));
+  return {
+    size: def.sprite.size || 32,
+    body: () => v,
+    bodyAnims: { move: 2 },
+    turret,
+    barrels: [-1, 1].map((r) => ({ f0: 3, len: 7, r, z: 7.5, color: P.lavGrey, tip: P.ink })),
+  };
+}
+
+/** Gyro Observer: one great rotor over a gondola that is mostly eye. */
+function gyroObserver(def: UnitDef): UnitModel {
+  const v = voxels(14, 9, 6);
+  vbox(v, 6, 3, 0, 12, 6, 3, mat(T2));
+  vbox(v, 7, 2, 1, 11, 7, 2, mat(T2));
+  vbox(v, 11, 3, 0, 13, 6, 2, mat(P.skyLight)); // the eye
+  vset(v, 13, 4, 0, mat(P.white));
+  vbox(v, 1, 4, 1, 6, 5, 2, mat(P.lavGrey)); // boom
+  vbox(v, 0, 2, 1, 2, 7, 2, mat(T1)); // tail
+  vbox(v, 0, 4, 1, 1, 5, 4, mat(T3));
+  vbox(v, 8, 4, 3, 9, 5, 5, mat(P.steel)); // mast
+  return { size: def.sprite.size || 20, body: () => v, bodyAnims: { move: 2 }, rotors: [{ f: 1.5, r: 0, z: 5, radius: 7 }], air: true, altitude: 8 };
 }
 
 // ================================================================================================= walls
@@ -150,6 +333,12 @@ const keep: Builder = (b) => {
 };
 
 export const BULWARK_LOOKS: FactionLooks = {
+  figures: {
+    shieldwall: { helmet: P.steel, pack: BLUE, gun: P.slate, tip: P.ink, wear: shieldbearer },
+    mortar_team: { helmet: P.steel, pack: P.slate, pants: P.slate, weapon: 'none', wear: mortarCrew },
+    sapper: { helmet: T2, pack: P.crimson, weapon: 'none', wear: sapper },
+  },
+  models: { rampart_walker: rampartWalker, siege_crawler: siegeCrawler, bastion_colossus: bastionColossus, gyro_observer: gyroObserver },
   buildings: {
     bastion_copper_wall: bastion(METAL.copper),
     bastion_large_copper_wall: bastion(METAL.copper),

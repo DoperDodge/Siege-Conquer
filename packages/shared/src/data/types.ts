@@ -96,6 +96,8 @@ export interface AbilityDef {
   /** The key it is on; contraband has none. */
   hotkeySlot?: AbilitySlot;
   cooldownSec: number;
+  /** EXT: it can be used so often in a row; each use is back `cooldownSec` after the one before it. */
+  charges?: number;
   cost?: Cost;
   /** 'near': whatever it works on is nearest within `range`; there's nothing to aim. */
   targeting: 'none' | 'point' | 'unit' | 'structure' | 'self' | 'near';
@@ -112,6 +114,19 @@ export interface AbilityDef {
   hostile?: boolean;
   /** EXT: what it works on, any of these classes (data/classes.ts); without it, on whatever `targeting` says. */
   on?: string[];
+}
+
+/** EXT: what a unit turns into that sets itself up (§11.6 Deploy). It can't move then; the ability `deploy` is its button. */
+export interface DeployDef {
+  /** Seconds to set up and to pack up again. */
+  setupSec: number;
+  packSec: number;
+  /** It makes a wall of itself, so many tiles long, across the way it looks: closed for enemies, who don't see past it. */
+  wall?: number;
+  /** Damage it takes is divided by 1 + this much percent. */
+  armorPct?: number;
+  /** Guns it has only then, each with a target of its own, and where they stand, in tiles [ahead, to the right]. (They hit at once.) */
+  guns?: { weapon: WeaponDef; at: readonly (readonly [number, number])[] };
 }
 
 export type ProducerKind = 'barracks' | 'war_factory' | 'airpad' | 'core' | 'guardian_bay';
@@ -151,6 +166,9 @@ export interface UnitDef {
   harvest?: { capacity: number; ratePerSec: number };
   /** EXT: dollars for every enemy unit it kills, on top of the bounty. */
   killLoot?: number;
+  /** EXT: a shield ahead of it takes `pct` percent off whatever comes from there: an arc this wide, in degrees. */
+  frontShield?: { pct: number; arcDeg: number };
+  deploy?: DeployDef;
   /** EXT: Pre-requisite structures beyond tier gating. */
   requires?: string[];
 }

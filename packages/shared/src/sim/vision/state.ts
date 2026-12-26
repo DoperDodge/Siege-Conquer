@@ -41,12 +41,9 @@ export interface SrcRec {
   stamp: number;
 }
 
-/** A building that hides what is behind it, as it was painted (§15.6). `side`: a team + 1, −1 = nobody's. */
+/** A building, or a unit that is a wall, that hides what is behind it, as it was painted (§15.6). `side`: a team + 1, −1 = nobody's. */
 export interface Bastion {
-  tx: number;
-  ty: number;
-  w: number;
-  h: number;
+  tiles: readonly number[];
   side: number;
 }
 
@@ -70,7 +67,7 @@ export interface VisionState {
   smoke: Uint16Array;
   /** Smoke cloud id → applied disc (tile, r). */
   smokeApplied: Map<number, { tile: number; r: number }>;
-  /** Bastion Walls: whose stands on a tile (0 = none), and by structure id what was painted. */
+  /** Bastion Walls: whose stands on a tile (0 = none), and by entity id what was painted. */
   bastion: Int16Array;
   bastions: Map<number, Bastion>;
   /** Tiles with one, per side: [nobody's, team 0, team 1, ...]. */

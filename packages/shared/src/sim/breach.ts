@@ -1,15 +1,17 @@
 // Breaking through (§10.1): what to shoot at to get somewhere when there is no way, be it an enemy's wall, a gate, an
-// Energy Barrier or any other building in between. The orders that ask are in systems/behavior.ts.
+// Energy Barrier, a unit that has made a wall of itself or any other building in between. The orders that ask are in
+// systems/behavior.ts.
 
 import { BEHAVIOR } from '../data/constants';
 import { SUB_PER_TILE } from '../math/fixed';
 import { beams, beamsRev, isEmitter } from './beams';
 import { firstClosedTile, isMoving, pathEnd } from './nav';
+import { ramparts } from './ramparts';
 import { forUnitsInRadius } from './spatial';
 import { dist2ToRect, dist2ToTarget, maxWeaponRangeSub, mayAttack, overBarriers, weaponsOf } from './targeting';
-import type { Structure, Unit, World } from './types';
+import type { Entity, Structure, Unit, World } from './types';
 import { hidesView } from './vision/bastions';
-import { areEnemies } from './world';
+import { areEnemies, getEntity } from './world';
 
 /** What a unit is breaking (plain data in `Unit.fx.breach`). */
 interface Breach {
@@ -33,7 +35,7 @@ export function breachOf(u: Unit): Readonly<Breach> | undefined {
  * turned out to end somewhere else. It stays with that until it is gone or somebody else may have made a way; then it
  * takes a new path first. Undefined = nothing (yet), null = ask again next tick.
  */
-export function breach(world: World, u: Unit, to: number, x: number, y: number, seen = false): Structure | undefined | null {
+export function breach(world: World, u: Unit, to: number, x: number, y: number, seen = false): Entity | undefined | null {
   const was = breachOf(u);
   const end = pathEnd(u);
   if (was) {
@@ -83,16 +85,17 @@ function buildingAt(world: World, tile: number): Structure | undefined {
   return world.structures.get(world.occ[tile]);
 }
 
-/** The building `id` as long as it is worth shooting at to get on: it stands, and an emitter holds a beam. */
-function standing(world: World, u: Unit, id: number): Structure | undefined {
-  const s = world.structures.get(id);
+/** `id` as long as it is worth shooting at to get on: it stands, an emitter holds a beam, a unit is a wall. */
+function standing(world: World, u: Unit, id: number): Entity | undefined {
+  const s = getEntity(world, id);
   if (!s || !mayAttack(world, u.owner, s)) return undefined;
+  if (s.kind === 'unit') return ramparts(world).some((r) => r.unit === id) ? s : undefined;
   return !isEmitter(s.def) || beams(world).some((b) => b.a === id || b.b === id) ? s : undefined;
 }
 
 /** One gap will do for all: what somebody of the unit's side near by has begun to break. */
-function joined(world: World, u: Unit): Structure | undefined {
-  let best: Structure | undefined;
+function joined(world: World, u: Unit): Entity | undefined {
+  let best: Entity | undefined;
   forUnitsInRadius(world, u.x, u.y, BEHAVIOR.breachJoinTiles * SUB_PER_TILE, (v) => {
     const at = areEnemies(world, u.owner, v.owner) ? 0 : (breachOf(v)?.at ?? 0);
     const s = at ? standing(world, u, at) : undefined;
@@ -101,30 +104,34 @@ function joined(world: World, u: Unit): Structure | undefined {
   return best;
 }
 
-/** The first thing on the cheapest way to `goal` (or the place itself), where a building costs more the more it can take. */
-function obstacle(world: World, u: Unit, goal: Structure | undefined, x: number, y: number): Structure | undefined {
+/** The first thing on the cheapest way to `goal` (or the place itself), where each costs more the more it can take. */
+function obstacle(world: World, u: Unit, goal: Structure | undefined, x: number, y: number): Entity | undefined {
   const tile = firstClosedTile(world, u, x, y, (i) => {
     const s = closedBy(world, u, i);
     if (!s) return 0;
     if (s === goal) return 1;
-    return mayAttack(world, u.owner, s) ? 1 + Math.ceil((s.hp * BEHAVIOR.breachTilesPer100Hp) / (100 * Math.min(s.w, s.h))) : 0;
+    const deep = s.kind === 'unit' ? 1 : Math.min(s.w, s.h);
+    return mayAttack(world, u.owner, s) ? 1 + Math.ceil((s.hp * BEHAVIOR.breachTilesPer100Hp) / (100 * deep)) : 0;
   });
   const s = tile < 0 ? undefined : closedBy(world, u, tile);
   return s === goal ? undefined : s;
 }
 
-/** What keeps a tile closed: the building on it, or the nearer emitter of the beam across it. */
-function closedBy(world: World, u: Unit, tile: number): Structure | undefined {
+/** What keeps a tile closed: the building on it, the unit that is a wall there, or the nearer emitter of the beam across it. */
+function closedBy(world: World, u: Unit, tile: number): Entity | undefined {
   const s = buildingAt(world, tile);
   if (s) return s;
+  const wall = ramparts(world).find((r) => r.tiles.includes(tile));
+  if (wall) return world.units.get(wall.unit);
   const beam = beams(world).find((b) => b.tiles.includes(tile));
   const a = beam && world.structures.get(beam.a);
   const b = beam && world.structures.get(beam.b);
   return a && b && dist2ToTarget(u.x, u.y, b) < dist2ToTarget(u.x, u.y, a) ? b : a;
 }
 
-/** Does this building keep the unit from shooting at what is within range behind it (`seen` = in sight all the same)? */
-function screens(u: Unit, s: Structure, seen: boolean): boolean {
+/** Does this keep the unit from shooting at what is within range behind it (`seen` = in sight all the same)? */
+function screens(u: Unit, s: Entity, seen: boolean): boolean {
+  if (s.kind === 'unit') return !seen;
   if (isEmitter(s.def)) return weaponsOf(u).some((w) => !overBarriers(u, w, null));
   return !seen && hidesView(s.def);
 }

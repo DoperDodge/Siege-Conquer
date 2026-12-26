@@ -331,6 +331,30 @@ describe('Z, X and C on the selection panel (§18.7)', () => {
     expect(reads(s, 'ability-Z')).toEqual(['Z', '12']);
   });
 
+  it('counts what they have in store of what can be done more than once in a row', () => {
+    const s = setup();
+    const each = 30 * TICK_RATE;
+    /** Sappers whose mines are all back in so many ticks. */
+    const mines = (...left: number[]) => {
+      const t = s.client.view!.tick + 1;
+      squad(s, left.map(() => 'sapper'), { abilityReady: Object.fromEntries(left.map((n, i) => [20 + i, { field_mine: t + n }])) });
+      return [reads(s, 'ability-C'), wiped(s, 'ability-C')];
+    };
+    expect(mines(0)).toEqual([['C', '2'], false]);
+    expect(tip(s, 'ability-C')).toContain('2 OF 2 READY');
+    expect(mines(each)).toEqual([['C', '1'], false]);
+    expect(tip(s, 'ability-C')).toContain('1 OF 2 READY');
+    expect(mines(0, each - 5, each + 5)).toEqual([['C', '3'], false]);
+    expect(tip(s, 'ability-C')).toContain('3 OF 6 READY');
+    // None left: how long until the next, not until all of them are back.
+    expect(mines(2 * each - 10, each + 100)).toEqual([['C', '5'], true]);
+    expect(tip(s, 'ability-C')).toContain('READY IN 0:05');
+    // One wall at a time: nothing to count.
+    expect(reads(s, 'ability-Z')).toEqual(['Z', '2']);
+    mines(0);
+    expect(reads(s, 'ability-Z')).toEqual(['Z']);
+  });
+
   it('the wipe goes round once in the ability\'s own cooldown', () => {
     const s = setup();
     const at = (left: number) => {

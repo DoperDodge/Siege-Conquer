@@ -527,6 +527,19 @@ export const FACTION_MIX: Partial<Record<FactionId, ArmyMix>> = {
     ],
     aircraft: [],
   },
+  // On foot until there is a Tech Lab, shields before the mortars; then Walkers, and Crawlers that outrange any turret.
+  bulwark: {
+    infantry: [
+      ['shieldwall', 2],
+      ['mortar_team', 1],
+    ],
+    vehicles: [
+      ['rampart_walker', 3],
+      ['siege_crawler', 1],
+      ['bastion_colossus', 1],
+    ],
+    aircraft: [],
+  },
 };
 
 /** Close to the supply cap, worth per supply counts: from `fromPct` % of the cap on, no more units worth less than

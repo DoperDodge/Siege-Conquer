@@ -2,6 +2,7 @@
 // buttons and aim mode (game/aim.ts) go by.
 import { CONTRABAND, hasUnitDef, unitDef, type AbilityDef, type ContrabandDef } from '@fallpoint/shared';
 import { UF, type PrivateState, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { abilityStock } from '@fallpoint/shared/sim/abilities';
 import type { GameClient } from './client';
 
 /** An ability, and those of the units that have it. */
@@ -33,22 +34,22 @@ export function unitAbilities(units: Iterable<UnitView>, slot: string): UnitAbil
   return out;
 }
 
-/** How many of these units of yours could use the ability now, and how many ticks the first of the others takes yet. */
-export function abilityReady(v: ViewSnapshot, id: string, units: readonly number[]): { ready: number; wait: number } {
+/** How often these units of yours could use the ability now, out of how often at best, and how many ticks the first who can't takes yet. */
+export function abilityReady(v: ViewSnapshot, a: AbilityDef, units: readonly number[]): { ready: number; of: number; wait: number } {
   let ready = 0;
   let wait = Infinity;
   for (const u of units) {
-    const left = (v.you.abilityReady[u]?.[id] ?? 0) - v.tick;
-    if (left <= 0) ready++;
-    else wait = Math.min(wait, left);
+    const s = abilityStock(a, v.you.abilityReady[u]?.[a.id] ?? 0, v.tick);
+    ready += s.uses;
+    if (!s.uses) wait = Math.min(wait, s.wait);
   }
-  return { ready, wait };
+  return { ready, of: units.length * (a.charges ?? 1), wait };
 }
 
 /** The one a button is for: the first that one of them could use now, else the first. */
 export function buttonAbility(v: ViewSnapshot, units: Iterable<UnitView>, slot: string): UnitAbility | undefined {
   const all = unitAbilities(units, slot);
-  return all.find((g) => abilityReady(v, g.def.id, g.units).ready > 0) ?? all[0];
+  return all.find((g) => abilityReady(v, g.def, g.units).ready > 0) ?? all[0];
 }
 
 /** One kind of contraband in the hold, and how many of it. */

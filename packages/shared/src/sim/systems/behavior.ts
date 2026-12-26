@@ -18,6 +18,7 @@
 //   pendingCast      an ability waiting until the unit is in range
 //   fetch            the pickup a collector (§15.1 Magpie) is after, unfetched: the last one it couldn't get to
 //   taunt {by,until} set by the Warden's Taunt (abilities.ts)
+//   deploying        setting itself up or packing up: see ../deploy.ts
 //   scripted         a script (tutorial, map event, test) drives this unit: behavior leaves it alone
 import { BEHAVIOR, CACHES, COMBAT, COMMANDER, GUARDIAN, MOVEMENT, NEUTRAL_SITES, VAULT } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
@@ -26,6 +27,7 @@ import { isqrt, MILLI, secToTicks, SUB_PER_TILE } from '../../math/fixed';
 import { angleDiff, atan2Int, turnToward } from '../../math/trig';
 import { abilityCooldownLeft, abilitySuits, castAbility } from '../abilities';
 import { breach, breachOf } from '../breach';
+import { deploy, deployTick, staysPut } from '../deploy';
 import { holderOf, postOf } from '../garrison';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
@@ -119,6 +121,10 @@ function startOrder(world: World, u: Unit, o: Order): void {
     case 'unload':
     case 'repair':
       issueMove(world, u, o.x, o.y);
+      break;
+    case 'deploy':
+      u.queue.length = 0;
+      deploy(world, u, true);
       break;
     default:
       break;
@@ -287,7 +293,7 @@ function retaliationTarget(world: World, u: Unit): Entity | null {
 
 /** Turn to what one fights: usually the front, but the nearer side of a ship with its guns along them (§15.1 Broadside). */
 function faceToward(u: Unit, x: number, y: number): void {
-  if (x === u.x && y === u.y) return;
+  if ((x === u.x && y === u.y) || u.deployed) return;
   const to = atan2Int(y - u.y, x - u.x);
   if (weaponsOf(u)[0]?.bonus?.some((b) => b.side === 'flank')) {
     const side = angleDiff(to, u.facing) < 0 ? -256 : 256;
@@ -320,6 +326,7 @@ function chaseMove(world: World, u: Unit, t: Entity): void {
  * way. Returns false if it can neither shoot nor chase. Interrupting a move marks the order for `resume`.
  */
 function engage(world: World, u: Unit, target: Entity, chase: boolean): boolean {
+  if (u.deployed) chase = false;
   if (inRangeOf(world, u, target)) delete u.fx.breach;
   else if (chase) target = breach(world, u, target.id, target.x, target.y, true) ?? target;
   return fight(world, u, target, chase);
@@ -338,7 +345,7 @@ function fight(world: World, u: Unit, t: Entity, chase: boolean): boolean {
     faceToward(u, t.x, t.y);
     return true;
   }
-  if (!chase || u.deployed) return false;
+  if (!chase) return false;
   if (isTethered(u) && !inTether(world, u.owner, t.x, t.y)) return false;
   chaseMove(world, u, t);
   u.fx.resume = true;
@@ -388,7 +395,7 @@ function idleTick(world: World, u: Unit, d: UnitDef): void {
   }
   delete u.fx.resume;
   const anchor = anchorOf(u);
-  const stance = u.deployed ? 'hold' : u.owner < 0 ? 'guard' : u.stance;
+  const stance = u.deployed && u.stance !== 'hold_fire' ? 'hold' : u.owner < 0 ? 'guard' : u.stance;
   const collects = stance !== 'hold' && flagged(d, 'collector');
   if (collects && fetchTick(world, u, anchor)) return;
   let t = currentTarget(world, u);
@@ -834,6 +841,8 @@ interface PendingCast {
   x: number;
   y: number;
   target: number;
+  /** Where the unit was when it was told to. */
+  from: Pt;
 }
 
 /** What a player may aim an ability at: what it is for, as far as their team sees or remembers it. */
@@ -846,13 +855,13 @@ function pendingCastTick(world: World, u: Unit): boolean {
   const pc = u.fx.pendingCast as PendingCast;
   const a = abilityOf(u, pc.id);
   const t = pc.target ? getEntity(world, pc.target) : undefined;
-  if (!a || abilityCooldownLeft(world, u, a.id) > 0 || (pc.target && !abilityAllowed(world, u.owner, a, t))) {
+  if (!a || abilityCooldownLeft(world, u, a) > 0 || (pc.target && !abilityAllowed(world, u.owner, a, t))) {
     finishOrder(world, u);
     return true;
   }
   const r = (a.range ?? 0) * SUB_PER_TILE;
   if ((t ? dist2ToTarget(u.x, u.y, t) : d2(u.x, u.y, pc.x, pc.y)) <= r * r) {
-    castAbility(world, u, a, pc.x, pc.y, pc.target);
+    castAbility(world, u, a, pc.x, pc.y, pc.target, pc.from);
     finishOrder(world, u);
     return true;
   }
@@ -901,7 +910,7 @@ function advanceEngage(world: World, u: Unit, vision: number): boolean {
   if (!t && (u.fx.resume || due(world, u, BEHAVIOR.acquireTicks))) t = acquire(world, u, u.x, u.y, Math.max(maxWeaponRangeSub(world, u), tiles(vision)));
   if (!t) return false;
   if (!leash) u.fx.leash = { x: u.x, y: u.y };
-  return engage(world, u, t, !u.deployed);
+  return engage(world, u, t, true);
 }
 
 /** An attack-move to where there is no way breaks through. True while that keeps the unit busy. */
@@ -933,10 +942,10 @@ function attackTick(world: World, u: Unit, target: number, force: boolean): void
   }
   const team = teamOf(world, u.owner);
   if (u.owner >= 0 && !teamCanSee(world, team, t)) {
-    // Lost sight of it: go to where it was last seen; give up there.
+    // Lost sight of it: go to where it was last seen, if it can; give up there.
     u.targetId = 0;
     const ls = (u.fx.lastSeen as Pt | undefined) ?? (t.kind === 'structure' ? { x: t.x, y: t.y } : undefined);
-    if (!ls) {
+    if (!ls || u.deployed) {
       finishOrder(world, u);
       return;
     }
@@ -1081,6 +1090,7 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
 // ------------------------------------------------------------------------------------------ system
 export function behavior(world: World): void {
   for (const u of world.units.values()) {
+    if (u.fx.deploying) deployTick(world, u);
     if (u.hp <= 0 || u.isCommander || u.fx.scripted) continue;
     if (u.passengers.length) {
       for (const id of u.passengers) {
@@ -1154,7 +1164,7 @@ function groupGoals(units: Unit[], x: number, y: number, formation: boolean): Pt
 }
 
 defineCommand('move', (world, pid, cmd) => {
-  const units = army(world, pid, cmd.units).filter((u) => !u.deployed);
+  const units = army(world, pid, cmd.units).filter((u) => !staysPut(u));
   if (!units.length) return;
   const at = clampToMap(world, cmd.x, cmd.y);
   const formation = !!cmd.formation && units.length > 1;
@@ -1228,14 +1238,14 @@ defineCommand('guard', (world, pid, cmd) => {
   const g = getEntity(world, cmd.target);
   if (!g || g.hp <= 0 || g.owner < 0 || teamOf(world, g.owner) !== teamOf(world, pid)) return;
   for (const u of army(world, pid, cmd.units)) {
-    if (u.id === g.id) continue;
+    if (u.id === g.id || staysPut(u)) continue;
     assign(world, u, { k: 'guard', target: g.id }, !!cmd.queue);
   }
 });
 
 defineCommand('patrol', (world, pid, cmd) => {
   const at = clampToMap(world, cmd.x, cmd.y);
-  for (const u of army(world, pid, cmd.units).filter((v) => !v.deployed)) {
+  for (const u of army(world, pid, cmd.units).filter((v) => !staysPut(v))) {
     const g = moveGoal(world, u, at.x, at.y);
     assign(world, u, { k: 'patrol', ax: u.x, ay: u.y, bx: g.x, by: g.y, leg: 0 }, !!cmd.queue);
   }
@@ -1278,7 +1288,7 @@ function man(world: World, team: number, host: Structure, units: Unit[]): void {
     if (d < far * far && teamCanSee(world, team, s)) posts.push({ s, d });
   }
   posts.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
-  let rest = units.filter((u) => !u.deployed);
+  let rest = units.filter((u) => !staysPut(u));
   for (const { s } of posts) {
     const room = (structureDef(s.def).garrison ?? 0) - s.garrison.length - (coming.get(s.id) ?? 0);
     if (room <= 0) continue;
@@ -1302,7 +1312,7 @@ defineCommand('repair', (world, pid, cmd) => {
   const s = world.structures.get(cmd.target);
   if (!s) return;
   // Whole units ignore it (unless it is queued: they may be hurt by then).
-  const units = army(world, pid, cmd.units).filter((u) => !u.deployed && mends(world, s, u) && (!!cmd.queue || u.hp < u.maxHp));
+  const units = army(world, pid, cmd.units).filter((u) => !staysPut(u) && mends(world, s, u) && (!!cmd.queue || u.hp < u.maxHp));
   if (!units.length) return;
   const goals = groupGoals(units, s.x, s.y, false);
   units.forEach((u, i) => {
@@ -1339,25 +1349,33 @@ defineCommand('unload', (world, pid, cmd) => {
   }
 });
 
-defineCommand('deploy', (world, pid, cmd) => {
-  for (const u of army(world, pid, cmd.units)) {
-    if (!flagged(unitDef(u.def), 'deploys')) continue;
-    clearOrders(world, u);
-    u.deployed = !u.deployed;
-    emit(world, { t: 'fx', id: u.deployed ? 'deploy' : 'undeploy', x: u.x, y: u.y, owner: u.owner });
+/** One order for the whole group: set up, unless all of them are; then pack up. */
+function deployAll(world: World, units: Unit[], queue: boolean): void {
+  const able = units.filter((u) => unitDef(u.def).deploy);
+  const up = able.some((u) => !staysPut(u));
+  for (const u of able) {
+    if (staysPut(u) === up || !canAct(u)) continue;
+    if (up && queue) assign(world, u, { k: 'deploy' }, true);
+    else {
+      clearOrders(world, u);
+      deploy(world, u, up);
+    }
   }
-});
+}
+defineCommand('deploy', (world, pid, cmd) => deployAll(world, army(world, pid, cmd.units), !!cmd.queue));
 
 defineCommand('ability', (world, pid, cmd) => {
   const units = army(world, pid, cmd.units).filter((u) => abilityOf(u, cmd.ability));
   if (!units.length) return;
+  if (cmd.ability === 'deploy') return deployAll(world, units, false);
   const a0 = abilityOf(units[0], cmd.ability)!;
   if (a0.targeting === 'none' || a0.targeting === 'self') {
     for (const u of units) castAbility(world, u, abilityOf(u, cmd.ability)!);
     return;
   }
   if (a0.hostile && !weaponsHot(world)) return;
-  // Targeted abilities smart-cast: the closest ready unit casts, walking into range first if needed.
+  // Targeted abilities smart-cast: the closest ready unit casts, walking into range first if needed. Whoever isn't on the
+  // way to another spot already comes first.
   const tgt = a0.targeting !== 'point' ? getEntity(world, cmd.target ?? 0) : undefined;
   if (a0.targeting !== 'point' && !abilityAllowed(world, pid, a0, tgt)) {
     vox(world, pid, 'Invalid target.', 2);
@@ -1367,9 +1385,10 @@ defineCommand('ability', (world, pid, cmd) => {
   let caster: Unit | null = null;
   let best = Infinity;
   for (const u of units) {
-    if (abilityCooldownLeft(world, u, cmd.ability) > 0 || !canAct(u)) continue;
+    if (abilityCooldownLeft(world, u, abilityOf(u, cmd.ability)!) > 0 || !canAct(u)) continue;
     const dd = tgt ? dist2ToTarget(u.x, u.y, tgt) : d2(u.x, u.y, pt.x, pt.y);
-    if (dd < best) {
+    const busy = !!u.fx.pendingCast;
+    if (!caster || (busy === !!caster.fx.pendingCast ? dd < best : !busy)) {
       best = dd;
       caster = u;
     }
@@ -1385,7 +1404,7 @@ defineCommand('ability', (world, pid, cmd) => {
   const to = tgt ? nearSide(caster, tgt) : pt;
   const g = moveGoal(world, caster, to.x, to.y);
   assign(world, caster, { k: 'move', x: g.x, y: g.y, force: true }, false);
-  caster.fx.pendingCast = { id: a.id, x: pt.x, y: pt.y, target: tgt ? tgt.id : 0 } satisfies PendingCast;
+  caster.fx.pendingCast = { id: a.id, x: pt.x, y: pt.y, target: tgt ? tgt.id : 0, from: { x: caster.x, y: caster.y } } satisfies PendingCast;
 });
 
 defineCommand('claim', (world, pid, cmd) => {

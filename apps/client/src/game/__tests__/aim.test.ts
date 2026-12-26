@@ -420,6 +420,14 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(aimBlocked(w, ability('scrapjack', [100]))).toBe('READY IN 0:09');
   });
 
+  it('waits for nothing while there is one left in store', () => {
+    const left = (sec: number) => {
+      const w = world({ you: { abilityReady: { 100: { field_mine: 20_000 + sec * TICK_RATE } } } });
+      return aimBlocked(w, { kind: 'ability', slot: 0, relic: '', ability: unitDef('sapper').abilities[2], units: [100] });
+    };
+    expect([left(0), left(30), left(31), left(60)]).toEqual(['', '', 'READY IN 0:01', 'READY IN 0:30']);
+  });
+
   it('has its own words', () => {
     const w = world({ units: [ship, unit(104, 1, 'harvester', 22, 20)] });
     const says = (t: AimTarget, x = NaN) => {

@@ -117,12 +117,12 @@ function isActive(u: Unit): boolean {
   return !!st && st.active;
 }
 
-/** Push-apart for every surface unit, in id order (Gauss-Seidel, deterministic). */
+/** Push-apart for every surface unit, in id order (Gauss-Seidel, deterministic). One that is set up stays put: the others make way. */
 export function separate(world: World, nav: NavWorld): void {
   const tick = world.tick;
   for (let k = 0; k < ents.length; k++) {
     const u = ents[k];
-    if (u.hp <= 0) continue;
+    if (u.hp <= 0 || u.deployed) continue;
     const mi = moveInfo(u.def);
     const air = mi.air;
     const head = air ? nav.airHead : nav.bucketHead;

@@ -340,7 +340,7 @@ export function aimBlocked(w: AimWorld, t: AimTarget): string {
   if (t.kind === 'contraband') return shipBlocked(v, t.ability!);
   if (!v.you.alive) return 'ELIMINATED';
   if (t.ability) {
-    const { ready, wait } = abilityReady(v, t.ability.id, t.units ?? []);
+    const { ready, wait } = abilityReady(v, t.ability, t.units ?? []);
     return abilityBlocked(v, t.ability) || (ready ? '' : `READY IN ${clock(wait / TICK_RATE)}`);
   }
   if (t.relic === 'emergency_thrusters') return relaunchBlockedView(v, w.info, true);

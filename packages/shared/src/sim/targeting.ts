@@ -216,12 +216,6 @@ function reachPad(attacker: Entity, w: WeaponDef): number {
   return w.melee && attacker.kind === 'unit' ? SUB_PER_TILE >> 1 : 0;
 }
 
-/** Best weapon of the attacker for this target (in range or not), or undefined if none can hit it. */
-export function weaponFor(attacker: Entity, target: Entity): WeaponDef | undefined {
-  for (const w of weaponsOf(attacker)) if (weaponCanHit(w, target)) return w;
-  return undefined;
-}
-
 /** Longest weapon range of an entity against any target, in sub-units (0 if unarmed). */
 export function maxWeaponRangeSub(world: World, attacker: Entity): number {
   let r = 0;
@@ -256,8 +250,7 @@ function autoIgnored(s: Structure): boolean {
  * hit, by priority (ties → nearest, then lowest id). Units and structures; structures rank below armed units.
  * `filter` (optional) rejects candidates, e.g. targets inside a weapon's minimum range.
  */
-export function findTarget(world: World, attacker: Unit | Structure, x: number, y: number, radiusSub: number, priority: TargetPriority = 'nearest', filter?: (e: Entity) => boolean): Entity | null {
-  const weapons = weaponsOf(attacker);
+export function findTarget(world: World, attacker: Unit | Structure, x: number, y: number, radiusSub: number, priority: TargetPriority = 'nearest', filter?: (e: Entity) => boolean, weapons: readonly WeaponDef[] = weaponsOf(attacker)): Entity | null {
   if (!weapons.length || radiusSub <= 0) return null;
   let air = false;
   let ground = false;
@@ -283,7 +276,7 @@ export function findTarget(world: World, attacker: Unit | Structure, x: number, 
         if (d2 > bD2) return;
       } else if (e.id > best.id) return;
     }
-    if (!weaponFor(attacker, e) || !isValidTarget(world, owner, e) || (filter && !filter(e))) return;
+    if (!weapons.some((w) => weaponCanHit(w, e)) || !isValidTarget(world, owner, e) || (filter && !filter(e))) return;
     best = e;
     bRank = rank;
     bMetric = metric;

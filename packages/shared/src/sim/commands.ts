@@ -25,7 +25,7 @@ export type Command =
   /** Hurt units go to a Repair Depot (aircraft also to an Airpad) and stay until they are whole. */
   | { t: 'repair'; units: number[]; target: number; queue?: boolean }
   | { t: 'unload'; unit: number; x: number; y: number }
-  | { t: 'deploy'; units: number[] }
+  | { t: 'deploy'; units: number[]; queue?: boolean }
   | { t: 'ability'; units: number[]; ability: string; x?: number; y?: number; target?: number }
   | { t: 'claim'; units: number[]; target: number }
   // Commander (CMDR_INPUT)

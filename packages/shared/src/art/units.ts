@@ -164,7 +164,7 @@ function drawLegs(img: IndexedImage, d: number, phase: number, st: InfStyle): vo
   if (right) setPx(img, 7, 9, P.night);
 }
 
-function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, step: number, hit: boolean): void {
+function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, step: number, anim: string): void {
   const [, fy] = DIR8[d];
   const back = fy < 0;
   const y0 = 3 + bob;
@@ -196,8 +196,8 @@ function drawTorsoHead(img: IndexedImage, d: number, st: InfStyle, bob: number, 
     setPx(img, 4, y0 + 3, st.pack);
     setPx(img, 4, y0 + 4, P.copper);
   }
-  st.wear?.({ img, d, y: y0, step });
-  if (hit) setPx(img, 6, y0 + 3, P.brightRed);
+  st.wear?.({ img, d, y: y0, step, anim });
+  if (anim === 'die') setPx(img, 6, y0 + 3, P.brightRed);
 }
 
 function drawLying(img: IndexedImage, s: number, st: InfStyle, dead: boolean): void {
@@ -228,7 +228,7 @@ function renderInfantry(st: InfStyle, anim: string, d: number, f: number): Index
     const s = fx !== 0 ? -fx : d === 2 ? 1 : -1;
     if (f === 0) {
       drawLegs(img, d, 0, st);
-      drawTorsoHead(img, d, st, 0, 0, true);
+      drawTorsoHead(img, d, st, 0, 0, anim);
     } else if (f === 1) {
       // Mid-fall: legs planted, torso and head tipping backwards.
       setPx(img, 6, 9, P.night);
@@ -262,7 +262,7 @@ function renderInfantry(st: InfStyle, anim: string, d: number, f: number): Index
   }
   if (behind) drawWeapon(img, d, st, bob, shoot, recoil);
   drawLegs(img, d, phase, st);
-  drawTorsoHead(img, d, st, bob, phase, false);
+  drawTorsoHead(img, d, st, bob, phase, anim);
   if (anim === 'idle' && f === 1) setPx(img, 6, 3, hiColor(hiColor(st.helmet))); // helmet glint
   if (!behind) drawWeapon(img, d, st, bob, shoot, recoil);
   return outline(img);

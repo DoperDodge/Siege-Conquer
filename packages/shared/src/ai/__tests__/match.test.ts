@@ -3,7 +3,7 @@
 // matches, to the last Core: royale.test.ts. Two equal bots 200 tiles apart can wear each other down for hours.)
 import { describe, expect, it } from 'vitest';
 import '../../index';
-import { COMMON_ROSTER, GENERIC_ROSTER, GUARDIAN_ROSTER, structureRole, unitRole } from '../../data/registry';
+import { rosterFor, structureRole, unitRole } from '../../data/registry';
 import { Sim } from '../../sim/sim';
 import { defaultSettings } from '../../sim/settings';
 import type { World } from '../../sim/types';
@@ -64,12 +64,16 @@ describe('M1 end-to-end: bot vs bot on the sandbox', () => {
       expect(base!.harvesters[pid]).toBeGreaterThanOrEqual(2);
       expect(base!.earned[pid]).toBeGreaterThan(5_000_000); // $5,000 (the stipend alone is $1,260)
     }
-    // Produce: a real army out of both factories, of the units every faction has (Guardians at home, §10.3).
-    const allowed = new Set([...COMMON_ROSTER, ...GENERIC_ROSTER, ...GUARDIAN_ROSTER]);
-    for (const pid of [0, 1]) {
+    // Produce: a real army out of both factories, of the units its faction has (Guardians at home, §10.3).
+    const army = [
+      ['shieldwall', 'mortar_team', 'rampart_walker'],
+      ['rifleman', 'rocket_trooper', 'battle_tank'],
+    ];
+    for (const { id: pid, faction } of w.players) {
       expect(unitIds[pid].size).toBeGreaterThan(30);
-      for (const r of ['rifleman', 'rocket_trooper', 'battle_tank']) expect(produced[pid].has(r), `P${pid} ${r}`).toBe(true);
-      for (const r of produced[pid]) expect(allowed.has(r), r).toBe(true);
+      for (const r of army[pid]) expect(produced[pid].has(r), `P${pid} ${r}`).toBe(true);
+      const allowed = rosterFor(faction).map(unitRole);
+      for (const r of produced[pid]) expect(allowed, `P${pid}`).toContain(r);
     }
     // Fight: whole waves have met, and both sides have paid for it.
     for (const p of w.players) expect(p.stats.kills, p.name).toBeGreaterThan(20);
