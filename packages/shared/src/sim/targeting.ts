@@ -15,6 +15,7 @@ import type { WeaponDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { beamCrossing, beams } from './beams';
 import { armorOf, isDamageable } from './damage';
+import { holderOf, postOf } from './garrison';
 import { forUnitsInRadius } from './spatial';
 import { hasStatus } from './status';
 import { modifyStat } from './traits';
@@ -66,14 +67,19 @@ function exists(world: World, e: Entity): boolean {
 
 /** Is `target` a legal target for `attackerOwner` right now (alive, damageable, enemy or forced, PvP allowed, visible)? */
 export function isValidTarget(world: World, attackerOwner: number, target: Entity, force?: boolean): boolean {
+  if (!mayAttack(world, attackerOwner, target, force)) return false;
+  return attackerOwner < 0 || teamCanSee(world, world.players[attackerOwner].team, target);
+}
+
+/** The same without having it in sight. */
+export function mayAttack(world: World, attackerOwner: number, target: Entity, force?: boolean): boolean {
   if (target.hp <= 0 || !isDamageable(target) || !exists(world, target)) return false;
+  const owner = holderOf(world, target);
   if (!force) {
-    // Auto-targeting only picks hostile player-owned things; neutral sites/derelicts need an explicit order.
-    if (target.owner < 0 || !areEnemies(world, attackerOwner, target.owner)) return false;
+    // Auto-targeting only picks what is on a hostile player's side; empty neutral sites/derelicts need an explicit order.
+    if (owner < 0 || !areEnemies(world, attackerOwner, owner)) return false;
   } else if (target.owner === attackerOwner && target.kind === 'structure' && target.state !== 'active') return false;
-  if (!pvpAllowed(world, attackerOwner, target.owner)) return false;
-  if (attackerOwner < 0) return true;
-  return teamCanSee(world, world.players[attackerOwner].team, target);
+  return pvpAllowed(world, attackerOwner, owner);
 }
 
 /** Effective max range of a weapon for this attacker in sub-units (veterancy +1, entrench +1, garrison +1). */
@@ -81,10 +87,7 @@ export function weaponRangeSub(world: World, attacker: Entity, w: WeaponDef): nu
   let tiles = w.range;
   if (attacker.kind === 'unit') {
     tiles += rankRangeBonus(attacker);
-    if (attacker.inside) {
-      const g = world.structures.get(attacker.inside);
-      if (g && structureDef(g.def).garrison) tiles += 1;
-    }
+    if (postOf(world, attacker)) tiles += 1;
     if (attacker.owner >= 0) tiles = modifyStat(world, world.players[attacker.owner], 'unit', unitDef(attacker.def), 'range', tiles);
   } else if (attacker.owner >= 0) {
     tiles = modifyStat(world, world.players[attacker.owner], 'structure', structureDef(attacker.def), 'range', tiles);
@@ -116,8 +119,7 @@ export function dist2ToRect(x: number, y: number, s: Structure): number {
 
 /** The building an attacker shoots from: a turret itself, or the one a garrisoned unit is in. */
 function platformOf(world: World, attacker: Entity): Structure | undefined {
-  if (attacker.kind === 'structure') return attacker;
-  return attacker.inside ? world.structures.get(attacker.inside) : undefined;
+  return attacker.kind === 'structure' ? attacker : postOf(world, attacker);
 }
 
 /** Position an attacker shoots from (garrisoned units fire from their building). */
@@ -188,6 +190,12 @@ export function inWeaponRange(world: World, attacker: Entity, w: WeaponDef, targ
   return !behindBarrier(world, attacker, w, target);
 }
 
+/** Can one of its weapons hit `target` from where the attacker is? */
+export function inRangeOf(world: World, attacker: Entity, target: Entity): boolean {
+  for (const w of weaponsOf(attacker)) if (weaponCanHit(w, target) && inWeaponRange(world, attacker, w, target)) return true;
+  return false;
+}
+
 /** Is a ground point within [minRange, range] of this weapon? */
 export function pointInWeaponRange(world: World, attacker: Entity, w: WeaponDef, x: number, y: number): boolean {
   const from = platformOf(world, attacker);
@@ -222,11 +230,11 @@ export function maxWeaponRangeSub(world: World, attacker: Entity): number {
 }
 
 // ------------------------------------------------------------------------------------------ acquisition
-/** Base rank: armed units 0, unarmed units 1, turrets/defenses 2, other structures 3 (lower = preferred). */
+/** Base rank: armed units 0, unarmed units 1, turrets/defenses and manned buildings 2, other structures 3 (lower = preferred). */
 function baseRank(e: Entity): number {
   if (e.kind === 'unit') return unitDef(e.def).weapons.length ? 0 : 1;
   const d = structureDef(e.def);
-  return d.turret || d.flags?.includes('pointDefense') ? 2 : 3;
+  return d.turret || e.garrison.length || d.flags?.includes('pointDefense') ? 2 : 3;
 }
 
 function prefers(priority: TargetPriority, e: Entity): boolean {
@@ -238,10 +246,9 @@ function prefers(priority: TargetPriority, e: Entity): boolean {
   return false;
 }
 
-/** Things auto-acquisition never picks (they need an explicit attack order). */
+/** Things auto-acquisition never picks (they need an explicit attack order): walls, unless somebody stands on them. */
 function autoIgnored(s: Structure): boolean {
-  const f = structureDef(s.def).flags;
-  return !!f && f.includes('wall');
+  return !s.garrison.length && !!structureDef(s.def).flags?.includes('wall');
 }
 
 /**
@@ -302,7 +309,7 @@ export function findTarget(world: World, attacker: Unit | Structure, x: number, 
         // Footprints are rectangles: visit each structure once, at the top-left tile of its clipped footprint.
         if (!id || (tx > tx0 && occ[i - 1] === id) || (ty > ty0 && occ[i - W] === id)) continue;
         const s = world.structures.get(id);
-        if (!s || s.owner === owner || s.owner < 0 || s.hp <= 0 || autoIgnored(s)) continue;
+        if (!s || s.owner === owner || (s.owner < 0 && !s.garrison.length) || s.hp <= 0 || autoIgnored(s)) continue;
         const d2 = dist2ToRect(x, y, s);
         if (d2 <= r2) consider(s, d2);
       }

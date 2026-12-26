@@ -16,8 +16,9 @@ import { ANGLE_UNITS, angleDiff, atan2Int } from '../../math/trig';
 import { beamCrossing } from '../beams';
 import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { stickyMineTick } from '../factions/contraband';
+import { postOf } from '../garrison';
 import { mainSatisfaction, satisfactionOf } from '../grid';
-import { healBase, mendTick } from '../repair';
+import { healBase, mendTick, repairPct } from '../repair';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, statusTick } from '../status';
 import { storeOf } from '../store';
@@ -325,9 +326,7 @@ function aimPoint(t: Entity): { x: number; y: number } {
 
 /** Can this unit use its weapons where it is (garrisons yes, transports/tunnels no)? */
 function canFireFrom(world: World, u: Unit): boolean {
-  if (!u.inside) return true;
-  const g = world.structures.get(u.inside);
-  return !!g && !!structureDef(g.def).garrison;
+  return !u.inside || !!postOf(world, u);
 }
 
 function unitFire(world: World, u: Unit): void {
@@ -577,7 +576,7 @@ function menderTick(world: World, s: Structure): void {
       if (dist2ToRect(s.x, s.y, o) > r * r) continue;
       if (o.fx.mendedAt !== undefined && world.tick - o.fx.mendedAt < DEFENSES.menderIntervalSec * 20) continue;
       o.fx.mendedAt = world.tick;
-      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((healBase(o) * DEFENSES.menderHealPct) / 100)));
+      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((healBase(o) * DEFENSES.menderHealPct * repairPct(world, s.owner, o)) / 10_000)));
       healed = true;
     }
   }

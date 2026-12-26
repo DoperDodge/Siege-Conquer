@@ -445,6 +445,33 @@ describe('buildView', () => {
     expect(got.structures.find((s) => s.id === drill.id)!).toMatchObject({ targeting: 'nearest', priority: 1 });
   });
 
+  it('everybody who sees a building sees whether it is manned, but not by whom (§11.9)', () => {
+    const sim = testSim({ factions: [PLAIN, 'bulwark'] });
+    const w = sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    const keep = placeBuilt(w, 'keep', 1, 120, 120);
+    const man = spawnUnit(w, 'rifleman', 1, 0, 0);
+    placeUnit(man, 119, 121);
+    man.stance = 'hold_fire';
+    const eye = spawnUnit(w, 'scout_bike', 0, 0, 0);
+    placeUnit(eye, 114, 121);
+    eye.fx.scripted = true;
+    const manned = (pid: number) => !!(buildView(w, pid, createViewerState(w, pid)).structures.find((s) => s.id === keep.id)!.flags & SF.MANNED);
+    see(w);
+    expect([manned(0), manned(1)]).toEqual([false, false]);
+    sim.command(1, { t: 'enter', units: [man.id], target: keep.id });
+    run(sim, 40);
+    expect(keep.garrison).toEqual([man.id]);
+    expect([manned(0), manned(1)]).toEqual([true, true]);
+    const units = (pid: number) => buildView(w, pid, createViewerState(w, pid)).units.map((u) => u.id);
+    expect(units(0)).not.toContain(man.id);
+    expect(units(1)).toContain(man.id);
+    sim.command(1, { t: 'unload', unit: keep.id, x: keep.x, y: keep.y });
+    run(sim, 5);
+    expect([manned(0), manned(1)]).toEqual([false, false]);
+  });
+
   describe('drop phase (§4.1, §4.3, §14.2 Drop Intel)', () => {
     function dropSim(dropIntel: 'hidden' | 'flares' | 'full') {
       // P0 and P1 are a squad; P2 and P3 are enemies.

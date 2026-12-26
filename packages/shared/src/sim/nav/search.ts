@@ -18,7 +18,7 @@ const DX = [1, 0, -1, 0, 1, -1, -1, 1];
 const DY = [0, 1, 0, -1, 1, 1, -1, -1];
 const KEY_SHIFT = 262144; // 2^18 > max heuristic, so key = f·2^18 + h breaks ties toward the goal
 
-/** Crushable-wall predicate for wall-crusher searches (§11.1); returns extra step cost or 0 if not crushable. */
+/** What it costs to enter a tile that is closed (a wall to crush, §11.1, or to break); 0 = it stays closed. */
 export type CrushFn = (i: number) => number;
 
 /** Search bounds + options. Bounds are tile rect [x0, x1) × [y0, y1). */
@@ -70,14 +70,9 @@ export function octileTiles(nav: NavWorld, a: number, b: number): number {
 
 /** Step cost into tile i for this search (0 = not enterable). */
 function enterCost(world: World, nav: NavWorld, layer: NavLayer, i: number, tk: number, crush: CrushFn | null | undefined): number {
-  let c = layer.cost[i];
-  if (c === 0) {
-    if (!crush) return 0;
-    c = crush(i);
-    if (c === 0) return 0;
-  }
-  if (tk >= 0 && nav.tflags[i] !== 0 && teamBlocked(world, nav, i, tk)) return 0;
-  return c;
+  const c = layer.cost[i];
+  if (c !== 0 && (tk < 0 || nav.tflags[i] === 0 || !teamBlocked(world, nav, i, tk))) return c;
+  return crush ? crush(i) : 0;
 }
 
 /**
@@ -114,6 +109,7 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
     if (c !== 0 && (tk < 0 || tflags[i] === 0)) return c;
     return enterCost(world, nav, layer, i, tk, crush);
   };
+  const shut = (i: number): boolean => cost[i] === 0 || (tk >= 0 && tflags[i] !== 0 && teamBlocked(world, nav, i, tk));
   const x0 = o.x0;
   const y0 = o.y0;
   const x1 = o.x1;
@@ -139,7 +135,7 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
       let c = open(ni);
       if (c === 0) continue;
       if (d >= 4) {
-        if (open(cy * W + nx) === 0 || open(ny * W + cx) === 0) continue;
+        if (shut(cy * W + nx) || shut(ny * W + cx)) continue;
         c = Math.floor((c * L_DIAG_NUM) / L_DIAG_DEN);
         if (parked > 0 && parkTick[cy * W + nx] === now && parkTick[ny * W + cx] === now) c += parked;
       }

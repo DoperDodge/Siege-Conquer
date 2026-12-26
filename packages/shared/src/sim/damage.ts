@@ -8,6 +8,7 @@ import { applyMatrix } from '../data/damage';
 import { structureDef, unitDef } from '../data/registry';
 import type { ArmorClass, DamageType } from '../data/types';
 import { dist2, SUB_PER_TILE } from '../math/fixed';
+import { holderOf } from './garrison';
 import { forUnitsInRadius } from './spatial';
 import { damageDealt, modifyDamage } from './traits';
 import type { Entity, Structure, Unit, World } from './types';
@@ -64,8 +65,30 @@ export function isDamageable(e: Entity): boolean {
  */
 export function damageEntity(world: World, target: Entity, amount: number, o: DamageOpts): number {
   if (!isDamageable(target)) return 0;
-  if (!o.environment && !pvpAllowed(world, o.attackerOwner, target.owner)) return 0;
   // Grace Veil: enemies can't hurt anything during grace — handled by pvpAllowed.
+  if (!o.environment && !pvpAllowed(world, o.attackerOwner, holderOf(world, target))) return 0;
+  const dealt = deal(world, target, amount, o);
+  if (dealt > 0 && target.kind === 'structure' && target.garrison.length) hitGarrison(world, target, amount, o);
+  return dealt;
+}
+
+/**
+ * A weapon has hit a manned building (§11.9): the first unit in it is hit as well, half as hard as it would be outside,
+ * twice as hard as that by fire. (Whoever is left when the building falls is the deaths system's business.)
+ */
+function hitGarrison(world: World, s: Structure, amount: number, o: DamageOpts): void {
+  if (o.trueDamage || o.environment || s.hp <= 0) return;
+  for (const id of s.garrison) {
+    const u = world.units.get(id);
+    if (!u || u.hp <= 0) continue;
+    if (!areEnemies(world, o.attackerOwner, u.owner)) return;
+    const share = COMBAT.garrisonDamageTaken * (o.type === 'fire' ? COMBAT.fireVsGarrisonMult : 1);
+    deal(world, u, amount, { ...o, multPct: Math.floor((o.multPct ?? 100) * share) });
+    return;
+  }
+}
+
+function deal(world: World, target: Entity, amount: number, o: DamageOpts): number {
   let dmg = o.trueDamage ? amount : applyMatrix(amount, o.type, armorOf(target));
   if (dmg <= 0) return 0;
   if (o.multPct !== undefined && o.multPct !== 100) dmg = Math.max(1, Math.floor((dmg * o.multPct) / 100));

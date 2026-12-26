@@ -1,5 +1,6 @@
 import type { World } from '../types';
 import { emit } from '../world';
+import { syncBastions } from '../vision/bastions';
 import { updateGhosts } from '../vision/ghosts';
 import { syncShroud, syncVeil, syncVeilSeen } from '../vision/masks';
 import { syncSmoke } from '../vision/smoke';
@@ -22,9 +23,10 @@ export function vision(world: World): void {
     st.full[t] = false;
   }
 
-  // 1. LOS inputs: terrain version, smoke clouds.
+  // 1. LOS inputs: terrain version, smoke clouds, Bastion Walls.
   syncTerrain(world, st);
   syncSmoke(world, st);
+  syncBastions(world, st);
 
   // 2. Masks: Grace Veils (all teams) and shroud providers (per team) → full rebuilds.
   if (syncVeil(world, st)) st.rebuild.fill(true);

@@ -46,7 +46,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 21;
+export const VIEW_VERSION = 22;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -134,6 +134,8 @@ export const SF = {
   COOLANT: 1 << 22,
   /** Own drill with Water Boost on (§8.3: +50% output for 1 water/s). */
   WATER_BOOST: 1 << 23,
+  /** Infantry in it (§11.9), seen by everyone who sees the building. */
+  MANNED: 1 << 24,
 } as const;
 
 /** Bit index of each status effect in UnitView.status (§11.7). */
@@ -1023,6 +1025,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   if (s.fx.flying) flags |= SF.FLYING;
   if (s.fx.cloakUntil !== undefined && s.fx.cloakUntil > tick) flags |= SF.CLOAKED;
   if (s.fx.sentinels) flags |= SF.ARMED;
+  if (s.garrison.length) flags |= SF.MANNED;
   let links = NO_LINKS;
   if (s.links.length) {
     links = [];

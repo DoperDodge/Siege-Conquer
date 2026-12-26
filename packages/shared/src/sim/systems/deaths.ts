@@ -130,6 +130,7 @@ function ejectAt(world: World, u: Unit, x: number, y: number): boolean {
   if (!spot) return false;
   u.x = spot.x;
   u.y = spot.y;
+  u.lastMovedTick = world.tick;
   u.order = null;
   u.queue.length = 0;
   u.path = null;

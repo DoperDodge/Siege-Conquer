@@ -1,7 +1,7 @@
 // Fog of war & vision (§12, §5.1 veils, §11.8 stealth & detection, §21.6 incremental vision).
 import { describe, expect, it } from 'vitest';
 import '../../index';
-import { registerFaction, unitDef } from '../../data/registry';
+import { registerFaction, structureDef, unitDef } from '../../data/registry';
 import { T } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { defaultSettings } from '../settings';
@@ -36,7 +36,8 @@ import { PLAIN } from './helpers';
 declare const performance: { now(): number };
 declare const console: { log(...args: unknown[]): void };
 
-// Test-only stealth defs (§11.8): copies of the Rifleman with each stealth mode.
+// Test-only stealth defs (§11.8): copies of the Rifleman with each stealth mode; and a wall that hides what is behind it
+// (§15.6) but sees nothing itself.
 registerFaction({
   faction: PLAIN,
   units: [
@@ -44,6 +45,7 @@ registerFaction({
     { ...unitDef('rifleman'), id: 'vtest_lurker', stealth: 'stationary' },
     { ...unitDef('rifleman'), id: 'vtest_burrower', stealth: 'burrow' },
   ],
+  structures: [{ ...structureDef('copper_wall'), id: 'vtest_bastion', vision: 0, flags: ['wall', 'blocksVision'] }],
 });
 
 type Fog = 'standard' | 'explored' | 'off';
@@ -288,6 +290,40 @@ describe('vision radius & line of sight (§12.2–§12.3)', () => {
     expect(vis(w, 0, 86, 80)).toBe(true);
     expect(vis(w, 0, 87, 80)).toBe(true);
     expect(site.state).toBe('building');
+  });
+});
+
+describe('Bastion Walls (§15.6)', () => {
+  /** 20 units of either side, two and two on the same spot, among 200 walls: player 0's, player 1's and nobody's. */
+  function scatter(wall: (w: World, side: number, x: number, y: number) => void): World {
+    const w = makeSim().world;
+    field(w);
+    const rnd = lcg(5);
+    const taken = new Set<number>();
+    for (let k = 0; k < 200; k++) {
+      const [side, x, y] = [rnd(3) - 1, 54 + rnd(50), 54 + rnd(50)];
+      if (taken.has(idx(w, x, y))) continue;
+      taken.add(idx(w, x, y));
+      wall(w, side, x, y);
+    }
+    for (let k = 0; k < 20; k++) {
+      const [def, x, y] = [['rifleman', 'scout_bike', 'strike_jet'][rnd(3)], 54 + rnd(50), 54 + rnd(50)];
+      for (const pid of [0, 1]) unitAt(w, def, pid, x, y);
+    }
+    vision(w);
+    return w;
+  }
+
+  it('are to everybody else what ruins are, and nothing at all to their own side', () => {
+    const real = scatter((w, side, x, y) => addStructure(w, 'vtest_bastion', side, x, y, 0, 'active'));
+    const open = scatter(() => {});
+    for (const me of [0, 1]) {
+      const ruins = scatter((w, side, x, y) => {
+        if (side !== me) setTerrain(w, x, y, x, y, T.Ruins);
+      });
+      expect(hashArr(real.vision[me].visCount)).toBe(hashArr(ruins.vision[me].visCount));
+      expect(hashArr(real.vision[me].visCount)).not.toBe(hashArr(open.vision[me].visCount));
+    }
   });
 });
 
@@ -682,6 +718,35 @@ describe('determinism & incremental correctness (§21.3, §21.6)', () => {
       expect(hashArr(w.vision[t].visCount)).toBe(hashArr(counts[t]));
       expect(hashArr(w.vision[t].detect)).toBe(hashArr(dets[t]));
     }
+  });
+
+  it('the same with Bastion Walls going up, changing sides and coming down', () => {
+    const w = makeSim({ seed: 9 }).world;
+    const movers = populate(w, 120, 77);
+    const rnd = lcg(11);
+    const walls: Structure[] = [];
+    for (let t = 0; t < 300; t++) {
+      w.tick++;
+      stepMovers(w, movers);
+      for (let k = 0; k < 3; k++) {
+        const [x, y] = [100 + rnd(40), 100 + rnd(40)];
+        if (!w.occ[idx(w, x, y)]) walls.push(addStructure(w, 'vtest_bastion', rnd(3) - 1, x, y, 0, rnd(4) ? 'active' : 'building'));
+      }
+      const s = walls[rnd(walls.length)];
+      if (rnd(3) === 0) s.owner = rnd(3) - 1;
+      else if (rnd(2) === 0) s.state = 'active';
+      else {
+        removeStructure(w, s);
+        walls.splice(walls.indexOf(s), 1);
+      }
+      if (t % 2 === 0) vision(w);
+      if (t % 50 !== 48) continue;
+      const kept = snapshot(w);
+      resetVisionCache(w);
+      vision(w);
+      expect(w.vision.map((tv) => hashArr(tv.visCount)), `tick ${t}`).toEqual(kept.map((line) => Number(line.split(':')[0])));
+    }
+    expect(walls.length).toBeGreaterThan(100);
   });
 
   it('full sim runs give identical fog for the same seed', () => {

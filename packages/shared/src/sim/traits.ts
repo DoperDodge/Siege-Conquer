@@ -49,6 +49,8 @@ export interface TraitRules {
   damage?: (world: World, p: Player, q: TraitParams, target: Entity, amount: number) => number;
   /** A hit of p's took `dealt` HP from something that isn't on p's side. */
   dealt?: (world: World, p: Player, q: TraitParams, target: Entity, dealt: number) => void;
+  /** Once a tick, when everything has moved and nothing has fired yet. */
+  tick?: (world: World, p: Player, q: TraitParams) => void;
 }
 
 const rules = new Map<string, TraitRules>();
@@ -71,6 +73,7 @@ interface Compiled {
   status: Hook<'status'>[];
   damage: Hook<'damage'>[];
   dealt: Hook<'dealt'>[];
+  tick: Hook<'tick'>[];
   stats: Map<string, [TraitParams, StatHook][]>;
   mods: TraitMod[];
   /** Percentages by stat and def, looked up once. */
@@ -84,7 +87,7 @@ function traitsOf(f: FactionId): Compiled {
   const d = FACTIONS[f];
   const old = cache.get(f);
   if (old && old.traits === d.traits && old.drawbacks === d.drawbacks && old.version === version) return old;
-  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], damage: [], dealt: [], stats: new Map(), mods: [], pct: new Map() };
+  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], damage: [], dealt: [], tick: [], stats: new Map(), mods: [], pct: new Map() };
   for (const t of [...d.traits, ...d.drawbacks]) {
     c.mods.push(...(t.mods ?? []));
     const r = rules.get(t.id);
@@ -94,6 +97,7 @@ function traitsOf(f: FactionId): Compiled {
     if (r.status) c.status.push([t.params, r.status]);
     if (r.damage) c.damage.push([t.params, r.damage]);
     if (r.dealt) c.dealt.push([t.params, r.dealt]);
+    if (r.tick) c.tick.push([t.params, r.tick]);
     for (const [stat, h] of Object.entries(r.stats ?? {})) c.stats.set(stat, [...(c.stats.get(stat) ?? []), [t.params, h]]);
   }
   cache.set(f, c);
@@ -164,6 +168,11 @@ export function modifyDamage(world: World, by: Player, target: Entity, amount: n
 /** Something of `by`'s has taken `dealt` HP from an enemy's or nobody's `target`. */
 export function damageDealt(world: World, by: Player, target: Entity, dealt: number): void {
   for (const [q, h] of traitsOf(by.faction).dealt) h(world, by, q, target, dealt);
+}
+
+/** What the traits do by themselves, for everybody still in the match. */
+export function traitsTick(world: World): void {
+  for (const p of world.players) if (p.alive) for (const [q, h] of traitsOf(p.faction).tick) h(world, p, q);
 }
 
 /** How long a status lasts on this unit or building (ticks). */

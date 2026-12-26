@@ -438,6 +438,40 @@ describe('Energy Barrier: how units deal with it', () => {
     expect(w.structures.get(prize.id)?.hp ?? 0).toBeLessThan(prize.maxHp);
   });
 
+  it.each([
+    [101, 100],
+    [106, 107],
+  ])('it is the nearer emitter of a beam they break (from row %i)', (row, ty) => {
+    const { sim, w } = field();
+    const posts = ring(sim);
+    const prize = placeBuilt(w, 'refinery', 0, 102, 102);
+    const tank = soldier(w, 'battle_tank', 1, 95, row);
+    see(w);
+    sim.command(1, { t: 'attack', units: [tank.id], target: prize.id });
+    for (let i = 0; i < 200 && posts.every((p) => p.hp === p.maxHp); i++) run(sim, 1);
+    expect(posts.filter((p) => p.hp < p.maxHp).map((p) => [p.tx, p.ty])).toEqual([[100, ty]]);
+  });
+
+  it('they let go of an emitter as soon as its beam is out', () => {
+    const { sim, w } = field();
+    const posts = ring(sim);
+    const prize = placeBuilt(w, 'refinery', 0, 102, 102);
+    const tank = soldier(w, 'battle_tank', 1, 95, 103);
+    see(w);
+    sim.command(1, { t: 'attack', units: [tank.id], target: prize.id });
+    const shotAt = () => posts.find((p) => p.id === tank.targetId && p.hp < p.maxHp);
+    for (let i = 0; i < 200 && !shotAt(); i++) run(sim, 1);
+    const p = shotAt()!;
+    expect(p).toBeDefined();
+    p.on = false;
+    run(sim, 3);
+    expect(tank.targetId).not.toBe(p.id);
+    const hp = p.hp;
+    run(sim, 200);
+    expect(prize.hp).toBeLessThan(prize.maxHp);
+    expect(p.hp).toBe(hp);
+  });
+
   it('attackers that were breaking through turn to a new target at once', () => {
     const { sim, w } = field();
     const posts = ring(sim);

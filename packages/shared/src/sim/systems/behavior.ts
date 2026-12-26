@@ -10,7 +10,7 @@
 //   anchor {x,y}     guard post of an idle unit (set when it goes idle)
 //   resume           the current order's movement was interrupted (engaging, taunt) and must be re-issued
 //   chasing, chaseAt a chase move is in progress / tick it was last issued
-//   breach {to,at}   to get at target `to`, first break Energy Barrier emitter `at` (no way round)
+//   breach          no way to a target (or to where it was sent) without breaking something: see ../breach.ts
 //   leash {x,y}      where an attack-move / patrol engagement started
 //   approach         id of the thing an approach move was issued for (stopping short of it = unreachable)
 //   lastSeen {x,y}   last seen position of an attack order's target
@@ -25,15 +25,16 @@ import type { AbilityDef, UnitDef } from '../../data/types';
 import { isqrt, MILLI, secToTicks, SUB_PER_TILE } from '../../math/fixed';
 import { angleDiff, atan2Int, turnToward } from '../../math/trig';
 import { abilityCooldownLeft, abilitySuits, castAbility } from '../abilities';
-import { beamCrossing, beams } from '../beams';
+import { breach, breachOf } from '../breach';
+import { holderOf, postOf } from '../garrison';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
 import { claimContested, grantPickup, isChannelPickup, ownVault } from '../pickups';
-import { inMendRange, mends } from '../repair';
+import { inMendRange, mends, repairPct } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
-import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inWeaponRange, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
+import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inRangeOf, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
 import type { Entity, Order, Pickup, PickupKind, Structure, Unit, World } from '../types';
 import { teamCanSee, tileVisible } from '../visibility';
 import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox, weaponsHot } from '../world';
@@ -237,12 +238,6 @@ function moveGoal(world: World, u: Unit, x: number, y: number): Pt {
 }
 
 // ------------------------------------------------------------------------------------------ targeting helpers
-/** Can some weapon hit `t` from where the unit is (range and minimum range)? */
-function inRangeOf(world: World, u: Unit, t: Entity): boolean {
-  for (const w of weaponsOf(u)) if (weaponCanHit(w, t) && inWeaponRange(world, u, w, t)) return true;
-  return false;
-}
-
 /**
  * Is `t` worth picking as a target: some weapon can hit it, it is outside that weapon's minimum range (artillery
  * can't fire point-blank), and no enemy's Energy Barrier stands in between (its emitters are targets themselves)?
@@ -257,11 +252,20 @@ function hittable(world: World, u: Unit, t: Entity): boolean {
   return false;
 }
 
-/** The unit's current target if still valid, else clears it. */
+/**
+ * The unit's current target if still valid, else clears it. While it breaks through a wall that is what it wants to get
+ * at behind it, or whatever it can shoot from here meanwhile.
+ */
 function currentTarget(world: World, u: Unit): Entity | null {
   if (!u.targetId) return null;
-  const t = getEntity(world, u.targetId);
-  if (t && isValidTarget(world, u.owner, t, !!u.fx.forceTarget)) return t;
+  const b = breachOf(u);
+  const breaking = b?.at === u.targetId;
+  const t = getEntity(world, breaking ? b.to : u.targetId);
+  if (t && isValidTarget(world, u.owner, t, !!u.fx.forceTarget)) {
+    const nearer = breaking && due(world, u, BEHAVIOR.acquireTicks) ? acquire(world, u, u.x, u.y, maxWeaponRangeSub(world, u), (e) => inRangeOf(world, u, e)) : null;
+    return nearer ?? t;
+  }
+  if (breaking && b.to) delete u.fx.breach;
   u.targetId = 0;
   delete u.fx.forceTarget;
   return null;
@@ -275,7 +279,9 @@ function acquire(world: World, u: Unit, cx: number, cy: number, r: number, extra
 function retaliationTarget(world: World, u: Unit): Entity | null {
   if (u.lastDamagedTick < world.tick - 2 || !u.damageLog.length) return null;
   const rec = u.damageLog[u.damageLog.length - 1];
-  const a = getEntity(world, rec.attacker);
+  const by = getEntity(world, rec.attacker);
+  // Whoever shoots out of a building is answered there.
+  const a = by?.kind === 'unit' ? (postOf(world, by) ?? by) : by;
   return a && isValidTarget(world, u.owner, a) && hittable(world, u, a) ? a : null;
 }
 
@@ -310,41 +316,19 @@ function chaseMove(world: World, u: Unit, t: Entity): void {
 }
 
 /**
- * What to shoot at to get at `t`: usually `t` itself. When an enemy's Energy Barrier is in between and the chase has
- * found no way round, the nearer of its emitters, until it holds no beam any more.
- */
-function breach(world: World, u: Unit, t: Entity): Entity {
-  const was = u.fx.breach as { to: number; at: number } | undefined;
-  const at = was?.to === t.id ? was.at : 0;
-  if (was) delete u.fx.breach;
-  if (!at && !(u.fx.chasing && !isMoving(u) && goalWasUnreachable(u))) return t;
-  const standing = beams(world);
-  if (!standing.length) return t;
-  const emitter = (id: number): Structure | undefined => {
-    const e = world.structures.get(id);
-    return e && isValidTarget(world, u.owner, e) ? e : undefined;
-  };
-  let e = standing.some((b) => b.a === at || b.b === at) ? emitter(at) : undefined;
-  if (!e) {
-    const hit = beamCrossing(world, u.owner, u.x, u.y, t.x, t.y);
-    if (!hit) return t;
-    const a = emitter(hit.beam.a);
-    const b = emitter(hit.beam.b);
-    e = a && b ? (dist2ToTarget(u.x, u.y, b) < dist2ToTarget(u.x, u.y, a) ? b : a) : (a ?? b);
-    if (!e) return t;
-  }
-  u.fx.breach = { to: t.id, at: e.id };
-  return e;
-}
-
-/**
- * Fight `target`: stop and face it once in range, otherwise chase it (if allowed). Returns false if it can neither
- * shoot nor chase. Interrupting a move marks the order for `resume`.
+ * Fight `target`: stop and face it once in range, otherwise chase it (if allowed), breaking through where there is no
+ * way. Returns false if it can neither shoot nor chase. Interrupting a move marks the order for `resume`.
  */
 function engage(world: World, u: Unit, target: Entity, chase: boolean): boolean {
-  const t = breach(world, u, target);
+  if (inRangeOf(world, u, target)) delete u.fx.breach;
+  else if (chase) target = breach(world, u, target.id, target.x, target.y, true) ?? target;
+  return fight(world, u, target, chase);
+}
+
+function fight(world: World, u: Unit, t: Entity, chase: boolean): boolean {
   u.targetId = t.id;
-  if (inRangeOf(world, u, t)) {
+  // (What it has to break may still be out of sight.)
+  if (inRangeOf(world, u, t) && (breachOf(u)?.at !== t.id || isValidTarget(world, u.owner, t))) {
     if (isMoving(u)) {
       stopMoving(world, u);
       u.fx.resume = true;
@@ -486,7 +470,7 @@ function repairDroneTick(world: World, u: Unit): void {
   if (isMoving(u)) stopMoving(world, u);
   u.buildTarget = s.id;
   // 25 HP/s × Main Grid satisfaction (Guardians work at × satisfaction, §10.3).
-  const acc = ((u.fx.healAcc as number | undefined) ?? 0) + Math.floor((BEHAVIOR.repairDroneHpPerSec * mainSatisfaction(world, u.owner)) / 20);
+  const acc = ((u.fx.healAcc as number | undefined) ?? 0) + Math.floor((BEHAVIOR.repairDroneHpPerSec * repairPct(world, u.owner, s) * mainSatisfaction(world, u.owner)) / 2000);
   const hp = Math.floor(acc / 1_000_000);
   u.fx.healAcc = acc - hp * 1_000_000;
   if (hp > 0) s.hp = Math.min(s.maxHp, s.hp + hp);
@@ -534,12 +518,9 @@ function guarded(world: World, s: Structure): boolean {
 /** Can player `pid`'s Engineers capture this structure right now? */
 export function canCaptureStructure(world: World, pid: number, s: Structure): boolean {
   if (s.hp <= 0 || s.state !== 'active' || NO_CAPTURE.has(s.def) || NO_CAPTURE.has(structureRole(s.def))) return false;
-  if (s.owner < 0) {
-    if (s.site?.cracked) return false;
-    return !guarded(world, s);
-  }
-  if (!areEnemies(world, pid, s.owner) || !pvpAllowed(world, pid, s.owner)) return false;
-  return s.hp * 2 < s.maxHp;
+  const holder = holderOf(world, s);
+  if (holder >= 0 && areEnemies(world, pid, holder)) return pvpAllowed(world, pid, holder) && s.hp * 2 < s.maxHp;
+  return s.owner < 0 && !s.site?.cracked && !guarded(world, s);
 }
 
 /** Take the structure (or crack a Bank Vault). The Engineer is consumed. */
@@ -635,12 +616,8 @@ export function canBoard(world: World, u: Unit, host: Entity | undefined): host 
   }
   const cap = structureDef(host.def).garrison ?? 0;
   if (!cap || host.state !== 'active' || d.armor !== 'infantry' || host.garrison.length >= cap) return false;
-  if (host.owner >= 0 && teamOf(world, host.owner) !== teamOf(world, u.owner)) return false;
-  for (const id of host.garrison) {
-    const g = world.units.get(id);
-    if (g && teamOf(world, g.owner) !== teamOf(world, u.owner)) return false;
-  }
-  return true;
+  const holder = holderOf(world, host);
+  return holder < 0 || teamOf(world, holder) === teamOf(world, u.owner);
 }
 
 function board(world: World, u: Unit, host: Entity): void {
@@ -667,6 +644,7 @@ function ejectFrom(world: World, u: Unit, x: number, y: number, i: number): bool
   u.inside = 0;
   u.x = spot.x;
   u.y = spot.y;
+  u.lastMovedTick = world.tick;
   u.vx = 0;
   u.vy = 0;
   u.path = null;
@@ -926,6 +904,13 @@ function advanceEngage(world: World, u: Unit, vision: number): boolean {
   return engage(world, u, t, !u.deployed);
 }
 
+/** An attack-move to where there is no way breaks through. True while that keeps the unit busy. */
+function breakThrough(world: World, u: Unit, x: number, y: number): boolean {
+  if (!weaponsOf(u).length) return false;
+  const s = breach(world, u, 0, x, y);
+  return s === null || (!!s && fight(world, u, s, true));
+}
+
 /** Plain move: shoot targets of opportunity in range without stopping. */
 function fireOnTheMove(world: World, u: Unit): void {
   if (u.stance === 'hold_fire' || !weaponsOf(u).length) return;
@@ -955,8 +940,9 @@ function attackTick(world: World, u: Unit, target: number, force: boolean): void
       finishOrder(world, u);
       return;
     }
-    const r = approach(world, u, ls.x, ls.y, d2(u.x, u.y, ls.x, ls.y), SUB_PER_TILE, -t.id);
-    if (r !== 'moving') finishOrder(world, u);
+    const s = breach(world, u, t.id, ls.x, ls.y);
+    if (s) fight(world, u, s, true);
+    else if (s === undefined && approach(world, u, ls.x, ls.y, d2(u.x, u.y, ls.x, ls.y), SUB_PER_TILE, -t.id) !== 'moving') finishOrder(world, u);
     return;
   }
   if (!isValidTarget(world, u.owner, t, forced)) {
@@ -1034,7 +1020,7 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
   switch (o.k) {
     case 'move': {
       if (o.attackMove) {
-        if (advanceEngage(world, u, d.vision)) return;
+        if (advanceEngage(world, u, d.vision) || breakThrough(world, u, o.x, o.y)) return;
       } else if (!o.force) fireOnTheMove(world, u);
       else u.targetId = 0;
       if (resumeMove(world, u, o.x, o.y, o.cap ?? 0)) return;
@@ -1266,11 +1252,51 @@ defineCommand('capture', (world, pid, cmd) => {
 
 defineCommand('enter', (world, pid, cmd) => {
   const host = getEntity(world, cmd.target);
-  for (const u of army(world, pid, cmd.units)) {
-    if (!canBoard(world, u, host)) continue;
-    assign(world, u, { k: 'enter', target: host.id }, false);
+  const units = army(world, pid, cmd.units);
+  if (host?.kind === 'structure') {
+    man(world, teamOf(world, pid), host, units);
+    return;
   }
+  for (const u of units) if (canBoard(world, u, host)) assign(world, u, { k: 'enter', target: host.id }, false);
 });
+
+/**
+ * A group sent into a building: whoever is nearest gets in, those it has no room for man the ones in sight near by, the
+ * closest first, and the others come along.
+ */
+function man(world: World, team: number, host: Structure, units: Unit[]): void {
+  const holder = holderOf(world, host);
+  if (!structureDef(host.def).garrison || (holder >= 0 && teamOf(world, holder) !== team)) return;
+  const coming = new Map<number, number>();
+  for (const u of world.units.values()) {
+    if (u.order?.k === 'enter' && !units.includes(u)) coming.set(u.order.target, (coming.get(u.order.target) ?? 0) + 1);
+  }
+  const far = tiles(BEHAVIOR.postTiles);
+  const posts: { s: Structure; d: number }[] = [];
+  for (const s of world.structures.values()) {
+    const d = structureDef(s.def).garrison ? dist2ToRect(host.x, host.y, s) : far * far;
+    if (d < far * far && teamCanSee(world, team, s)) posts.push({ s, d });
+  }
+  posts.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
+  let rest = units.filter((u) => !u.deployed);
+  for (const { s } of posts) {
+    const room = (structureDef(s.def).garrison ?? 0) - s.garrison.length - (coming.get(s.id) ?? 0);
+    if (room <= 0) continue;
+    const next = rest
+      .filter((u) => canBoard(world, u, s))
+      .sort((a, b) => dist2ToRect(a.x, a.y, s) - dist2ToRect(b.x, b.y, s) || a.id - b.id)
+      .slice(0, room);
+    for (const u of next) assign(world, u, { k: 'enter', target: s.id }, false);
+    rest = rest.filter((u) => !next.includes(u));
+  }
+  if (!rest.length) return;
+  const goals = groupGoals(rest, host.x, host.y, false);
+  rest.forEach((u, i) => {
+    const at = clampToMap(world, goals[i].x, goals[i].y);
+    const g = moveGoal(world, u, at.x, at.y);
+    assign(world, u, { k: 'move', x: g.x, y: g.y }, false);
+  });
+}
 
 defineCommand('repair', (world, pid, cmd) => {
   const s = world.structures.get(cmd.target);

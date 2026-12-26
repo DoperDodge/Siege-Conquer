@@ -6,6 +6,7 @@ import { VISION } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { UPGRADES } from '../../data/structures';
 import type { StructureDef, UnitDef } from '../../data/types';
+import { postOf } from '../garrison';
 import { modifyStat } from '../traits';
 import type { Structure, Unit, World } from '../types';
 import { LOS_TREE, MAX_RADIUS } from './los';
@@ -46,7 +47,8 @@ export function unitVisionRadius(world: World, st: VisionState, u: Unit, d: Unit
 
 export function updateUnitSources(world: World, st: VisionState): void {
   for (const u of world.units.values()) {
-    if (u.owner < 0 || u.inside !== 0) {
+    // From inside a building one looks out, over its walls; from inside a transport one doesn't (§11.9).
+    if (u.owner < 0 || (u.inside !== 0 && !postOf(world, u))) {
       syncSource(world, st, u.id, -1, -1, 0, 0, false, false);
       continue;
     }

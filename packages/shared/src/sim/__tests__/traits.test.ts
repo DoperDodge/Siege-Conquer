@@ -103,6 +103,21 @@ describe('traits with code', () => {
     expect([got(0, 'bounty'), got(1, 'bounty'), got(0, 'gold')]).toEqual([3000, 5000, 1000]);
   });
 
+  it('do something of their own every tick, for whoever has them and is still in the match', () => {
+    const seen: [number, number, number][] = [];
+    defineTrait('t_clock', { tick: (world, p, q) => seen.push([world.tick, p.id, q.beat as number]) });
+    const CLOCK = madeUp('t_clockwork', { drawbacks: [trait('t_clock', { params: { beat: 7 } })] });
+    const sim = testSim({ factions: [CLOCK, PLAIN, CLOCK] });
+    const w = sim.world;
+    sim.step();
+    sim.step();
+    expect(seen).toEqual([w.tick - 1, w.tick].flatMap((t) => [[t, 0, 7], [t, 2, 7]]));
+    player(sim, 2).alive = false;
+    seen.length = 0;
+    sim.step();
+    expect(seen).toEqual([[w.tick, 0, 7]]);
+  });
+
   it('are asked for a stat by its name', () => {
     defineTrait('t_eyes', { stats: { vision: (_w, _p, q, _kind, _def, v) => v + (q.more as number) } });
     const eyes = madeUp('t_eyes', { traits: [trait('t_eyes', { params: { more: 2 } })] });

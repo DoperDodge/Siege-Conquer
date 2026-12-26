@@ -1,5 +1,5 @@
 // Line of sight (§12.3, §21.6). Pure tile-grid geometry, no world state:
-//  - per-tile LOS class bits (trees, hard blockers, cliff rims, high ground, smoke, tall grass),
+//  - per-tile LOS class bits (trees, hard blockers, cliff rims, high ground, smoke, tall grass, Bastion Walls),
 //  - high-ground "depth" (Chebyshev distance to the nearest low-ground tile),
 //  - symmetric recursive shadowcasting with integer (rational) slopes, elevation and blockers,
 //  - plain circles (air units, revealers, detection) as precomputed row spans.
@@ -22,9 +22,11 @@ export const LOS_HIGH = 8;
 export const LOS_SMOKE = 16;
 /** Tall grass: infantry stealth (§12.6), not a LOS blocker. */
 export const LOS_TALL = 32;
+/** Bastion Wall (§15.6): blocks LOS for every ground viewer but its own side's. */
+export const LOS_BASTION = 64;
 
 /** Bits that can change what a footprint looks like (tall grass doesn't). */
-export const LOS_SHAPE_BITS = LOS_TREE | LOS_BLOCK | LOS_RIM | LOS_HIGH | LOS_SMOKE;
+export const LOS_SHAPE_BITS = LOS_TREE | LOS_BLOCK | LOS_RIM | LOS_HIGH | LOS_SMOKE | LOS_BASTION;
 
 /** Largest radius a footprint may have (the local mark grid is 128×128). */
 export const MAX_RADIUS = 63;
@@ -83,7 +85,7 @@ export function opaqueMaskFor(srcCls: number): number {
   const high = (srcCls & LOS_HIGH) !== 0;
   const inTrees = (srcCls & LOS_TREE) !== 0;
   // Low ground: high ground is a wall (only its edge is seen). High ground: looks over its rims.
-  let mask = LOS_BLOCK | LOS_SMOKE | (high ? 0 : LOS_HIGH);
+  let mask = LOS_BLOCK | LOS_SMOKE | LOS_BASTION | (high ? 0 : LOS_HIGH);
   // Units inside a forest see out of it (radius is capped to 2 instead, §12.3).
   if (!inTrees) mask |= LOS_TREE;
   return mask;
@@ -121,6 +123,8 @@ let outLen = 0;
 
 let cCls: Uint8Array = new Uint8Array(0);
 let cDepth: Uint8Array = new Uint8Array(0);
+let cBastion: Int16Array | null = null;
+let cSide = 0;
 let cW = 0;
 let cH = 0;
 let cOx = 0;
@@ -170,7 +174,10 @@ function isWall(dx: number, dy: number): boolean {
   const x = cOx + dx;
   const y = cOy + dy;
   if (x < 0 || y < 0 || x >= cW || y >= cH) return true;
-  return (cCls[y * cW + x] & cMask) !== 0;
+  const i = y * cW + x;
+  const c = cCls[i] & cMask;
+  // The viewer's own Bastion Walls are in nobody's way.
+  return c !== 0 && (c !== LOS_BASTION || cBastion === null || cBastion[i] !== cSide);
 }
 
 /**
@@ -225,11 +232,14 @@ function extendOntoHighGround(): void {
 /**
  * Exact tile LOS footprint of a ground viewer at tile `origin` with radius `r` (tiles):
  * shadowcasting over the LOS classes, then the low→high-ground edge strip. Returns a fresh,
- * exact-size array of tile indices (each once), in a deterministic order.
+ * exact-size array of tile indices (each once), in a deterministic order. The Bastion Walls of `side` (a team + 1, by
+ * `bastion`: whose wall is on a tile) are no obstacle.
  */
-export function computeLos(cls: Uint8Array, depth: Uint8Array, W: number, H: number, origin: number, r: number): Int32Array {
+export function computeLos(cls: Uint8Array, depth: Uint8Array, W: number, H: number, origin: number, r: number, bastion: Int16Array | null = null, side = 0): Int32Array {
   cCls = cls;
   cDepth = depth;
+  cBastion = bastion;
+  cSide = side;
   cW = W;
   cH = H;
   cOx = origin % W;

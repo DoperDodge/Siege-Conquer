@@ -8,7 +8,7 @@
 
 import { SUB_PER_TILE } from '../../math/fixed';
 import type { TeamVision, World } from '../types';
-import { circleSpans, computeHighDepth, computeLos, losClassOf, LOS_BLOCK, LOS_HIGH, LOS_SHAPE_BITS, LOS_SMOKE, LOS_TREE, MAX_RADIUS } from './los';
+import { circleSpans, computeHighDepth, computeLos, losClassOf, LOS_BASTION, LOS_BLOCK, LOS_HIGH, LOS_SHAPE_BITS, LOS_SMOKE, LOS_TREE, MAX_RADIUS } from './los';
 
 /** Dirty-region granularity for LOS changes (tiles = 1 << CELL_SHIFT). */
 const CELL_SHIFT = 4;
@@ -41,6 +41,15 @@ export interface SrcRec {
   stamp: number;
 }
 
+/** A building that hides what is behind it, as it was painted (§15.6). `side`: a team + 1, −1 = nobody's. */
+export interface Bastion {
+  tx: number;
+  ty: number;
+  w: number;
+  h: number;
+  side: number;
+}
+
 export interface VeilInfo {
   coreId: number;
   owner: number;
@@ -61,6 +70,14 @@ export interface VisionState {
   smoke: Uint16Array;
   /** Smoke cloud id → applied disc (tile, r). */
   smokeApplied: Map<number, { tile: number; r: number }>;
+  /** Bastion Walls: whose stands on a tile (0 = none), and by structure id what was painted. */
+  bastion: Int16Array;
+  bastions: Map<number, Bastion>;
+  /** Tiles with one, per side: [nobody's, team 0, team 1, ...]. */
+  bastionTiles: number[];
+  /** The same per OPEN cell: all of them, and each team's own (index: team × cells + cell). */
+  bastionCount: Uint16Array;
+  ownBastionCount: Uint16Array;
   fpCache: Map<number, Int32Array>;
   cellsW: number;
   dirtyCells: Uint8Array;
@@ -125,6 +142,11 @@ export function ensureState(world: World): VisionState {
     depth: new Uint8Array(n),
     smoke: new Uint16Array(n),
     smokeApplied: new Map(),
+    bastion: new Int16Array(n),
+    bastions: new Map(),
+    bastionTiles: new Array(T + 1).fill(0),
+    bastionCount: new Uint16Array(openCells),
+    ownBastionCount: new Uint16Array(openCells * T),
     fpCache: new Map(),
     cellsW,
     dirtyCells: new Uint8Array(cellsW * ((H >> CELL_SHIFT) + 1)),
@@ -200,7 +222,7 @@ export function syncTerrain(world: World, st: VisionState): void {
   let highChanged = false;
   let changed = false;
   for (let i = 0; i < st.cls.length; i++) {
-    const c = losClassOf(terrain[i], elevation[i]) | (st.smoke[i] ? LOS_SMOKE : 0);
+    const c = losClassOf(terrain[i], elevation[i]) | (st.smoke[i] ? LOS_SMOKE : 0) | (st.bastion[i] ? LOS_BASTION : 0);
     const old = st.cls[i];
     if (c === old) continue;
     if (((c ^ old) & LOS_HIGH) !== 0) highChanged = true;
@@ -225,21 +247,43 @@ export function setLosClass(st: VisionState, i: number, c: number): boolean {
   return true;
 }
 
-function countOpen(st: VisionState, i: number, c: number, sign: number): void {
-  if ((c & (HARD_BITS | LOS_HIGH)) === 0) return;
+/** Put `side`'s Bastion Wall on a tile (0 = take it away). Returns true when footprints may change, like setLosClass. */
+export function setBastion(st: VisionState, i: number, side: number): boolean {
+  const old = st.bastion[i];
+  if (old === side) return false;
+  countBastion(st, i, old, -1);
+  countBastion(st, i, side, 1);
+  st.bastion[i] = side;
+  return setLosClass(st, i, side ? st.cls[i] | LOS_BASTION : st.cls[i] & ~LOS_BASTION);
+}
+
+function countBastion(st: VisionState, i: number, side: number, sign: number): void {
+  if (side === 0) return;
+  const cell = openCell(st, i);
+  st.bastionCount[cell] += sign;
+  if (side > 0) st.ownBastionCount[(side - 1) * st.bastionCount.length + cell] += sign;
+  st.bastionTiles[Math.max(0, side)] += sign;
+}
+
+function openCell(st: VisionState, i: number): number {
   const x = i % st.W;
   const y = (i - x) / st.W;
-  const cell = (y >> OPEN_SHIFT) * st.openW + (x >> OPEN_SHIFT);
+  return (y >> OPEN_SHIFT) * st.openW + (x >> OPEN_SHIFT);
+}
+
+function countOpen(st: VisionState, i: number, c: number, sign: number): void {
+  if ((c & (HARD_BITS | LOS_HIGH)) === 0) return;
+  const cell = openCell(st, i);
   if ((c & HARD_BITS) !== 0) st.hardCount[cell] += sign;
   if ((c & LOS_HIGH) !== 0) st.highCount[cell] += sign;
 }
 
 /**
- * Open ground: no tree/blocker/smoke within the source's box, and (for low-ground viewers) no high
- * ground either. Shadowcasting then reveals exactly the radius disc, so the source is painted as a
+ * Open ground: no tree/blocker/smoke and no other side's Bastion Wall within the source's box, and (for low-ground
+ * viewers) no high ground either. Shadowcasting then reveals exactly the radius disc, so the source is painted as a
  * disc without computing or caching a footprint (the common case; §21.4 budget).
  */
-export function openArea(st: VisionState, tile: number, r: number): boolean {
+export function openArea(st: VisionState, tile: number, r: number, team: number): boolean {
   const x = tile % st.W;
   const y = (tile - x) / st.W;
   const high = (st.cls[tile] & LOS_HIGH) !== 0;
@@ -247,23 +291,27 @@ export function openArea(st: VisionState, tile: number, r: number): boolean {
   const cx1 = Math.min(st.W - 1, x + r) >> OPEN_SHIFT;
   const cy0 = Math.max(0, y - r) >> OPEN_SHIFT;
   const cy1 = Math.min(st.H - 1, y + r) >> OPEN_SHIFT;
+  const own = team * st.bastionCount.length;
   for (let cy = cy0; cy <= cy1; cy++) {
     const row = cy * st.openW;
     for (let cx = cx0; cx <= cx1; cx++) {
       if (st.hardCount[row + cx] !== 0) return false;
       if (!high && st.highCount[row + cx] !== 0) return false;
+      if (st.bastionCount[row + cx] !== st.ownBastionCount[own + row + cx]) return false;
     }
   }
   return true;
 }
 
 // ------------------------------------------------------------------------------------------ footprints
-/** Cached LOS footprint for a ground viewer (key: tile × radius; mode derives from the tile). */
-export function getFootprint(st: VisionState, tile: number, r: number): Int32Array {
-  const key = tile * 64 + r;
+/** Cached LOS footprint for a ground viewer (key: tile × radius × side; mode derives from the tile). */
+export function getFootprint(st: VisionState, tile: number, r: number, team: number): Int32Array {
+  // Only a side with Bastion Walls of its own sees anything the others don't.
+  const side = st.bastionTiles[team + 1] ? team + 1 : 0;
+  const key = (tile * 64 + r) * 64 + side;
   let fp = st.fpCache.get(key);
   if (fp) return fp;
-  fp = computeLos(st.cls, st.depth, st.W, st.H, tile, r);
+  fp = computeLos(st.cls, st.depth, st.W, st.H, tile, r, st.bastion, side);
   if (st.fpCache.size >= FP_CACHE_MAX) {
     const oldest = st.fpCache.keys().next().value as number;
     st.fpCache.delete(oldest);
@@ -468,7 +516,7 @@ export function syncSource(
   if (live) {
     const sm = st.shroud[team];
     inside = sm !== null && sm[tile] !== 0;
-    if (r > 0 && !circle && !openArea(st, tile, r)) fp = getFootprint(st, tile, r);
+    if (r > 0 && !circle && !openArea(st, tile, r, team)) fp = getFootprint(st, tile, r, team);
     const tv = world.vision[team];
     paintVision(st, tv, team, tile, r, fp, inside, noShroud, 1);
     paintDetect(st, tv, tile, dr, 1);

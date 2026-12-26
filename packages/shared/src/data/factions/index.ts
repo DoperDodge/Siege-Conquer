@@ -54,7 +54,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
   bulwark: {
     id: 'bulwark', name: 'Bulwark', tagline: 'Let them break upon us.', palette: ['#7f708a', '#4d65b4', '#b33831'], difficulty: 1,
     commander: { tierNames: ['Mason', 'Castellan', 'Citadel'], statMods: { speed: 0.85, hp: 1.25 }, signature: sig('raise_rampart', 'Raise Rampart', 20, 'point', 'Instantly raise a 5-tile line of Copper Walls (30 Cu) facing the cursor.', { length: 5, copper: 30 }, 8) },
-    traits: [], drawbacks: [], uniqueStructures: ['gatehouse', 'keep'], roster: [], reskins: {}, superweapon: 'aegis_dome',
+    traits: [], drawbacks: [], uniqueStructures: ['gatehouse', 'keep'], roster: [], reskins: { copper_wall: 'bastion_copper_wall', large_copper_wall: 'bastion_large_copper_wall', steel_wall: 'bastion_steel_wall', large_steel_wall: 'bastion_large_steel_wall', titanium_wall: 'bastion_titanium_wall', rubber_bumper: 'bastion_rubber_bumper', core_tower: 'keep_tower' }, superweapon: 'aegis_dome',
     headline: 'Walls and turrets +50% HP, −25% materials', ruleBent: 'Defense', strength: 'Walls, entrenchment, turtling', weakness: 'Slow, no combat aircraft',
     howItPlays: ['Wall in, entrench, and creep forward.', 'Your walls block vision; your towers garrison infantry.', 'Fear air and long-range artillery.'],
   },

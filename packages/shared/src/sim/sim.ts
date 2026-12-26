@@ -22,6 +22,7 @@ import { production } from './systems/production';
 import { royale } from './systems/royale';
 import { vision } from './systems/vision';
 import { updateTech } from './tech';
+import { traitsTick } from './traits';
 import type { SimEvent, World } from './types';
 import { createWorld, type MatchInit } from './world';
 import { MATERIALS } from '../data/constants';
@@ -99,6 +100,7 @@ export function stepWorld(world: World): void {
     pathing(world); // 5
     movement(world); // 6
     rebuildSpatial(world);
+    traitsTick(world);
     combat(world); // 7
     deaths(world); // 8
     royale(world); // 9

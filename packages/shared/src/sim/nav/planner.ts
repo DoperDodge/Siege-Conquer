@@ -21,6 +21,8 @@ import {
   NEAREST_MAX_R,
   NEAR_DIRECT,
   PATH_BUDGET,
+  THROUGH_CAP,
+  THROUGH_MAX_TOLL,
   REFINE_AHEAD,
   REFINE_CAP,
   WARM_MOVES,
@@ -277,6 +279,8 @@ function compactQueue(nav: NavWorld): void {
 /** No way to the goal, not even to a point closer to it (an enemy's gate or beam right in front of the unit). */
 function fail(u: Unit, st: NavState): void {
   st.partial = true;
+  st.gx = u.x;
+  st.gy = u.y;
   st.active = false;
   st.mode = 0;
   clearPlan(u, st);
@@ -419,6 +423,39 @@ function serveCrusher(world: World, nav: NavWorld, layer: NavLayer, tk: number, 
     return crushableWallAt(world, u.owner, i) ? layer.terrainCost[nav.eff[i]] * 3 : 0;
   };
   return fullAstar(world, nav, layer, tk, u, st, s, t, crush);
+}
+
+/**
+ * Where to begin when there is no way to (x, y): the first closed tile on the cheapest way through closed ones, or −1.
+ * `toll` says how many tiles of way each of them is worth (0 = it can't be opened). High ones make it look far around
+ * for a better place; where that takes too long none of them counts for more than a short way round, so that the way
+ * goes straight through. Counts toward the tick's path budget.
+ */
+export function firstClosedTile(world: World, u: Unit, x: number, y: number, toll: (tile: number) => number): number {
+  const move = groundMoveOf(u);
+  if (!move) return -1;
+  const nav = syncNav(world);
+  const layer = getLayer(world, move);
+  const tk = teamKeyOf(world, u.owner);
+  opts.x0 = 0;
+  opts.y0 = 0;
+  opts.x1 = nav.w;
+  opts.y1 = nav.h;
+  opts.tk = tk;
+  opts.cap = THROUGH_CAP;
+  opts.partial = false;
+  opts.parked = 0;
+  // (Nothing opens a tile of rock: the nearest one that isn't will do.)
+  const t = spiralFind(nav, tileOfSub(nav, x, y), NEAREST_MAX_R, (i) => layer.terrainCost[nav.eff[i]] !== 0);
+  if (t < 0) return -1;
+  for (const most of [Infinity, THROUGH_MAX_TOLL]) {
+    opts.crush = (i) => (layer.terrainCost[nav.eff[i]] === 0 ? 0 : Math.min(most, toll(i)) * H_SCALE);
+    const r = astar(world, nav, layer, tileOfSub(nav, u.x, u.y), t, opts);
+    opts.crush = null;
+    nav.debt += r.expansions;
+    if (r.status === 0) return nav.out.find((i) => !openFor(world, nav, layer, i, tk)) ?? -1;
+  }
+  return -1;
 }
 
 /** Is there a 1×1 enemy wall on this tile that `owner` may crush right now? */

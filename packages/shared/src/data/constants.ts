@@ -264,6 +264,15 @@ export const BEHAVIOR = {
   acquireTicks: 5,
   /** A chase re-issues its move at most this often (also the re-path cadence for escorts and approaches). */
   chaseRepathTicks: 10,
+  /**
+   * Whoever has no way to an enemy breaks through what is in between. It looks for the best place once it is this near to
+   * where it wants to get, or can't get any nearer, and reckons with this much more way per 100 HP to shoot down. It joins
+   * others of its side that have begun within so many tiles, and looks at most this often whether there is a way by now.
+   */
+  breachLookTiles: 40,
+  breachTilesPer100Hp: 2,
+  breachJoinTiles: 8,
+  breachRetryTicks: 40,
   /** Guard stance, attack-move and patrol give up a chase this far (tiles) past their guard radius / start. */
   leashExtraTiles: 4,
   /** Guard stance: walk back to the post when pushed or lured farther than this (tiles). */
@@ -276,6 +285,8 @@ export const BEHAVIOR = {
   packTilesPerSqrt: 0.6,
   /** Units interact with a structure (capture, garrison) within this many tiles of its footprint. */
   interactTiles: 1.5,
+  /** A group sent into a building also mans those within this many tiles of its middle once it is full. */
+  postTiles: 10,
   /** Units board a transport within this many tiles of it. */
   boardTiles: 1.5,
   /** Hurt units that found no room by a Repair Depot push in again this often, this many times. */
@@ -317,7 +328,6 @@ export const COMBAT = {
   chillStacksToFreeze: 3,
   frozenSec: 1.5,
   corrodePctPerStack: 15,
-  entrenchSec: 3,
   entrenchArmorPct: 30,
   highGroundRangeBonus: 1,
   /** Up to this far off the bow a target is ahead of a unit, as far off the stern behind it; else on its flank. */

@@ -2,9 +2,10 @@
 // of its kind (units.ts, structures.ts).
 import type { Builder, FactionLooks, InfStyle, UnitModel } from '../parts';
 import type { UnitDef } from '../../data/types';
+import { BULWARK_LOOKS } from './bulwark';
 import { PLUNDER_LOOKS } from './plunder';
 
-const LOOKS: readonly FactionLooks[] = [PLUNDER_LOOKS];
+const LOOKS: readonly FactionLooks[] = [PLUNDER_LOOKS, BULWARK_LOOKS];
 
 function find<T>(id: string, of: (l: FactionLooks) => Record<string, T> | undefined): T | undefined {
   for (const l of LOOKS) {

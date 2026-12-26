@@ -29,6 +29,10 @@ export const NEAR_DIRECT = 24;
 export const DIRECT_MARGIN = 12;
 /** Node-expansion cap for one direct A*. */
 export const DIRECT_CAP = 8000;
+/** Expansion cap for each of the two searches for what to break where there is no way (about 1.5 ms). */
+export const THROUGH_CAP = 8000;
+/** The way round (tiles) each closed tile is worth at most in the second one. */
+export const THROUGH_MAX_TOLL = 8;
 /** Expansion cap for a full-map A* (wall-crusher paths, partial fallbacks). */
 export const FULL_CAP = 60000;
 

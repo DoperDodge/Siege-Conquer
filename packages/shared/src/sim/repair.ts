@@ -10,13 +10,19 @@ import { costFor, hasAll, LACK_VOX, spend } from './resources';
 import { forUnitsInRadius } from './spatial';
 import { canAct } from './status';
 import { dist2ToRect } from './targeting';
-import type { Structure, Unit, World } from './types';
+import { modifyStat } from './traits';
+import type { Entity, Structure, Unit, World } from './types';
 import { outOfCombat } from './veterancy';
 import { teamOf, vox } from './world';
 
 /** The HP that percentage healing of a structure counts with. */
 export function healBase(s: Structure): number {
   return Math.min(s.maxHp, HEAL_HP_COUNTED);
+}
+
+/** How fast things of this player's making mend `e`, in % of what is usual (§15.6 Fortify). */
+export function repairPct(world: World, by: number, e: Entity): number {
+  return modifyStat(world, world.players[by], e.kind, e.kind === 'unit' ? unitDef(e.def) : structureDef(e.def), 'repairPct', 100);
 }
 
 /** Does this structure mend units like `u` (its own team's, the right kind)? */
@@ -73,7 +79,7 @@ export function mendTick(world: World, s: Structure): void {
   let n = 0;
   for (const u of hurt) {
     if (r.max && n >= r.max) break;
-    if (!mend(world, u, r.pctPerSec * UNIT_REPAIR.everySec)) continue;
+    if (!mend(world, u, (r.pctPerSec * UNIT_REPAIR.everySec * repairPct(world, s.owner, u)) / 100)) continue;
     u.fx.mendUntil = world.tick + step;
     n++;
   }

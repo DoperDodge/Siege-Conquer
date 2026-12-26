@@ -5,7 +5,7 @@ import { unitDef } from '../data/registry';
 import { H_SCALE, NEAREST_MAX_R } from './nav/consts';
 import { getLayer, openFor, spiralFind, syncNav, teamKeyOf, tileCenterX, tileCenterY, tileOfSub } from './nav/grid';
 import { compOf, getGraph } from './nav/hpa';
-import { issueMoveImpl, planNow, stopImpl } from './nav/planner';
+import { firstClosedTile, issueMoveImpl, planNow, stopImpl } from './nav/planner';
 import { octileTiles } from './nav/search';
 import type { GroundMove, NavState, NavWorld } from './nav/types';
 import type { Unit, World } from './types';
@@ -48,10 +48,18 @@ export function moveClassOf(u: Unit): MoveClass {
 }
 
 // ------------------------------------------------------------------------------------------ extras
+export { firstClosedTile };
+
 /** Was the unit's goal replaced by the closest reachable point (unreachable order)? */
 export function goalWasUnreachable(u: Unit): boolean {
   const st = u.fx.nav as NavState | undefined;
   return !!st && st.partial;
+}
+
+/** Where the unit's path ends, or ended, if it can't get to its goal (`goalWasUnreachable`), else null. */
+export function pathEnd(u: Unit): { x: number; y: number } | null {
+  const st = u.fx.nav as NavState | undefined;
+  return st && st.partial ? { x: st.gx, y: st.gy } : null;
 }
 
 /** Effective goal of a moving unit (sub-units), or null if idle. */

@@ -14,7 +14,7 @@ import { footprintInArea, updateBuildAreas, validatePlacement } from '../buildar
 import { issueMove, isMoving, moveClassOf, nearestPassable, stopMoving } from '../nav';
 import { linkLimit, nodeRange, nodeTakes, onMainGrid, spareLinksOf } from '../grid';
 import { conducts, needsGrid, nodeReaches, rectsTouch } from '../placerules';
-import { healBase } from '../repair';
+import { healBase, repairPct } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, hasAll, LACK_VOX, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
@@ -493,7 +493,7 @@ export function repairStep(world: World, s: Structure): boolean {
     return false;
   }
   const p = world.players[s.owner];
-  const heal = Math.max(1, Math.min(s.maxHp - s.hp, Math.ceil(healBase(s) / 100)));
+  const heal = Math.max(1, Math.min(s.maxHp - s.hp, Math.ceil((healBase(s) * repairPct(world, s.owner, s)) / 10_000)));
   const full = costFor(world, p, 'structure', structureDef(s.def));
   // 25% of the structure's cost per full repair, pro rata.
   const cash = Math.floor((full.cash * heal) / (s.maxHp * 4));

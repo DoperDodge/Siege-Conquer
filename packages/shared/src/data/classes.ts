@@ -30,7 +30,7 @@ const ECONOMY = new Set(['harvester', 'refinery', 'mechanical_drill', 'pneumatic
 
 /**
  * Does this unit or building belong to class `cls`?
- * Units: 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops); 'ground_units'
+ * Units: 'units' (all), 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops); 'ground_units'
  * and, without the infantry, 'ground_vehicles' are whatever is on the ground, Harvesters, Guardians and the map's own too.
  * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2).
  * Both: 'economy', 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
@@ -54,6 +54,7 @@ export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef,
     }
   }
   const u = def as UnitDef;
+  if (cls === 'units') return true;
   if (cls === 'ground_units') return u.move !== 'air';
   if (cls === 'ground_vehicles') return u.move !== 'air' && u.armor !== 'infantry';
   if (!isTroop(u)) return false;

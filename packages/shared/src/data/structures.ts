@@ -4,7 +4,7 @@
 import type { StructureDef } from './types';
 import { weapon } from './weapons';
 
-const S = (d: Omit<StructureDef, 'faction' | 'sprite'> & Partial<Pick<StructureDef, 'faction' | 'sprite'>>): StructureDef => ({
+export const S = (d: Omit<StructureDef, 'faction' | 'sprite'> & Partial<Pick<StructureDef, 'faction' | 'sprite'>>): StructureDef => ({
   faction: 'common',
   sprite: { sheet: d.id, rotations: 1 },
   ...d,
