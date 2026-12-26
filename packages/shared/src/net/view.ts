@@ -46,7 +46,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 20;
+export const VIEW_VERSION = 21;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -91,6 +91,8 @@ export const UF = {
   MENDING: 1 << 18,
   /** A Sticky Mine is ticking on it (§15.1). */
   MINED: 1 << 19,
+  /** At an ability that takes its time (Smash & Grab, §15.1): there is time to stop it. */
+  CHANNELING: 1 << 20,
 } as const;
 
 /** StructureView.flags bitmask. */
@@ -945,6 +947,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
   if ((u.fx.mendUntil ?? 0) > tick) flags |= UF.MENDING;
   if (isMined(u)) flags |= UF.MINED;
+  if (!still && u.fx.channel) flags |= UF.CHANNELING;
   if (u.isCommander && u.boostUntil > tick) flags |= UF.BOOSTING;
   if (!still && u.mineTile >= 0) flags |= UF.MINING;
   const beam = !still && u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;

@@ -19,8 +19,9 @@
 //  - Revealed Cores: red corner brackets on enemy Cores under Exposure (§13.1); gold brackets and a "$" bounty tag
 //    on the Most Wanted player's Core, or on its last-seen ghost once the 15 s reveal ends (§13.6).
 //  - Yours alone (rules in game/status.ts): while you are an Exile (§13.5), aqua brackets on every Derelict Core you
-//    can still reboot at, and a dotted box round the ground your commander has to be on; the reboot, or your
-//    commander's salvage of a derelict (§13.4), as a green frame filling clockwise from the top.
+//    can still reboot at, and a dotted box round the ground your commander has to be on; the reboot, your commander's
+//    salvage of a derelict (§13.4) or a Smash & Grab (§15.1), as a green frame filling clockwise from the top. What Q
+//    would take from where your ship is wears yellow brackets and the key.
 // Big rings use cached textures up to RING_TEX_MAX_R and clipped runs / culled points beyond, so a 48-tile ring
 // costs only what is on screen.
 import { DERELICT, PX_PER_TILE, SUB_PER_PX } from '@fallpoint/shared';
@@ -51,8 +52,9 @@ import {
   zoneColor,
   type CoreReveal,
 } from '../game/br';
+import { signatureMark } from '../game/aim';
 import { commanderPos, exileSites, nearestSite, type ExileSite } from '../game/status';
-import { RING_TEX_MAX_R, type RenderCtx } from './context';
+import { RING_TEX_MAX_R, boxOf, type RenderCtx } from './context';
 import { annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns } from './shapes';
 import { SpriteLayer } from './sprites';
 
@@ -172,6 +174,13 @@ export function zoneSignImage(zone: number, votes: number, color: number): Index
   return img;
 }
 
+/** A key to press, on ink. */
+export function keyImage(key: string, color: number): IndexedImage {
+  const img = createImage(measureLine(key) + 2, 9, P.ink);
+  renderText(img, key, 1, 1, color);
+  return img;
+}
+
 /** These signs as textures (the world and the Tactical View have their own). */
 export class ZoneSigns {
   private readonly map = new Map<string, { tex: Texture; w: number; h: number }>();
@@ -217,6 +226,8 @@ export class BrMarks {
   /** Dotted reach boxes by size (w · 4096 + h). */
   private readonly boxes = new Map<number, Texture>();
   private readonly sites: ExileSite[] = [];
+  private readonly at = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  private keyQ: Texture | null = null;
 
   get count(): number {
     return this.layer.count;
@@ -480,7 +491,7 @@ export class BrMarks {
     if (why === 'wanted') this.layer.tex(this.chip(GLYPH_BOUNTY, P.yellow), ((x0 + x1) >> 1) - 3, y0 - 8 - 9);
   }
 
-  /** Your Exile's Derelict Core sites and reboot (§13.5), your commander's salvage (§13.4). */
+  /** Your Exile's Derelict Core sites and reboot (§13.5), your commander's salvage (§13.4) and signature (§15.1). */
   private drawChannels(ctx: RenderCtx, v: ViewSnapshot): void {
     const you = v.you;
     if (you.exile && ctx.client.info) {
@@ -500,11 +511,16 @@ export class BrMarks {
         else this.corners(x - 3 - b, y - 3 - b, x + w + 2 + b, y + h + 2 + b, 7, P.aquaLight);
       }
     }
-    const d = you.salvage ? ctx.client.structures.get(you.salvage.id) : undefined;
-    if (d) {
-      const x = d.tx * PX_PER_TILE;
-      const y = d.ty * PX_PER_TILE;
-      if (this.boxOnScreen(ctx, x - 8, y - 8, d.w * PX_PER_TILE + 16, d.h * PX_PER_TILE + 16)) this.progressFrame(x, y, d.w * PX_PER_TILE, d.h * PX_PER_TILE, you.salvage!.progress);
+    for (const c of [you.salvage, you.channel]) {
+      const b = c && boxOf(ctx, c.id, this.at);
+      if (b && this.boxOnScreen(ctx, b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16)) this.progressFrame(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, c.progress);
+    }
+    const q = signatureMark(ctx.client);
+    const b = q ? boxOf(ctx, q, this.at) : null;
+    if (b && this.boxOnScreen(ctx, b.x0 - 8, b.y0 - 24, b.x1 - b.x0 + 16, b.y1 - b.y0 + 32)) {
+      const o = 3 + (Math.floor(ctx.now / 400) & 1);
+      this.corners(b.x0 - o, b.y0 - o, b.x1 - 1 + o, b.y1 - 1 + o, Math.min(7, (b.x1 - b.x0) >> 1), P.yellow);
+      this.layer.tex((this.keyQ ??= indexedTexture(keyImage('Q', P.yellow))), ((b.x0 + b.x1) >> 1) - 3, b.y0 - 17);
     }
   }
 
@@ -550,6 +566,8 @@ export class BrMarks {
     this.puffs.clear();
     this.chips.clear();
     this.signs.clear();
+    this.keyQ?.destroy(true);
+    this.keyQ = null;
     this.ctx = null;
   }
 }

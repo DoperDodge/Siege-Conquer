@@ -2,7 +2,7 @@
 // plus small caches every module needs: team ramps by owner, unit/structure sheet keys and bounds, ring textures
 // and the "drawn entity" marks that overlays use for brackets and health bars. Everything here is reused
 // between frames (no per-frame allocation once warm).
-import { hasStructureDef, hasUnitDef, unitDef, type UnitDef } from '@fallpoint/shared';
+import { PX_PER_TILE, hasStructureDef, hasUnitDef, unitDef, type UnitDef } from '@fallpoint/shared';
 import { structureBarrelKey, structureSpriteKey, unitShadowKey, unitSpriteKey, unitTurretKey, type SpriteSheet } from '@fallpoint/shared/art/index';
 import type { RampDef } from '@fallpoint/shared/data/palette';
 import type { Texture } from 'pixi.js';
@@ -286,4 +286,30 @@ export class MarkList {
     this.n++;
     return m;
   }
+
+  /** What was drawn for an entity this frame; null while it is off screen or out of sight. */
+  find(id: number): Mark | null {
+    for (let i = 0; i < this.n; i++) if (this.items[i].id === id) return this.items[i];
+    return null;
+  }
+}
+
+/** The box round an entity to mark it: a building's footprint (also of one you only remember), a unit as it was drawn. */
+export function boxOf(ctx: RenderCtx, id: number, out: Rect): Rect | null {
+  const { structures, view } = ctx.client;
+  const s = structures.get(id) ?? view?.ghosts.find((g) => g.id === id);
+  if (s) {
+    out.x0 = s.tx * PX_PER_TILE;
+    out.y0 = s.ty * PX_PER_TILE;
+    out.x1 = out.x0 + s.w * PX_PER_TILE;
+    out.y1 = out.y0 + s.h * PX_PER_TILE;
+    return out;
+  }
+  const m = ctx.marks.find(id);
+  if (!m) return null;
+  out.x0 = m.x0;
+  out.y0 = m.y0;
+  out.x1 = m.x1;
+  out.y1 = m.y1;
+  return out;
 }

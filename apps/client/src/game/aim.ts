@@ -323,6 +323,14 @@ export function signatureRefusal(w: AimWorld): string {
   return inReach(w, a) ? '' : 'NOTHING TO STEAL HERE';
 }
 
+/** What a press on Q would take right now, if your signature picks its target itself (Smash & Grab): 0 = nothing. */
+export function signatureMark(w: AimWorld): number {
+  const v = w.view;
+  const a = signatureOf(w.info, w.me);
+  if (!v || a?.targeting !== 'near' || shipBlocked(v, a) || v.you.abilities.signature > 0 || v.you.channel) return 0;
+  return inReach(w, a);
+}
+
 /** Why the aimed power can't be used right now, or ''. A relic that left its slot ends the aim (controller). */
 export function aimBlocked(w: AimWorld, t: AimTarget): string {
   const v = w.view;

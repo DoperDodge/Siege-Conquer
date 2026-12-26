@@ -804,6 +804,14 @@ describe('Kraken', () => {
     expect([moved(fourth, 5.2, -1.8), moved(behind, -4), moved(own, 6.5, 0.5)]).toEqual([false, false, false]);
   });
 
+  it('goes off with how far round the spot it reaches, for whoever watches', () => {
+    const { sim, w, grab } = deep();
+    dummy(w, 'rifleman', 6);
+    see(w);
+    grab(6);
+    expect(collect(sim, 2, (e) => e.t === 'fx' && e.id === 'grapple')).toEqual([{ t: 'fx', id: 'grapple', x: (FX + 6) * TILE, y: FY * TILE, owner: 0, r: 3 }]);
+  });
+
   it('shows up whoever hid nearby once it is hooked', () => {
     const { sim, w, grab } = deep();
     const lurker = dummy(w, 'cutthroat', 6);

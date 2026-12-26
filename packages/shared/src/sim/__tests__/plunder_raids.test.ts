@@ -259,6 +259,17 @@ describe('Smash & Grab (Q)', () => {
     run(v.sim, 30);
     expect(seen(0)).toBeNull();
   });
+
+  it('can be seen on the ship by whoever sees it, so that there is time to stop it', () => {
+    const v = visit();
+    const busy = (pid: number) => !!(buildView(v.w, pid).units.find((u) => u.id === v.ship.id)!.flags & UF.CHANNELING);
+    expect([busy(0), busy(1)]).toEqual([false, false]);
+    v.press();
+    v.sim.step();
+    expect([busy(0), busy(1)]).toEqual([true, true]);
+    run(v.sim, 60);
+    expect([busy(0), busy(1)]).toEqual([false, false]);
+  });
 });
 
 /** P0 with a Black Market at home, its ship in the field and these things in the hold. */

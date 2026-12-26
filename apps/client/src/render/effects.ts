@@ -26,6 +26,8 @@
 //    Locator pulses, Chrono Battery, Nanite Cloud, relic sites and Exile reboots: a ring out to the effect's
 //    radius plus sparkles. Cache impacts and Core Relaunch touchdowns: a shockwave, dust and a crater (the cache's
 //    smaller). Lift-off: fire and dust under the Core (landing.ts draws its pod).
+//  - Abilities (§15.1): gold flies when cash is taken, and streams into a ship as long as it is at it (UF.CHANNELING);
+//    a Grapple's ring closes in on its spot. Ropes, smoke clouds and ticking mines last longer: gadgets.ts.
 //  - Relaunch prep (§13.8 "thruster glow visible to anyone who can see it"): as long as a Core's thrusters burn, a
 //    flickering halo of light on the ground around it, flames under its front edge, sparks and smoke.
 //  - The match's last explosion (§3.3, ClientState.finale): wide rings, a second round of blasts and a shower of gold
@@ -192,8 +194,12 @@ const GOLD: readonly number[] = [P.yellow, P.paleYellow, P.amber];
 const DUST: readonly number[] = [P.tan, P.sand, P.sandDark];
 const VIOLET: readonly number[] = [P.violet, P.lavender, P.purple];
 
-/** A unit being mended gives off a sparkle this often. */
+/** A unit being mended gives off a sparkle this often, and a coin flies into a ship at a theft. */
 const MEND_MS = 160;
+const THEFT_MS = 45;
+/** How long such a coin is on its way, and how far round the ship they rise (px). */
+const COIN_MS = 420;
+const COIN_R = 26;
 
 // ------------------------------------------------------------------------------------------ pools
 interface FxAnim {
@@ -373,6 +379,7 @@ export class EffectsLayer {
   private sparkMs = 0;
   private smokeMs = 0;
   private mendMs = 0;
+  private theftMs = 0;
   private readonly projArt = new Map<string, { key: string; anim: string; bundle: boolean }>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
@@ -832,8 +839,37 @@ export class EffectsLayer {
           this.addScorch(x, y, 2, now);
           this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
           break;
+        // ---- abilities and contraband (§15.1)
+        case 'heist':
+          this.addWave(x, y, now, 6, 34, 420, 2, P.paleYellow, P.amber);
+          this.burst(x, y, 34, GOLD, 80, 900, 130, 45);
+          break;
+        case 'smash_and_grab':
+          this.burst(x, y, 16, GOLD, 60, 700, 110, 35);
+          break;
+        case 'informant':
+          this.burst(x, y, 6, GOLD, 30, 600, 60, 15);
+          break;
+        case 'grapple':
+          this.addWave(x, y, now, Math.max(1, r) * PX_PER_TILE, 6, 420, 2, P.mist, P.steel);
+          break;
+        case 'harpoon':
+          this.fx(ctx, 'fx/hit_spark', x, y, now);
+          this.burst(x, y, 6, SPARK, 60, 260);
+          this.burst(x, y, 8, DEBRIS, 45, 450, 120, 15);
+          break;
+        case 'sticky_mine':
+          this.fx(ctx, 'fx/hit_spark', x, y, now);
+          this.burst(x, y, 5, SPARK, 45, 260);
+          break;
+        case 'smoke_bomb':
+          for (let k = 0; k < 5; k++) this.fx(ctx, 'fx/smoke', x + (tileHash(k, 8) % 17) - 8, y + (tileHash(k, 9) % 13) - 4, now + k * 50);
+          this.burst(x, y, 20, SMOKE, 70, 500);
+          break;
+        case 'hook':
+          break; // the rope is drawn as long as it pulls (gadgets.ts)
         default:
-          // Abilities and anything new: a generic flare at the point.
+          // Anything new: a generic flare at the point.
           this.fx(ctx, 'fx/flare', x, y, now);
       }
     }
@@ -977,17 +1013,38 @@ export class EffectsLayer {
     this.mendMs += dt;
     if (this.mendMs < MEND_MS) return;
     this.mendMs %= MEND_MS;
+    const rnd = this.rand;
+    this.about(ctx, units, UF.MENDING, (x, y, lift, half) => {
+      this.particles.spawn(x + rnd.range(-half, half), y - lift + rnd.range(-half, half) / 2, 0, -rnd.range(10, 18), rnd.range(450, 800), HEAL[Math.floor(rnd.next() * HEAL.length)], rnd.next() < 0.4 ? 2 : 1, 0);
+    });
+  }
+
+  /** Ships at a theft (§15.1): coins rise from the ground around them and fly in. */
+  private drawThefts(ctx: RenderCtx, units: readonly UnitView[], dt: number): void {
+    this.theftMs += dt;
+    if (this.theftMs < THEFT_MS) return;
+    this.theftMs %= THEFT_MS;
+    const rnd = this.rand;
+    this.about(ctx, units, UF.CHANNELING, (x, y, lift) => {
+      const a = rnd.next() * Math.PI * 2;
+      const r = rnd.range(COIN_R / 2, COIN_R);
+      const dx = Math.cos(a) * r;
+      const dy = Math.sin(a) * r;
+      const s = COIN_MS / 1000;
+      this.particles.spawn(x + dx, y + dy, -dx / s, (-dy - lift) / s, COIN_MS, GOLD[Math.floor(rnd.next() * GOLD.length)], rnd.next() < 0.5 ? 2 : 1, 0);
+    });
+  }
+
+  /** Every unit in view with this flag: where it stands, how high it flies and half its width (px). */
+  private about(ctx: RenderCtx, units: readonly UnitView[], flag: number, spawn: (x: number, y: number, lift: number, half: number) => void): void {
     const { cull: c } = ctx;
     const p = this.pos;
-    const rnd = this.rand;
     for (const u of units) {
-      if ((u.flags & UF.MENDING) === 0 || !ctx.client.interpolatedPos(u.id, ctx.now, p)) continue;
+      if ((u.flags & flag) === 0 || !ctx.client.interpolatedPos(u.id, ctx.now, p)) continue;
       if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 16) continue;
       if (this.particles.n > this.particles.capacity / 2) return;
       const a = ctx.art.unit(u.def);
-      const lift = a?.air ? a.altitude : 0;
-      const half = a ? (a.bx1 - a.bx0) / 2 : 4;
-      this.particles.spawn(p.x + rnd.range(-half, half), p.y - lift + rnd.range(-half, half) / 2, 0, -rnd.range(10, 18), rnd.range(450, 800), HEAL[Math.floor(rnd.next() * HEAL.length)], rnd.next() < 0.4 ? 2 : 1, 0);
+      spawn(p.x, p.y, a?.air ? a.altitude : 0, a ? (a.bx1 - a.bx0) / 2 : 4);
     }
   }
 
@@ -1046,6 +1103,7 @@ export class EffectsLayer {
     if (snap) {
       this.drawThrusters(ctx, snap.structures, dt);
       this.drawMending(ctx, snap.units, dt);
+      this.drawThefts(ctx, snap.units, dt);
     }
 
     // Scorches (fading by dither levels).

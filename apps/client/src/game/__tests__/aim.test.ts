@@ -27,6 +27,7 @@ import {
   relaunchBlockedView,
   relaunchLandsIn,
   scramblerTargets,
+  signatureMark,
   sweepBlocked,
   type AimTarget,
   type AimWorld,
@@ -367,6 +368,21 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(mine(27, 20)).toMatchObject({ ok: false, reason: 'TOO FAR FROM YOUR SHIP', target: 105 });
     expect(mine(20, 24)).toMatchObject({ ok: false, reason: 'IT HAS A MINE ALREADY' });
     expect(mine(20, 20)).toMatchObject({ ok: false, reason: 'NO ENEMY VEHICLE HERE' });
+  });
+
+  it('knows what Smash & Grab would take from where the ship is, as long as it could', () => {
+    const cart = unit(104, 1, 'harvester', 21, 20);
+    const refinery = struct(60, 1, 'refinery', 22, 19, 3, 3); // 1.5 tiles from the ship
+    const at = (you: Record<string, unknown> = {}, o: WorldOpts = {}) => signatureMark(world({ units: [ship, cart], structures: [refinery], ...o, you: { abilities: { signature: 0, flare: 0 }, channel: null, ...you } as never }));
+    expect(at()).toBe(104);
+    expect(at({}, { units: [ship] })).toBe(60);
+    expect(at({}, { units: [ship], structures: [] })).toBe(0);
+    expect(at({ abilities: { signature: 1, flare: 0 } })).toBe(0);
+    expect(at({ channel: { ability: 'smash_and_grab', id: 60, progress: 10 } })).toBe(0);
+    expect(at({ commanderRespawnTick: 20_100 })).toBe(0);
+    expect(at({}, { phase: 'grace' })).toBe(0);
+    expect(at({}, { alive: [false, true, true] })).toBe(0);
+    expect(at({}, { faction: 'fog_disciples' })).toBe(0); // a Fog Bank goes where you put it
   });
 
   it('is shut while you are out, in the Grace Period if it does harm, and without the ship', () => {

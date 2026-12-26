@@ -23,7 +23,7 @@ import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { heldContraband, selectedUnits, type HeldItem } from '../game/abilities';
 import { selectionActions, type SelAction } from '../game/actions';
-import { inReach, shipBlocked, signatureOf } from '../game/aim';
+import { shipBlocked, signatureMark, signatureOf } from '../game/aim';
 import { cutOff } from '../game/drivers';
 import { flightMode } from '../game/state';
 import { ABILITY_KEYS, HOLD_KEYS, abilityItems, abilityLabel, abilityTooltip, heldTooltip, showAbility, showHeld, type AbilityItem } from './abilities';
@@ -1004,7 +1004,7 @@ export class CommanderBar {
     this.q.disabled = dead || (!!sig && shipBlocked(v, sig) !== '');
     this.e.disabled = dead;
     // Lit while it goes on, and while pressing it would take something: what that is, it picks itself.
-    this.q.active = !!sig && (you.channel?.ability === sig.id || (sig.targeting === 'near' && !this.q.disabled && !you.abilities.signature && inReach(c, sig) > 0));
+    this.q.active = (!!sig && you.channel?.ability === sig.id) || signatureMark(c) > 0;
     this.q.setCooldown(dead ? 0 : cooldownFrac(you.abilities.signature, (sig?.cooldownSec ?? 0) * TICK_RATE));
     this.e.setCooldown(dead ? 0 : cooldownFrac(you.abilities.flare, COMMANDER.flareCooldownSec * TICK_RATE));
     // Badges: seconds left (respawn countdown on Q while the commander is down).

@@ -78,7 +78,8 @@ interface Channel {
 
 /**
  * Cast an ability: checks the unit can act, the cooldown, the target, range and cost, runs the handler, then starts the
- * cooldown and emits an `fx` event named after the ability. One that takes its time only begins here (`channelTick`).
+ * cooldown and emits an `fx` event named after the ability (with its radius). One that takes its time only begins here
+ * (`channelTick`).
  */
 export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?: number, target = 0): boolean {
   if (u.hp <= 0 || u.inside || !canAct(u)) return false;
@@ -139,7 +140,8 @@ function goOff(world: World, u: Unit, a: AbilityDef, px: number, py: number, tar
   if (!h({ world, caster: u, ability: a, x: px, y: py, target })) return false;
   if (cost) spend(world.players[u.owner], cost);
   u.abilityReady[a.id] = world.tick + secToTicks(a.cooldownSec);
-  emit(world, { t: 'fx', id: a.id, x: px, y: py, owner: u.owner });
+  const r = num(a, 'radius', 0);
+  emit(world, { t: 'fx', id: a.id, x: px, y: py, owner: u.owner, ...(r ? { r } : {}) });
   return true;
 }
 

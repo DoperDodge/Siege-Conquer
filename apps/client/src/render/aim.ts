@@ -1,8 +1,10 @@
 // The aim reticle (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch; rules in game/aim.ts), drawn over the fog and on
 // top of the BR markers so it reads anywhere on the map, in native px and palette colours (§19.1):
 //  - point powers: the effect radius as a solid ring over a dotted inner one, a dotted ring closing in on it, four
-//    ticks and a centre cross; the Orbital Strike's blast zone is a dithered red disc; a Cloak Field brackets every
-//    own structure it would hide. White while valid, red while not; a refused click flashes it.
+//    ticks and a centre cross; the Orbital Strike's blast zone is a dithered red disc; whatever it works on there is
+//    bracketed (the structures a Cloak Field would hide, whom a Grapple would catch, the target of a Harpoon). What your
+//    ship throws reaches as far as the dotted circle round it. White while valid, red while not; a refused click
+//    flashes it.
 //  - landings (Core Relaunch, Emergency Thrusters): the Core as a dithered ghost on its 4×4 footprint with closing
 //    corner brackets, a dashed flight path from the Core, and the 30-tile no-landing rings around the enemy Cores
 //    you know of.
@@ -13,7 +15,7 @@ import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius, deniedFlash, knownEnemyCores, type AimState } from '../game/aim';
 import { landingSpotOf } from '../game/status';
-import { RING_TEX_MAX_R, type RenderCtx } from './context';
+import { RING_TEX_MAX_R, boxOf, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
 import { circleOutline, lineRuns } from './shapes';
 import { SpriteLayer } from './sprites';
@@ -28,7 +30,8 @@ export function reticleColors(ok: boolean, flash: boolean, accentOk: number): [n
 }
 
 /** Accent of a power's reticle while valid. */
-export function aimAccent(a: Pick<AimState, 'kind' | 'relic'>): number {
+export function aimAccent(a: Pick<AimState, 'kind' | 'relic' | 'ability'>): number {
+  if (a.ability) return a.ability.hostile ? P.orange : P.mist;
   if (a.kind === 'sweep') return P.skyLight;
   if (a.kind === 'relaunch' || a.relic === 'emergency_thrusters') return P.aquaLight;
   switch (a.relic) {
@@ -71,6 +74,8 @@ export class AimLayer {
   };
   private readonly discs = new Map<number, Texture>();
   private readonly cores: { x: number; y: number }[] = [];
+  private readonly box = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  private readonly at = { x: 0, y: 0 };
 
   get count(): number {
     return this.layer.count;
@@ -83,7 +88,8 @@ export class AimLayer {
     const v = ctx.client.view;
     if (v && ctx.client.info) {
       const st = ctx.st;
-      const a = st.mode === 'aim' && st.aim?.preview.has ? st.aim : null;
+      const aimed = st.mode === 'aim' ? st.aim : null;
+      const a = aimed?.preview.has ? aimed : null;
       const landing = !!a && aimFootprint(a);
       const spot = landingSpotOf(v);
       if (spot) {
@@ -91,8 +97,10 @@ export class AimLayer {
         if (!landing) this.flightPath(ctx, spot.x, spot.y, P.aqua);
         this.coreMark(ctx, spot.tx, spot.ty, P.aqua, P.aquaLight, landing ? FAINT_COVERAGE : PLAN_COVERAGE, !landing);
       }
+      if (aimed && !a) this.drawReach(ctx, aimed, aimAccent(aimed));
       if (a) {
         const [main, accent] = reticleColors(a.preview.ok, deniedFlash(a, ctx.now), aimAccent(a));
+        this.drawReach(ctx, a, accent);
         if (landing) this.drawLanding(ctx, a, main, accent);
         else this.drawPoint(ctx, a, main, accent);
       }
@@ -166,6 +174,14 @@ export class AimLayer {
   }
 
   // ---------------------------------------------------------------------------------------- reticles
+  /** How far your ship throws what it carries. (Units walk to wherever they are sent.) */
+  private drawReach(ctx: RenderCtx, a: AimState, color: number): void {
+    const ship = ctx.client.commander();
+    if (a.kind !== 'contraband' || !a.ability?.range || !ship) return;
+    const p = ctx.client.interpolatedPos(ship.id, ctx.now, this.at);
+    if (p) this.ring(p.x, p.y, a.ability.range * PX_PER_TILE, color, true);
+  }
+
   private drawPoint(ctx: RenderCtx, a: AimState, main: number, accent: number): void {
     const p = a.preview;
     const cx = p.x;
@@ -173,16 +189,9 @@ export class AimLayer {
     const R = Math.max(4, aimRadius(a) * PX_PER_TILE);
     // Blast zone under the Orbital Strike.
     if (a.relic === 'orbital_strike' && p.ok && R <= RING_TEX_MAX_R) this.layer.tex(this.disc(R, P.brightRed), cx - R, cy - R);
-    // What a Cloak Field would hide.
-    if (p.hits.length) {
-      const sv = ctx.client.structures;
-      for (const id of p.hits) {
-        const s = sv.get(id);
-        if (!s) continue;
-        const x0 = s.tx * PX_PER_TILE - 2;
-        const y0 = s.ty * PX_PER_TILE - 2;
-        this.corners(x0, y0, x0 + s.w * PX_PER_TILE + 3, y0 + s.h * PX_PER_TILE + 3, 3, accent);
-      }
+    for (const id of p.hits) {
+      const b = boxOf(ctx, id, this.box);
+      if (b) this.corners(b.x0 - 2, b.y0 - 2, b.x1 + 1, b.y1 + 1, 3, accent);
     }
     this.ring(cx, cy, R, main, false);
     if (R > 6) this.ring(cx, cy, R - 2, accent, true);
