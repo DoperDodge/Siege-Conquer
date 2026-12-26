@@ -138,13 +138,12 @@ export function inTheWay(world: World, owner: number, tx: number, ty: number, w:
   return inside;
 }
 
-/** Off to the nearest free spot: something has gone up where it stood. */
+/** Off to the nearest free spot: something has gone up where it stood. It carries on from there with whatever it was doing. */
 export function stepAside(world: World, u: Unit): void {
   const spot = nearestPassable(world, u.x, u.y, moveClassOf(u), u.owner, 8);
   if (!spot) return;
   u.x = spot.x;
   u.y = spot.y;
-  stopMoving(world, u);
 }
 
 /**

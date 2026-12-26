@@ -217,6 +217,25 @@ describe('Flare & pickups', () => {
     expect(u.abilityReady.flare).toBe(w.tick - 1 + COMMANDER.flareCooldownSec * 20);
   });
 
+  it('Flare (E) goes as far as it reaches when the cursor is further off', () => {
+    const { sim, w, u } = setup();
+    const flare = (dx: number, dy: number) => {
+      delete u.abilityReady.flare;
+      sim.command(0, { t: 'cmdr_ability', slot: 'E', x: u.x + dx * TILE, y: u.y + dy * TILE });
+      const fx = sim.step().find((e) => e.t === 'fx' && e.id === 'flare') as { x: number; y: number };
+      return [(fx.x - u.x) / TILE, (fx.y - u.y) / TILE];
+    };
+    expect(flare(7, -3)).toEqual([7, -3]);
+    expect(flare(20, 0)).toEqual([20, 0]);
+    expect(flare(-30, 0)).toEqual([-20, 0]);
+    const [x, y] = flare(21, 28); // 35 tiles off
+    expect(x).toBeCloseTo(12, 2);
+    expect(y).toBeCloseTo(16, 2);
+    // A length that isn't a whole number doesn't put it a hair out of reach.
+    for (const [dx, dy] of [[17, 13], [-15, 23], [1, 21], [22, -1]]) expect(Math.hypot(...(flare(dx, dy) as [number, number]))).toBeCloseTo(20, 2);
+    expect(w.vision[player(sim).team].revealers!.length).toBeGreaterThan(4);
+  });
+
   it('hovers 2 s over loot; Core Vaults need 5 s and damage restarts the channel', () => {
     const { sim, w, u } = setup();
     const loot = spawnLoot(w, u.x, u.y, 500 * MILLI, {}, 1)!;

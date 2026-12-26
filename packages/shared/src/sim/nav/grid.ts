@@ -488,14 +488,15 @@ export function tileCenterY(nav: NavWorld, i: number): number {
 /**
  * Nearest tile (Chebyshev rings, then Euclidean within the ring) accepted by `ok`, or −1.
  * Ring order and in-ring tie-breaking are fixed → deterministic.
+ * (offX, offY) is where in the first tile the distance is measured from, in sub-units from its middle.
  */
-export function spiralFind(nav: NavWorld, from: number, maxR: number, ok: (i: number) => boolean): number {
+export function spiralFind(nav: NavWorld, from: number, maxR: number, ok: (i: number) => boolean, offX = 0, offY = 0): number {
   const fx = from % nav.w;
   const fy = (from - fx) / nav.w;
   if (ok(from)) return from;
   for (let r = 1; r <= maxR; r++) {
     let best = -1;
-    let bestD = 0x7fffffff;
+    let bestD = Infinity;
     const y0 = fy - r;
     const y1 = fy + r;
     for (let y = y0; y <= y1; y++) {
@@ -505,7 +506,7 @@ export function spiralFind(nav: NavWorld, from: number, maxR: number, ok: (i: nu
       for (let x = fx - r; x <= fx + r; x += step) {
         if (x < 0 || x >= nav.w) continue;
         const i = y * nav.w + x;
-        const d = (x - fx) * (x - fx) + (y - fy) * (y - fy);
+        const d = ((x - fx) * L_SUB_PER_TILE - offX) ** 2 + ((y - fy) * L_SUB_PER_TILE - offY) ** 2;
         if (d < bestD && ok(i)) {
           bestD = d;
           best = i;

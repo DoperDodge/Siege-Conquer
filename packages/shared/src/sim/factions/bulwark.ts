@@ -23,8 +23,8 @@ defineTrait('entrench', {
   },
 });
 
-/** What a Sapper puts up in the field: a row across the way from where it was told to, or a single one. */
-for (const id of ['field_wall', 'field_traps', 'field_mine']) {
+/** What a Sapper or the ship puts up in the field: a row across the way from where it was told to, or a single one. */
+for (const id of ['field_wall', 'field_traps', 'field_mine', 'raise_rampart']) {
   defineAbility(id, ({ world, caster, ability, x, y, from }) => {
     const q = ability.params as { structure: string; count: number };
     const def = factionStructureId(world.players[caster.owner].faction, q.structure);

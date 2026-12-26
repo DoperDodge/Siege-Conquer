@@ -92,7 +92,7 @@ export function nearestPassable(world: World, x: number, y: number, move: MoveCl
   if (move === 'air') return { x: tileCenterX(nav, t0), y: tileCenterY(nav, t0) };
   const layer = getLayer(world, move);
   const tk = teamKeyOf(world, owner);
-  const t = spiralFind(nav, t0, maxR, (i) => openFor(world, nav, layer, i, tk));
+  const t = spiralFind(nav, t0, maxR, (i) => openFor(world, nav, layer, i, tk), x - tileCenterX(nav, t0), y - tileCenterY(nav, t0));
   return t < 0 ? null : { x: tileCenterX(nav, t), y: tileCenterY(nav, t) };
 }
 

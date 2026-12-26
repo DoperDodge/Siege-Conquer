@@ -10,7 +10,7 @@ import { factionDef, structureRole } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
 import type { AbilityDef, MaterialId } from '../../data/types';
 import { HALF_TILE, isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
-import { castAbility, channelTick } from '../abilities';
+import { castAbility, channelTick, withinReach } from '../abilities';
 import { footprintInArea } from '../buildarea';
 import { isMoving, issueMove, stopMoving } from '../nav';
 import { claimContested, grantPickup, isChannelPickup, ownVault } from '../pickups';
@@ -442,12 +442,11 @@ defineCommand('cmdr_ability', (world, pid, cmd) => {
   const p = world.players[pid];
   const u = world.units.get(p.commanderId);
   if (!u || u.hp <= 0) return;
-  if (cmd.slot === 'E') castAbility(world, u, COMMANDER_FLARE, cmd.x, cmd.y, cmd.target ?? 0);
-  else if (cmd.slot === 'Q') {
-    castAbility(world, u, factionDef(p.faction).commander.signature, cmd.x, cmd.y, cmd.target ?? 0);
-    if (u.fx.channel) stopMoving(world, u);
-  }
-  // 'T' payload (T3) lands with the faction/payload work (D-CMDR-6).
+  if (cmd.slot !== 'Q' && cmd.slot !== 'E') return; // T, the payload of T3, is still to come (D-CMDR-6)
+  const a = cmd.slot === 'E' ? COMMANDER_FLARE : factionDef(p.faction).commander.signature;
+  const at = withinReach(u, a, cmd.x ?? u.x, cmd.y ?? u.y);
+  castAbility(world, u, a, at.x, at.y, cmd.target ?? 0);
+  if (cmd.slot === 'Q' && u.fx.channel) stopMoving(world, u);
 });
 
 defineCommand('respawn_at', (world, pid, cmd) => {

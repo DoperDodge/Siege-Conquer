@@ -9,7 +9,7 @@ import { addRebuildGhost, placeBuilt } from '../systems/construction';
 import type { World } from '../types';
 import { addStructure } from '../world';
 import { core, player, rich, run } from './helpers';
-import { FX, FY, TILE, at, dummy, openField, said, unit } from './plunder_helpers';
+import { FX, FY, TILE, at, dummy, openField, said, unit, until } from './plunder_helpers';
 
 describe('a row across the way', () => {
   /** The tiles of a row in the middle of the field for somebody who looks at it along (dx, dy). */
@@ -69,6 +69,7 @@ describe('laying field works', () => {
     expect(copper - p.materials.copper).toBe(18_000);
     // Sold, they bring what any other wall does.
     expect(walls[0].spentMat).toEqual({ copper: 6000 });
+    expect(w.events.flatMap((e) => (e.t === 'fx' && e.id === 'build_done' ? [[e.x, e.y, e.owner]] : []))).toEqual(walls.map((s) => [s.x, s.y, 0]));
   });
 
   it('leaves out what is taken, and asks nothing for it', () => {
@@ -78,7 +79,11 @@ describe('laying field works', () => {
     dummy(w, 'rifleman', 0.5, 2.5);
     dummy(w, 'bastion_colossus', 0.5, 3.5, 0).deployed = true;
     w.map.terrain[(FY + 4) * w.map.width + FX] = T.Cliff;
-    dummy(w, 'gunship', 0.5, 5.5); // (whoever flies is in nobody's way)
+    // Whoever flies is in nobody's way, nor is whoever is on board.
+    dummy(w, 'gunship', 0.5, 5.5);
+    const [lifter, man] = [dummy(w, 'skylifter', 0.5, 6.5), dummy(w, 'rifleman', 0.5, 6.5)];
+    lifter.passengers.push(man.id);
+    man.inside = lifter.id;
     const { copper } = p.materials;
     expect(layWorks(w, 0, 'copper_wall', tiles(7))).toBe(true);
     expect(laid(w)).toEqual([5, 6]);
@@ -86,12 +91,25 @@ describe('laying field works', () => {
     expect(told(w)).toEqual([]);
   });
 
-  it('makes room among its own', () => {
+  it('makes room among its own: they are right beside it then, on the side they were closer to', () => {
     const { w } = setup();
-    const u = unit(w, 'rifleman', 0, 0.5, 0.5);
-    layWorks(w, 0, 'copper_wall', tiles(3));
-    expect(laid(w)).toEqual([0, 1, 2]);
-    expect(at(u)[0] < 0 || at(u)[0] > 1 || at(u)[1] < 0).toBe(true);
+    const row = tiles(5).map(([x, y]): [number, number] => [x, y - 2]);
+    const [left, right] = [unit(w, 'rifleman', 0, 0.3, 0.5), unit(w, 'battle_tank', 0, 0.8, 1.4)];
+    layWorks(w, 0, 'copper_wall', [2, 1, 3, 0, 4].map((i) => row[i]));
+    expect(laid(w).sort((a, b) => a - b)).toEqual([-2, -1, 0, 1, 2]);
+    expect([at(left), at(right)]).toEqual([[-0.5, 0.5], [1.5, 1.5]]);
+  });
+
+  it.each(['move', 'attack-move', 'patrol'])('whoever makes room carries on with what it was told to do: %s', (order) => {
+    const { sim, w } = setup();
+    const u = unit(w, 'rifleman', 0, -2);
+    const there = { units: [u.id], x: (FX + 9) * TILE, y: FY * TILE };
+    sim.command(0, order === 'patrol' ? { t: 'patrol', ...there } : { t: 'move', ...there, attackMove: order === 'attack-move' });
+    while (at(u)[0] < 0.3) sim.step();
+    layWorks(w, 0, 'copper_wall', [-1, -2, 0, -3, 1].map((y) => [FX, FY + y]));
+    expect(at(u)[0]).toBe(-0.5);
+    // 9.5 tiles at 1.4 tiles/s, and around the end of the wall.
+    expect(until(sim, () => at(u)[0] > 8.5, 10 * TICK_RATE)).toBeGreaterThan(0);
   });
 
   it('lays as many as can be paid for, from the middle of the row outwards', () => {
@@ -107,14 +125,14 @@ describe('laying field works', () => {
     expect(said(w.events, 'Insufficient materials.')).toBe(true);
   });
 
-  it('says why when there is no room at all', () => {
+  it('says why when there is no room at all: what is wrong with the first of them, where you pointed', () => {
     const { sim, w } = setup();
     placeBuilt(w, 'copper_wall', 1, FX, FY);
     expect(layWorks(w, 0, 'copper_wall', tiles(1))).toBe(false);
     expect(told(w)).toEqual(['placement:Blocked by a structure']);
     sim.step();
     dummy(w, 'rifleman', 0.5, 1.5);
-    expect(layWorks(w, 0, 'copper_wall', [[FX, FY + 1]])).toBe(false);
+    expect(layWorks(w, 0, 'copper_wall', [[FX, FY + 1], [FX, FY]])).toBe(false);
     expect(told(w)).toEqual(['placement:Units in the way']);
   });
 

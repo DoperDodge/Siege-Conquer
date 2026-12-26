@@ -260,12 +260,19 @@ export function distAt(nav: NavWorld, i: number): number {
 }
 
 /**
- * Can a ground unit walk the straight segment (ax,ay)→(bx,by) (sub-units)? Walks every tile the segment
- * touches (grid traversal with exact integer comparisons); exact corner crossings need both side tiles.
+ * Can a ground unit walk the straight segment (ax,ay)→(bx,by) (sub-units)?
  * Tiles costlier than maxCost fail (keeps smoothing from cutting through mud a path avoided), and so do tiles taken
  * up by a parked vehicle.
  */
 export function lineClear(world: World, nav: NavWorld, layer: NavLayer, tk: number, ax: number, ay: number, bx: number, by: number, maxCost: number): boolean {
+  return closedOnLine(world, nav, layer, tk, ax, ay, bx, by, maxCost, true) < 0;
+}
+
+/**
+ * The first tile on that segment that a unit can't walk on, or −1. Walks every tile the segment touches (grid traversal
+ * with exact integer comparisons); exact corner crossings need both side tiles. Its first tile doesn't count.
+ */
+export function closedOnLine(world: World, nav: NavWorld, layer: NavLayer, tk: number, ax: number, ay: number, bx: number, by: number, maxCost: number, parked: boolean): number {
   let tx = Math.floor(ax / L_SUB_PER_TILE);
   let ty = Math.floor(ay / L_SUB_PER_TILE);
   const ex = Math.floor(bx / L_SUB_PER_TILE);
@@ -292,19 +299,20 @@ export function lineClear(world: World, nav: NavWorld, layer: NavLayer, tk: numb
       ty += sy;
     } else {
       // Exact corner: both side tiles must be open (no corner cutting).
-      if (!lineTileOk(world, nav, layer, tk, maxCost, tx + sx, ty) || !lineTileOk(world, nav, layer, tk, maxCost, tx, ty + sy)) return false;
+      if (!lineTileOk(world, nav, layer, tk, maxCost, parked, tx + sx, ty)) return ty * nav.w + tx + sx;
+      if (!lineTileOk(world, nav, layer, tk, maxCost, parked, tx, ty + sy)) return (ty + sy) * nav.w + tx;
       tx += sx;
       ty += sy;
     }
-    if (!lineTileOk(world, nav, layer, tk, maxCost, tx, ty)) return false;
+    if (!lineTileOk(world, nav, layer, tk, maxCost, parked, tx, ty)) return ty * nav.w + tx;
   }
-  return true;
+  return -1;
 }
 
-function lineTileOk(world: World, nav: NavWorld, layer: NavLayer, tk: number, maxCost: number, x: number, y: number): boolean {
+function lineTileOk(world: World, nav: NavWorld, layer: NavLayer, tk: number, maxCost: number, parked: boolean, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= nav.w || y >= nav.h) return false;
   const i = y * nav.w + x;
   let c = layer.cost[i];
   if (c !== 0 && tk >= 0 && nav.tflags[i] !== 0 && teamBlocked(world, nav, i, tk)) c = 0;
-  return c !== 0 && c <= maxCost && nav.parkTick[i] !== world.tick;
+  return c !== 0 && c <= maxCost && !(parked && nav.parkTick[i] === world.tick);
 }

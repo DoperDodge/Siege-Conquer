@@ -16,9 +16,9 @@ import { TF_VEIL, openFor, spiralFind, tileCenterX, tileCenterY, tileOfSub } fro
 import { getGraph } from './hpa';
 import type { MoveInfo } from './info';
 import { cancelRequest, crushableWallAt, queueRefine, requestPath } from './planner';
-import { lineClear } from './search';
+import { closedOnLine, lineClear } from './search';
 import { meetsVeil, slideStep } from './slide';
-import type { NavLayer, NavState, NavWorld } from './types';
+import type { HpaGraph, NavLayer, NavState, NavWorld } from './types';
 // Imported constants snapshotted into module locals (hot loops; avoids live-binding getters).
 const L_SUB_PER_TILE = SUB_PER_TILE;
 const L_HALF_TILE = HALF_TILE;
@@ -29,6 +29,7 @@ const L_MAX_REPATHS = MOVEMENT.maxRepaths;
 const L_DETOUR_AFTER = MOVEMENT.detourAfterTicks;
 const L_DETOUR_EVERY = MOVEMENT.detourEveryTicks;
 const L_DETOUR_LOOK = MOVEMENT.detourLookTiles;
+const L_CLOSED_LOOK = MOVEMENT.closedLookTiles;
 const L_SKIP_LOOKAHEAD = SKIP_LOOKAHEAD;
 const L_REFINE_AHEAD = REFINE_AHEAD;
 const L_FLOW_LOOKAHEAD = FLOW_LOOKAHEAD;
@@ -261,14 +262,40 @@ function parkedAhead(world: World, nav: NavWorld, u: Unit, st: NavState, path: n
   return false;
 }
 
+/** Has its way been closed within the next few tiles: on the straight line to where it is heading, or on its path from there on? */
+function closedAhead(world: World, nav: NavWorld, u: Unit, st: NavState, mi: MoveInfo, layer: NavLayer, tk: number): boolean {
+  const path = st.mode === 1 && u.path && u.pathI < u.path.length ? u.path : null;
+  let dx = (path ? tileCenterX(nav, path[u.pathI]) : st.gx) - u.x;
+  let dy = (path ? tileCenterY(nav, path[u.pathI]) : st.gy) - u.y;
+  const look = L_CLOSED_LOOK * L_SUB_PER_TILE;
+  const d2 = dx * dx + dy * dy;
+  const far = d2 > look * look;
+  if (far) {
+    const d = isqrt(d2);
+    dx = Math.trunc((dx * look) / d);
+    dy = Math.trunc((dy * look) / d);
+  }
+  const closed = (i: number): boolean => !(mi.crushesWalls && crushableWallAt(world, u.owner, i));
+  const i = closedOnLine(world, nav, layer, tk, u.x, u.y, u.x + dx, u.y + dy, 0xffff, false);
+  if (i >= 0) return closed(i);
+  if (far || !path) return false;
+  for (let j = u.pathI + 1; j < path.length; j++) {
+    const x = tileCenterX(nav, path[j]) - u.x;
+    const y = tileCenterY(nav, path[j]) - u.y;
+    if (x * x + y * y > look * look) break;
+    if (!openFor(world, nav, layer, path[j], tk)) return closed(path[j]);
+  }
+  return false;
+}
+
 /** Steering target for path mode; returns false if the unit must wait for refinement or for a new path. */
-function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tk: number, tile: number): boolean {
+function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, mi: MoveInfo, layer: NavLayer, tk: number, tile: number, news: boolean): boolean {
   const path = u.path;
   if (!path) {
     st.mode = 0;
     return true;
   }
-  if (tile !== st.lastTile) {
+  if (tile !== st.lastTile || news) {
     st.lastTile = tile;
     const lim = Math.min(path.length, u.pathI + L_SKIP_LOOKAHEAD + 1);
     for (let j = lim - 1; j >= u.pathI; j--) {
@@ -277,6 +304,7 @@ function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
         break;
       }
     }
+    if (closedAhead(world, nav, u, st, mi, layer, tk)) return repath(world, nav, u, st);
     // Somebody has parked on the way since it was planned: drive around them (or, without room for that, on).
     if (world.tick >= st.detourAt && parkedAhead(world, nav, u, st, path)) return detour(world, nav, u, st);
     smoothPath(world, nav, u, layer, tk, path);
@@ -298,9 +326,8 @@ function pathTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
 }
 
 /** Steering target for flow mode; returns false if the unit had to request an individual path. */
-function flowTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tk: number, tile: number): boolean {
+function flowTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tk: number, tile: number, g: HpaGraph, news: boolean): boolean {
   const ff = nav.flows.get(st.flowKey);
-  const g = getGraph(nav, layer);
   if (!ff) return repath(world, nav, u, st);
   if (inFlowGoal(nav, g, ff, tile)) {
     // Final approach (§21.6): straight if visible, else an individual short path.
@@ -312,18 +339,20 @@ function flowTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
     }
     return repath(world, nav, u, st);
   }
-  if (tile !== st.ftFrom || st.ft < 0) {
+  if (tile !== st.ftFrom || st.ft < 0 || news) {
     st.ftFrom = tile;
     chain.length = 0;
     let cur = tile;
+    let nxt = 0;
     for (let i = 0; i < L_FLOW_LOOKAHEAD; i++) {
-      const nxt = flowStep(world, nav, layer, g, ff, cur);
+      nxt = flowStep(world, nav, layer, g, ff, cur);
       if (nxt < 0) break;
       chain.push(nxt);
       cur = nxt;
       if (inFlowGoal(nav, g, ff, nxt)) break;
     }
-    if (chain.length === 0) return repath(world, nav, u, st);
+    // It leads nowhere from here, or only up to what has gone up since it was made.
+    if (chain.length === 0 || (nxt < 0 && ff.graphVersion !== g.version)) return repath(world, nav, u, st);
     st.ft = chain[0];
     for (let i = chain.length - 1; i > 0; i--) {
       const c = chain[i];
@@ -364,8 +393,12 @@ export function moveGround(world: World, nav: NavWorld, u: Unit, st: NavState, m
     return false;
   }
   let ok = true;
-  if (st.mode === 1) ok = pathTarget(world, nav, u, st, layer, tk, tile);
-  else if (st.mode === 2) ok = flowTarget(world, nav, u, st, layer, tk, tile);
+  const g = getGraph(nav, layer);
+  const news = st.seen !== g.version;
+  st.seen = g.version;
+  if (st.mode === 1) ok = pathTarget(world, nav, u, st, mi, layer, tk, tile, news);
+  else if (st.mode === 2) ok = flowTarget(world, nav, u, st, layer, tk, tile, g, news);
+  else if (news && closedAhead(world, nav, u, st, mi, layer, tk)) ok = repath(world, nav, u, st);
   if (!ok) {
     u.vx = 0;
     u.vy = 0;

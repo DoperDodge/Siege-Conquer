@@ -466,6 +466,17 @@ describe('nav: paths', () => {
     expect(nearestPassable(w, sub(35), sub(160), 'wheeled')).not.toBeNull();
   });
 
+  it('finds the free spot closest to the point itself, not to the middle of its tile', () => {
+    const w = arena().world;
+    wallLine(w, 160, 40, 160, 44);
+    const from = (x: number, y: number) => {
+      const p = nearestPassable(w, Math.round((160 + x) * S), Math.round((42 + y) * S), 'foot')!;
+      return [p.x / S - 160.5, p.y / S - 42.5];
+    };
+    expect([from(0.3, 0.5), from(0.7, 0.5)]).toEqual([[-1, 0], [1, 0]]);
+    expect([from(0.3, 0.1), from(0.3, 2.8)]).toEqual([[-1, 0], [0, 3]]);
+  });
+
   it('moves a group with a shared flow field', () => {
     const sim = arena();
     const w = sim.world;
@@ -571,6 +582,61 @@ describe('nav: paths', () => {
     expect(isMoving(u)).toBe(false);
     expect(u.path).toBeNull();
     expect(Math.abs(u.x - x)).toBeLessThan(S);
+  });
+});
+
+describe('nav: a way that gets closed', () => {
+  /** `n` of them on the way east along row 50, as soon as the first is at x = `at`. */
+  const march = (def: string, n: number, at: number) => {
+    const w = arena().world;
+    weaponsFree(w);
+    const us = Array.from({ length: n }, (_, i) => spawnUnit(w, def, 0, sub(150 - Math.floor(i / 3)), sub(49 + (i % 3))));
+    const go = () => us.forEach((u, i) => issueMove(w, u, sub(186 - Math.floor(i / 3)), sub(49 + (i % 3))));
+    go();
+    const front = () => Math.floor(Math.max(...us.map((u) => u.x)) / S);
+    while (front() < at) stepNav(w);
+    /** Five walls in a row across the way, so many tiles in front of the first. */
+    const close = (ahead: number) => wallLine(w, front() + ahead, 48, front() + ahead, 52, 'copper_wall', 1);
+    return { w, us, go, front, close };
+  };
+
+  it.each([['battle_tank', 1, 160, 2], ['battle_tank', 1, 160, 12], ['rifleman', 1, 160, 2], ['gun_buggy', 3, 160, 3], ['battle_tank', 9, 160, 2], ['gun_buggy', 9, 178, 2], ['rifleman', 9, 178, 2]] as const)(
+    'is noticed at once: %s × %i at x = %i, walls %i tiles ahead', (def, n, at, ahead) => {
+      const [late, known] = [false, true].map((told) => {
+        const { w, us, go, close } = march(def, n, at);
+        close(ahead);
+        if (told) for (const u of us) stopMoving(w, u);
+        if (told) go(); // told anew: this way leads round them from the start
+        return runUntilIdle(w, us, 1500);
+      });
+      expect(late).toBeLessThanOrEqual(known + (ahead > 8 ? 20 : 10));
+    });
+
+  it('is no matter to whoever rolls over walls', () => {
+    const [walls, none] = [true, false].map((closed) => {
+      const { w, us, close } = march('titan_walker', 1, 160);
+      if (closed) close(2);
+      for (let t = 1; t < 1500; t++) {
+        stepNav(w);
+        reap(w);
+        if (!isMoving(us[0])) return t;
+      }
+      return 1500;
+    });
+    expect(walls).toBeLessThanOrEqual(none + 5);
+  });
+
+  it('makes nobody look for another who isn\'t near it, or on another', () => {
+    const { w, us, front, close } = march('battle_tank', 1, 155);
+    const { served } = navStats(w);
+    wallLine(w, front() - 2, 48, front() - 2, 52, 'copper_wall', 1); // behind it
+    wallLine(w, front() + 2, 52, front() + 2, 56, 'copper_wall', 1); // beside its way
+    close(14);
+    const x = front() + 14;
+    while (front() < x - 9) stepNav(w);
+    expect(navStats(w).served).toBe(served);
+    runUntilIdle(w, us, 1500);
+    expect(navStats(w).served).toBe(served + 1);
   });
 });
 

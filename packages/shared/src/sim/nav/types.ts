@@ -224,6 +224,8 @@ export interface NavState {
   progTick: number;
   /** Tile the unit was on when it last re-evaluated its steering (smoothing runs on tile change). */
   lastTile: number;
+  /** The graph's version when it last looked whether its way is still open. */
+  seen?: number;
   /** Infantry sub-cell tile chosen on arrival (−1 = none). */
   slotTile: number;
   waitTicks: number;

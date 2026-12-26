@@ -3,7 +3,7 @@
 // their own handlers with defineAbility; an ability without a handler can't be cast (no cooldown spent).
 import { entityIs } from '../data/classes';
 import type { AbilityDef } from '../data/types';
-import { secToTicks, SUB_PER_TILE } from '../math/fixed';
+import { isqrt, secToTicks, SUB_PER_TILE } from '../math/fixed';
 import { canAfford, spend, toMilli } from './resources';
 import { canAct } from './status';
 import { forUnitsInRadius } from './spatial';
@@ -50,6 +50,16 @@ export function abilityStock(a: AbilityDef, full: number, tick: number): { uses:
 /** Ticks until the unit can use this ability again (0 = ready). */
 export function abilityCooldownLeft(world: World, u: Unit, a: AbilityDef): number {
   return abilityStock(a, u.abilityReady[a.id] ?? 0, world.tick).wait;
+}
+
+/** Where something comes down that your ship throws at a spot: there or, out of its reach, as far as it goes in that direction. */
+export function withinReach(from: { x: number; y: number }, a: Pick<AbilityDef, 'range'>, x: number, y: number): { x: number; y: number } {
+  const r = (a.range ?? 0) * SUB_PER_TILE;
+  const [dx, dy] = [x - from.x, y - from.y];
+  const far2 = dx * dx + dy * dy;
+  if (!r || far2 <= r * r) return { x, y };
+  const far = isqrt(far2 - 1) + 1; // rounded up: never a hair too far
+  return { x: from.x + Math.trunc((dx * r) / far), y: from.y + Math.trunc((dy * r) / far) };
 }
 
 /** Is this a unit or building the ability is for (whether or not anyone sees it)? What does harm is for enemies' only. */

@@ -235,12 +235,13 @@ describe('Sapper', () => {
     expect(built('copper_wall')).toEqual([[6, 0], [6, -1], [6, 1]]);
   });
 
-  it('leaves the next spot to somebody who isn\'t on the way to one already', () => {
+  it('leaves the next spot to the closest of those who aren\'t on the way to one already', () => {
     const { sim, w, u, built } = crew();
-    const two = [u.id, unit(w, 'sapper', 0, 0.5, 2.5).id];
-    for (const dy of [-1.5, 1.5]) sim.command(0, { t: 'ability', units: two, ability: 'field_wall', x: (FX + 7) * TILE + 100, y: Math.round((FY + dy) * TILE) });
+    const three = [u, unit(w, 'sapper', 0, 0.5, 2.5), unit(w, 'sapper', 0, -6, 2.5)];
+    for (const dy of [-1.5, 1.5]) sim.command(0, { t: 'ability', units: three.map((s) => s.id), ability: 'field_wall', x: (FX + 7) * TILE + 100, y: Math.round((FY + dy) * TILE) });
     run(sim, 8 * TICK_RATE);
     expect(built('copper_wall').length).toBe(6);
+    expect(three.map((s) => 'field_wall' in s.abilityReady)).toEqual([true, true, false]);
   });
 
   it('needs 6 s before the next row, the walls and the traps each for themselves', () => {
@@ -255,6 +256,11 @@ describe('Sapper', () => {
     expect(built('copper_wall').length).toBe(3);
     use('field_wall', 0.5, 2.4);
     expect(built('copper_wall').length).toBe(6);
+    // (The traps came two ticks after the walls.)
+    use('field_traps', 0.5, -1.4);
+    expect(built('tank_trap').length).toBe(3);
+    use('field_traps', 0.5, -1.4);
+    expect(built('tank_trap').length).toBe(6);
   });
 
   it('is ready at once when there was nothing it could put up', () => {

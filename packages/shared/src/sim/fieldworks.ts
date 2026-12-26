@@ -6,7 +6,7 @@ import { SUB_PER_TILE } from '../math/fixed';
 import { validatePlacement } from './buildarea';
 import { costFor, LACK_VOX, lackFor, spend } from './resources';
 import { buildTicks, inTheWay, placeBuilt, stepAside } from './systems/construction';
-import type { World } from './types';
+import type { Unit, World } from './types';
 import { emit, vox } from './world';
 
 /**
@@ -33,6 +33,7 @@ export function layWorks(world: World, pid: number, defId: string, tiles: readon
   const p = world.players[pid];
   const d = structureDef(defId);
   const cost = costFor(world, p, 'structure', d);
+  const aside: Unit[] = [];
   let laid = false;
   let why: string | undefined;
   for (const [tx, ty] of tiles) {
@@ -45,16 +46,18 @@ export function layWorks(world: World, pid: number, defId: string, tiles: readon
     const lack = lackFor(p, cost);
     if (lack) {
       vox(world, pid, LACK_VOX[lack], 2);
-      return laid;
+      why = undefined;
+      break;
     }
     spend(p, cost);
     const s = placeBuilt(world, defId, pid, tx, ty);
     s.fx.fieldWork = true;
     if (d.flags?.includes('landmine')) s.fx.liveTick = world.tick + buildTicks(world, p, d);
-    for (const u of men) stepAside(world, u);
+    aside.push(...men);
     emit(world, { t: 'fx', id: 'build_done', x: s.x, y: s.y, owner: pid, r: Math.max(s.w, s.h) });
     laid = true;
   }
+  for (const u of aside) stepAside(world, u);
   if (!laid && why) emit(world, { t: 'alert', to: pid, kind: `placement:${why}`, x: 0, y: 0 });
   return laid;
 }
