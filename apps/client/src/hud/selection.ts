@@ -704,12 +704,10 @@ export class SelectionPanel {
     this.abilities.forEach((b, i) => {
       const a = does.find((x) => x.key === ABILITY_KEYS[i]);
       b.setVisible(on && (!!a || !does.length));
-      // Its letter in the corner takes 9 px, so does a badge. Three in the row have room for the letter alone.
-      const tight = !a || b.rect.w < 2 * 9 + 10;
-      b.setHotkey(tight ? '' : ABILITY_KEYS[i]);
       if (!a) {
         b.active = false;
         b.disabled = true;
+        b.setHotkey('');
         b.setBadge('');
         b.setCooldown(0);
         b.setIcon(null);
@@ -717,8 +715,12 @@ export class SelectionPanel {
         return;
       }
       const badge = showAbility(b, a, v, aimed);
-      const label = tight ? a.key : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 11);
-      b.setIcon(label ? null : abilityIcon(a.def.id));
+      // Its letter in the corner takes 9 px, so does a digit. With three in the row the letter is all there is room for:
+      // in the middle, or in its corner beside a number.
+      const tight = b.rect.w < 2 * 9 + 10;
+      const label = tight ? (badge.length < 2 ? a.key : '') : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 11);
+      b.setHotkey(tight && label ? '' : a.key);
+      b.setIcon(tight || label ? null : abilityIcon(a.def.id));
       b.setLabel(label);
     });
   }
@@ -908,7 +910,7 @@ export class CommanderBar {
       icon: sharedIcon('signature'),
       iconScale: s,
       hotkey: 'Q',
-      tap: () => ctx.emit({ t: 'Ability', slot: 'Q', ...(this.sig?.targeting === 'point' ? aimPoint(ctx) : {}) }),
+      tap: () => ctx.emit({ t: 'Ability', slot: 'Q', ...aimPoint(ctx) }),
       tooltip: () => this.sigTooltip(),
     });
     this.e = ctx.button(parent, {

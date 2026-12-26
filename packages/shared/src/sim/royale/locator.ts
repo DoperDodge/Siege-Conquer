@@ -7,7 +7,7 @@
 import { LOCATOR, LOCATOR_FIRST_PULSE_SEC } from '../../data/constants';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import { UPGRADES } from '../../data/structures';
-import { SUB_PER_TILE, dist, secToTicks } from '../../math/fixed';
+import { SUB_PER_TILE, dist, dist2, secToTicks } from '../../math/fixed';
 import type { Rng } from '../../math/prng';
 import { satisfactionOf } from '../grid';
 import { forUnitsInRadius } from '../spatial';
@@ -198,6 +198,14 @@ function warnPinged(world: World, target: number): void {
   emit(world, { t: 'alert', to: target, kind: 'locator', x: 0, y: 0 });
 }
 
+/** Whoever asked: VOX "Enemy located." and a HUD alert that leads to the circle, to the nearest one of several. */
+function tellLocated(world: World, pid: number, fromX: number, fromY: number, found: readonly Ping[]): void {
+  if (!found.length) return;
+  const at = found.reduce((a, g) => (dist2(g.x, g.y, fromX, fromY) < dist2(a.x, a.y, fromX, fromY) ? g : a));
+  vox(world, pid, 'Enemy located.');
+  emit(world, { t: 'alert', to: pid, kind: 'located', x: at.x, y: at.y });
+}
+
 /** One Locator pulse: ping every living enemy core (Jammers: E ×1.5 and a 25% chance to miss it). */
 export function pulse(world: World, p: Player, loc: Structure): void {
   const rng = world.rng.locator;
@@ -208,15 +216,18 @@ export function pulse(world: World, p: Player, loc: Structure): void {
   if (isDataSpire(loc)) mults.push(pct(LOCATOR.dataSpireMult));
   const deepScan = p.upgrades.has('deep_scan');
   const jammers = jammersByOwner(world);
+  const found: Ping[] = [];
   for (const q of world.players) {
     if (!q.alive || !areEnemies(world, p.id, q.id)) continue;
     const core = coreOf(world, q.id);
     if (!core || core.fx.flying) continue; // a Core in flight can't be fixed (§13.8)
     const jam = jammed(jammers, q.id, core);
     if (jam && rng.chance(LOCATOR.jammerSkipPct)) continue;
-    storePing(p, makePing(world, rng, q, core, { kind: 'locator', fromX: loc.x, fromY: loc.y, mults, scanner, deepScan, jammed: jam }));
+    found.push(makePing(world, rng, q, core, { kind: 'locator', fromX: loc.x, fromY: loc.y, mults, scanner, deepScan, jammed: jam }));
+    storePing(p, found.at(-1)!);
     warnPinged(world, q.id);
   }
+  tellLocated(world, p.id, loc.x, loc.y, found);
   emit(world, { t: 'fx', id: 'locator_pulse', x: loc.x, y: loc.y, owner: p.id });
 }
 
@@ -270,10 +281,12 @@ function tipFrom(world: World, pid: number, x: number, y: number): [number, numb
 
 function tip(world: World, pid: number, fromX: number, fromY: number, targets: CoreTarget[], errorPct: number): void {
   const jammers = jammersByOwner(world);
-  for (const t of targets) {
-    storePing(world.players[pid], makePing(world, world.rng.locator, t.q, t.core, { kind: 'intel', fromX, fromY, mults: [errorPct], jammed: jammed(jammers, t.q.id, t.core) }));
-    warnPinged(world, t.q.id);
+  const found = targets.map((t) => makePing(world, world.rng.locator, t.q, t.core, { kind: 'intel', fromX, fromY, mults: [errorPct], jammed: jammed(jammers, t.q.id, t.core) }));
+  for (const g of found) {
+    storePing(world.players[pid], g);
+    warnPinged(world, g.target);
   }
+  tellLocated(world, pid, fromX, fromY, found);
 }
 
 // ------------------------------------------------------------------------------------------ system

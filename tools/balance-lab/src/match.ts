@@ -99,6 +99,17 @@ export function mapIds(): string[] {
   return allMapDefs().map((m) => m.id);
 }
 
+/**
+ * Who sits where in match `i` of a series: the next `n` factions of the list, from its start again at the end. Once that
+ * comes back to where it began it moves on by one seat, so in the long run each faction gets every corner.
+ */
+export function lineup(factions: readonly FactionId[], n: number, i: number): FactionId[] {
+  let round = 1; // matches until the list starts at seat 0 again
+  while ((round * n) % factions.length) round++;
+  const first = i * n + Math.floor(i / round);
+  return Array.from({ length: n }, (_, s) => factions[(first + s) % factions.length]);
+}
+
 export function playMatch(spec: MatchSpec): MatchReport {
   const n = spec.factions.length;
   const sim = new Sim({

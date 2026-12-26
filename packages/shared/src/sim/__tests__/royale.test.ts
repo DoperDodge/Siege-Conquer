@@ -126,6 +126,24 @@ describe('Locator pulses (§6.2)', () => {
     expect(p.pings[0].tick).toBe(w.tick);
   });
 
+  it('tells its owner once a pulse, and leads to the nearest of those it found', () => {
+    const { sim, w } = setup({ factions: ['bulwark', 'voltwrights', 'brood', 'rimebound'] });
+    const loc = locator(w);
+    const events = (n: number) => { const out = []; for (let i = 0; i < n; i++) out.push(...sim.step().filter((e) => (e.t === 'vox' && e.line === 'Enemy located.') || (e.t === 'alert' && e.kind === 'located'))); return out; };
+    expect(events(30 * T)).toEqual([]);
+    const now = events(2);
+    const { pings } = player(sim, 0);
+    expect(pings).toHaveLength(3);
+    const near = [...pings].sort((a, b) => dist(a.x, a.y, loc.x, loc.y) - dist(b.x, b.y, loc.x, loc.y))[0];
+    expect(now).toEqual([
+      expect.objectContaining({ t: 'vox', to: 0 }),
+      { t: 'alert', to: 0, kind: 'located', x: near.x, y: near.y },
+    ]);
+    // A pulse that finds nobody says nothing: here everybody else's Core is in the air.
+    for (const pid of [1, 2, 3]) core(sim, pid).fx.flying = true;
+    expect(events(w.settings.locatorIntervalSec * T)).toEqual([]);
+  });
+
   it('pauses below 50% Grid satisfaction (switched off here) and stops without a Locator', () => {
     const { sim, w } = setup();
     const loc = locator(w);
@@ -245,6 +263,28 @@ describe('Intel and Sweep', () => {
       expect(g.r).toBe(modifiedErrorSub(baseErrorSub(dist(own.x, own.y, c.x, c.y)), [50]));
       expect(coreInside(g, c)).toBe(true);
     }
+  });
+
+  it('an Intel cache says what came of it: an enemy located, or only that it is yours', () => {
+    const { sim, w } = setup();
+    const lines = () => {
+      w.events = [];
+      grantPickup(w, spawnCache(w, 100 * SUB, 100 * SUB, 'intel', w.tick), 0);
+      return w.events.flatMap((e) => (e.t === 'vox' && e.to === 0 ? [e.line] : []));
+    };
+    expect(lines()).toEqual(['Enemy located.']);
+    core(sim, 1).fx.flying = true; // nobody else is left to find
+    expect(lines()).toEqual(['Cache secured.']);
+  });
+
+  it('an Intel cache leads to the nearer of the two', () => {
+    const { w } = setup({ factions: ['bulwark', 'voltwrights', 'brood', 'rimebound'] });
+    w.events = [];
+    intelPings(w, 0, 0, 0);
+    const p = w.players[0];
+    const own = w.structures.get(p.coreId)!;
+    const near = [...p.pings].sort((a, b) => dist(a.x, a.y, own.x, own.y) - dist(b.x, b.y, own.x, own.y))[0];
+    expect(w.events.filter((e) => e.t === 'alert' && e.to === 0)).toEqual([{ t: 'alert', to: 0, kind: 'located', x: near.x, y: near.y }]);
   });
 
   it('Sweep reveals radius 10 with detection at an explored point; 60 s cooldown; needs the upgrade and a Comms Array', () => {

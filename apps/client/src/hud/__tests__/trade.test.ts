@@ -394,9 +394,12 @@ describe('what a Black Market does on the side (§15.1, D-CLIENT-52)', () => {
     expect(shown(s)).not.toContain('trade-smoke_bomb');
     expect(shown(s)).not.toContain('trade-contraband');
     expect(reads(s)).toEqual(expect.arrayContaining(['MATERIALS', 'COPPER 250/1,500']));
-    // Rebuilt: on it goes.
+    const hints = () => reads(s).some((t) => /IS BEING\s+BUILT/.test(t));
+    expect(hints()).toBe(true);
+    // Rebuilt: on it goes, without that.
     market(s, { copper: 250 }, { trade: BLACK });
     expect(shown(s)).toContain('trade-smoke_bomb');
+    expect(hints()).toBe(false);
     s.hud.destroy();
   });
 });

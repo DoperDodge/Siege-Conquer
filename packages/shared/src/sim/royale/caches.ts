@@ -309,8 +309,7 @@ export function resolveCache(world: World, pk: Pickup, pid: number): boolean {
       vox(world, pid, 'Reinforcements have arrived.');
       return true;
     case 'intel':
-      intelPings(world, pid, pk.x, pk.y);
-      vox(world, pid, 'Intel acquired.');
+      if (!intelPings(world, pid, pk.x, pk.y)) vox(world, pid, 'Cache secured.');
       return true;
     default:
       return true;

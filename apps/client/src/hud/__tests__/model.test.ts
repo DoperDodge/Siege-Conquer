@@ -166,6 +166,7 @@ describe('formatting', () => {
 
   it('alerts: labels and jump targets', () => {
     expect(alertText('base_attack')).toBe('BASE UNDER ATTACK');
+    expect(alertText('located')).toBe('ENEMY LOCATED');
     expect(alertText('placement:blocked_by_unit')).toBe("CAN'T BUILD: BLOCKED BY UNIT");
     expect(alertText('weird_kind')).toBe('WEIRD KIND');
     expect(alertHasPos({ x: 0, y: 0 })).toBe(false);

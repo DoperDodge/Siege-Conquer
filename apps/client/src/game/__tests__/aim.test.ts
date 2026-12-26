@@ -322,6 +322,15 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(aimCheck(w, HARPOON, px(30) + 22, px(30), undefined, 5)).toMatchObject({ ok: false, target: 0 });
   });
 
+  it('of two that overlap under the reticle it is the one whose middle is nearer', () => {
+    const two = [unit(104, 1, 'titan_walker', 30, 30), unit(105, 1, 'titan_walker', 31, 30)];
+    for (const units of [two, [...two].reverse()]) {
+      const w = world({ units });
+      expect(aimCheck(w, HARPOON, px(30) + 6, px(30), undefined, 5).target).toBe(104);
+      expect(aimCheck(w, HARPOON, px(30) + 10, px(30), undefined, 5).target).toBe(105);
+    }
+  });
+
   it('a Heist goes for a finished Refinery, market or Core of an enemy, one it remembers too', () => {
     const w = world({
       structures: [
@@ -383,6 +392,16 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(at({}, { phase: 'grace' })).toBe(0);
     expect(at({}, { alive: [false, true, true] })).toBe(0);
     expect(at({}, { faction: 'fog_disciples' })).toBe(0); // a Fog Bank goes where you put it
+  });
+
+  it('of all there is to rob it is the nearest: what is finished, and isn\'t aboard something', () => {
+    const at = (units: UnitView[], structures: StructureView[]) => signatureMark(world({ units: [ship, ...units], structures, you: { abilities: { signature: 0, flare: 0 }, channel: null } as never }));
+    const [near, far] = [struct(60, 1, 'refinery', 21, 19, 3, 3), struct(61, 1, 'exchange', 18, 21, 2, 2)]; // 0.5 and 0.71 tiles from the ship
+    expect([at([], [near, far]), at([], [far, near])]).toEqual([60, 60]);
+    const [cart, van] = [unit(104, 1, 'harvester', 21, 20), unit(105, 1, 'harvester', 21, 21)]; // 1 and 1.41
+    expect([at([cart, van], []), at([van, cart], []), at([cart], [near])]).toEqual([104, 104, 60]);
+    expect(at([], [{ ...near, state: 'building' }, far])).toBe(61);
+    expect(at([{ ...cart, flags: UF.INSIDE }, van], [])).toBe(105);
   });
 
   it('is shut while you are out, in the Grace Period if it does harm, and without the ship', () => {
@@ -707,6 +726,33 @@ describe('controller: abilities of units (§17.1 Z / X / C, D-CLIENT-51)', () =>
     expect(f.st.menuOpen).toBe(false);
   });
 
+  it('touch: its button again uses it where the reticle is', () => {
+    const f = sortie('phone');
+    f.emit({ t: 'Ability', slot: 'Z' });
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(sent(f)).toMatchObject([{ t: 'ability', units: [JACK, MATE], ability: 'harpoon', target: PREY }]);
+    expect(f.st.mode).toBe('normal');
+  });
+
+  it('how far beside it counts for the hand: the same on a screen with finer pixels', () => {
+    for (const [dpr, hits] of [[1, 0], [2, 1]]) {
+      const f = sortie();
+      f.st.screen.dpr = dpr;
+      f.key('Z', 21.8, 12); // 21 px beside its edge
+      expect(sent(f).length, `${dpr}`).toBe(hits);
+    }
+  });
+
+  it('somebody else\'s unit that you look at takes no orders from you', () => {
+    const f = sortie();
+    f.push((v) => v.units.push(unit(120, 1, 'scrapjack', 18, 12, UF.HOSTILE)));
+    setSelection(f.st, [120]);
+    f.key('Z', 20, 12);
+    f.emit({ t: 'Ability', slot: 'Z' });
+    expect(sent(f)).toEqual([]);
+    expect(f.st.mode).toBe('normal');
+  });
+
   it('nothing happens while all of them wait; one that is ready is enough', () => {
     const f = sortie();
     const at = f.client.view!.tick + 100;
@@ -746,6 +792,7 @@ describe('controller: abilities of units (§17.1 Z / X / C, D-CLIENT-51)', () =>
     const f = sortie('desktop', [JACK, CUTTER]);
     f.key('Z', 25, 9);
     expect(sent(f)).toEqual([{ t: 'ability', units: [CUTTER], ability: 'heist', x: 25.5 * TILE * 256, y: 9.5 * TILE * 256, target: REFINERY }]);
+    expect(f.st.mode, 'whoever has nothing to do there stays out of it').toBe('normal');
     f.key('Z', 20, 12);
     expect(sent(f).at(-1)).toMatchObject({ ability: 'harpoon', units: [JACK], target: PREY });
     expect(sent(f).length).toBe(2);
@@ -755,6 +802,13 @@ describe('controller: abilities of units (§17.1 Z / X / C, D-CLIENT-51)', () =>
     f.push((v) => (v.you.abilityReady = { [JACK]: { harpoon: v.tick + 100 } }));
     f.key('Z', 16, 20);
     expect(f.st.aim).toMatchObject({ ability: { id: 'heist' }, units: [CUTTER] });
+  });
+
+  it('two that fit there go out together', () => {
+    const f = sortie('desktop', [JACK, KRAKEN]);
+    f.key('Z', 20, 12);
+    expect(sent(f)).toMatchObject([{ ability: 'harpoon', units: [JACK], target: PREY }, { ability: 'grapple', units: [KRAKEN], x: px(20) * 256, y: px(12) * 256 }]);
+    expect(f.st.mode).toBe('normal');
   });
 
   it('says why not before weapons are free', () => {

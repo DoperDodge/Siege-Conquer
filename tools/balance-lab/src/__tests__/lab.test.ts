@@ -1,6 +1,7 @@
 // The balance lab (§25.3): one short headless match, and the sums over many reports.
+import { FACTION_IDS } from '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
-import { mapIds, playMatch, ROYALE_KEYS, type MatchReport, type PlayerReport, type RoyaleKey } from '../match';
+import { lineup, mapIds, playMatch, ROYALE_KEYS, type MatchReport, type PlayerReport, type RoyaleKey } from '../match';
 import { median, printMatch, printSummary, summarize } from '../summary';
 
 const player = (o: Partial<PlayerReport>): PlayerReport => ({
@@ -51,6 +52,17 @@ describe('balance lab', () => {
       expect(p.units.constructor_drone).toBeGreaterThan(0);
     }
     expect(printMatch(r, true)).toContain('cut off at 2:00');
+  });
+
+  it('deals the seats out: everybody plays as often as the others, and in every corner', () => {
+    expect([0, 1, 2].map((i) => lineup(['bulwark', 'plunder'], 4, i).join())).toEqual(['bulwark,plunder,bulwark,plunder', 'plunder,bulwark,plunder,bulwark', 'bulwark,plunder,bulwark,plunder']);
+    for (const [n, of] of [[2, 2], [4, 2], [4, 5], [4, 10], [3, 6], [2, 1]]) {
+      const all = FACTION_IDS.slice(0, of);
+      const seats = new Map<string, number>();
+      for (let i = 0; i < n * of; i++) lineup(all, n, i).forEach((f, s) => seats.set(`${f} ${s}`, (seats.get(`${f} ${s}`) ?? 0) + 1));
+      expect(seats.size, `${of} factions, ${n} seats`).toBe(n * of);
+      expect(new Set(seats.values()), `${of} factions, ${n} seats`).toEqual(new Set([n]));
+    }
   });
 
   it('adds reports up: length, win rates, placements, and curves over the players still alive', () => {

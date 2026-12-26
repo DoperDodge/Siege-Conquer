@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util';
 import { FACTION_IDS, type FactionId } from '@fallpoint/shared';
 import { BOT_LEVELS, type BotLevel } from '@fallpoint/shared/data/ai';
 import type { GameMode } from '@fallpoint/shared/sim/settings';
-import { mapIds, playMatch, type MatchReport, type MatchSpec } from './match';
+import { lineup, mapIds, playMatch, type MatchReport, type MatchSpec } from './match';
 import { printMatch, printSummary, summarize } from './summary';
 
 const HELP = `Balance lab: headless bot matches.
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
     seed: first + i,
     mode: v.mode as GameMode,
     // Seats rotate, so no faction or level always gets the same corner.
-    factions: Array.from({ length: n }, (_, s) => factions[(s + i * n) % factions.length]),
+    factions: lineup(factions, n, i),
     levels: Array.from({ length: n }, (_, s) => levels[(s + i) % levels.length]),
     maxMin: Number(v.max),
     drop: v.drop,

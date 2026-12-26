@@ -79,6 +79,11 @@ describe('smoke clouds', () => {
     const cover = p.count() / (Math.PI * R * R);
     expect(cover).toBeGreaterThan(0.5);
     expect(cover).toBeLessThan(0.85);
+    // It never stands still.
+    const before = new Map(p.px);
+    f.frame(200);
+    const after = look(f, g).clouds.px;
+    expect([...after].filter(([k, c]) => before.get(k) !== c).length).toBeGreaterThan(200);
     g.destroy();
   });
 
@@ -183,6 +188,11 @@ describe('ropes', () => {
     };
     return { f, g, step };
   }
+  /** Somebody else at tile (tx, ty): the rope isn't theirs. */
+  const bystander = (v: ViewSnapshot, id: number, owner: number, tx: number, ty: number, flags = 0) => {
+    const u = unit(v, id, owner, tx, ty);
+    v.units = [{ ...u, flags: u.flags | flags }, ...v.units.filter((x) => x.id !== id)];
+  };
   /** Columns of the way between the two that have something on it. */
   const taut = (p: Painted, x0: number, x1: number) => {
     let n = 0;
@@ -217,6 +227,85 @@ describe('ropes', () => {
       let q = p;
       for (let k = 0; k < 12; k++) q = step(26);
       expect(q.count(), cut).toBe(0);
+      g.destroy();
+    }
+  });
+
+  it('has a hook at its end; between two who touch there is no room for any', () => {
+    const { g, step } = hooked();
+    step(26);
+    step(26, true);
+    for (let k = 1; k <= 4; k++) step(26 - k);
+    const p = step(21.5);
+    const b = p.box()!;
+    // The line is two pixels high with its shadow, the hook five, all of it at the far end.
+    const high = (x0: number, x1: number) => {
+      let n = 0;
+      for (let y = b.y0; y <= b.y1; y++) if (p.within(x0, y, x1, y)) n++;
+      return n;
+    };
+    expect([high(b.x0, b.x1 - 6), high(b.x1 - 4, b.x1)]).toEqual([2, 5]);
+    // Still being pulled, but the last half tile is all hook.
+    for (const tx of [21.2, 20.9, 20.7, 20.6, 20.5, 20.4]) step(tx);
+    expect([step(20.3).count(), g['ropes'].length]).toEqual([0, 1]);
+    g.destroy();
+  });
+
+  it('holds on to the one it was shot at, whoever else is about', () => {
+    const f = renderSetup(lib);
+    const g = new Gadgets();
+    const step = (tx: number, event = false) => {
+      f.push((v) => {
+        v.units = v.units.filter((u) => u.id !== PULLER && u.id !== PULLED);
+        v.units.push(unit(v, PULLER, 1, 20, 20), unit(v, PULLED, 0, tx, 20));
+        bystander(v, 82, 0, 26, 20, UF.INSIDE); // aboard something, and still listed where it got in
+        bystander(v, 83, 1, 26, 20.2); // a comrade of the puller's
+        if (event) v.events = [{ ...fx('hook', 0, 0, 1), x: px(20) * 256, y: px(20) * 256, x2: px(26) * 256 + 200, y2: px(20) * 256 } as ViewEvent];
+      });
+      return look(f, g).world;
+    };
+    step(26);
+    step(26, true);
+    let p = step(26);
+    for (let k = 1; k <= 14; k++) p = step(26 - k * 0.2);
+    expect(taut(p, px(20) + 8, px(23.2) - 4)).toBeGreaterThan(0.95);
+    expect(p.within(px(24.4), 0, px(40), 700)).toBe(0);
+    g.destroy();
+  });
+
+  it('where it goes into the fog it ends, though somebody walks about there', () => {
+    for (const cut of ['from', 'to'] as const) {
+      const { f, g } = hooked({ cut });
+      const [end, side] = cut === 'to' ? [26, 0] : [20, 1];
+      const step = (dy: number, event = false) => {
+        f.push((v) => {
+          v.units = v.units.filter((u) => u.id !== PULLER && u.id !== PULLED);
+          v.units.push(cut === 'to' ? unit(v, PULLER, 1, 20, 20) : unit(v, PULLED, 0, 26, 20));
+          bystander(v, 84, side, end, 20 + dy);
+          if (event) v.events = [{ ...fx('hook', 0, 0, 1), x: px(20) * 256, y: px(20) * 256, x2: px(26) * 256, y2: px(20) * 256, cut } as ViewEvent];
+        });
+        return look(f, g).world;
+      };
+      step(0);
+      step(0, true);
+      for (const dy of [2, 4, 6]) step(dy);
+      const p = step(8); // after 200 ms: gone by now it would be too quick to be seen
+      expect(taut(p, px(20) + 8, px(26) - 8), cut).toBeGreaterThan(0.95);
+      expect(p.box()!.y1, cut).toBeLessThan(px(20) + 8);
+      g.destroy();
+    }
+  });
+
+  it('is gone with either of them, for good', () => {
+    for (const gone of [PULLER, PULLED]) {
+      const { f, g, step } = hooked();
+      step(26);
+      step(26, true);
+      expect(step(25).count()).toBeGreaterThan(0);
+      f.push((v) => (v.units = v.units.filter((u) => u.id !== gone)));
+      expect(look(f, g).world.count(), `${gone}`).toBe(0);
+      expect(step(24).count(), `${gone}`).toBe(0);
+      expect(g['ropes']).toHaveLength(0);
       g.destroy();
     }
   });
@@ -263,6 +352,22 @@ describe('sticky mines', () => {
     expect(sec(0)).toBeLessThanOrEqual(2);
     expect(sec(3)).toBeGreaterThan(sec(0));
     expect(sec(4)).toBeGreaterThan(sec(3));
+  });
+
+  it('sit in the middle of what they are stuck on; aboard something they aren\'t seen', () => {
+    const f = renderSetup(lib);
+    const g = new Gadgets();
+    const mine = (id: number, more = 0) => f.push((v) => v.units.forEach((u) => (u.flags = u.id === id ? u.flags | UF.MINED | more : u.flags & ~UF.MINED)));
+    for (const id of [HARVESTER, COMMANDER]) {
+      mine(id);
+      const b = look(f, g).world.box()!;
+      const m = f.rc.marks.find(id)!;
+      expect(Math.abs(b.x0 + b.x1 - (m.x0 + m.x1)), `${id}`).toBeLessThanOrEqual(3);
+      expect(Math.abs(b.y0 + b.y1 - (m.y0 + m.y1)), `${id}`).toBeLessThanOrEqual(5);
+    }
+    mine(HARVESTER, UF.INSIDE);
+    expect(look(f, g).world.count()).toBe(0);
+    g.destroy();
   });
 
   it('are gone from a vehicle that has none, and start slowly on the next one', () => {

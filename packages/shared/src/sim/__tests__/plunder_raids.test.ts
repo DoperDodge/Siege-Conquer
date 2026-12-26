@@ -543,6 +543,13 @@ describe('contraband', () => {
       for (const pid of [1, 2, 3]) expect(said(s.events, 'Locator sweep detected.', pid), `${pid}`).toBe(pid === ping.target);
     });
 
+    it('says so, and leads to the spot; who paid hears it, the others don\'t', () => {
+      const s = tip();
+      expect(said(s.events, 'Enemy located.', 0)).toBe(true);
+      expect(s.events.filter((e) => e.t === 'alert' && e.kind === 'located')).toEqual([{ t: 'alert', to: 0, kind: 'located', x: s.pings[0].x, y: s.pings[0].y }]);
+      for (const pid of [1, 2, 3]) expect(said(s.events, 'Enemy located.', pid), `${pid}`).toBe(false);
+    });
+
     it('picks any of them, but only among those still in the match whose Core you can\'t see', () => {
       const names = (prepare?: (s: ReturnType<typeof smuggler>) => void) => {
         const out = new Set<number>();

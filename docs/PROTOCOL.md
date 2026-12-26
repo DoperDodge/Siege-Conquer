@@ -252,7 +252,7 @@ The battle-royale messages map like this:
 
 | Plan message | Where it travels |
 |---|---|
-| `LOCATOR_PULSE` | `you.pings` (your pings only: target, center, radius, tick, kind, Deep Scan bucket), `you.locatorNextTick`, `you.locatorPaused`; the pinged player gets a `locator` alert and the VOX line |
+| `LOCATOR_PULSE` | `you.pings` (your pings only: target, center, radius, tick, kind, Deep Scan bucket), `you.locatorNextTick`, `you.locatorPaused`; whoever asked gets one `located` alert at the middle of the nearest circle (D-BR-35); the pinged player gets a `locator` alert and the VOX line |
 | `CACHE_ANNOUNCE` | the cache pickups themselves (`beacon` = visible to everyone through fog, `landTick` = touchdown), a `cache` alert per player and the VOX line |
 | `EXPOSURE` | header `exposure`, the `EXPOSURE` banner and the `exposure` fx; the 60 s warning is an `exposure` alert |
 | Most Wanted | `players[].wanted` (3 min bounty window), the `MOST WANTED` banner and a `most_wanted` kill-feed entry; the 15 s reveal arrives as ordinary vision of the core |

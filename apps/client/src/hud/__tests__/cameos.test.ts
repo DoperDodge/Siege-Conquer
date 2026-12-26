@@ -3,9 +3,11 @@
 import type { BuildableView, QueueView } from '@fallpoint/shared/net/index';
 import type { Container } from 'pixi.js';
 import { describe, expect, it } from 'vitest';
-import type { CameoGrid } from '../cameos';
+import { PLAYER_RAMPS } from '@fallpoint/shared/data/palette';
+import { CameoCell, type CameoGrid } from '../cameos';
 import { cellRect, overlaps, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';
-import { SCREENS, setup, texts, view, type Setup } from './helpers';
+import { emptyCameo } from '../model';
+import { SCREENS, b as buildable, setup, texts, view, type Setup } from './helpers';
 
 const FINGER = { pointerType: 'touch' };
 const PENCIL = { pointerType: 'pen' };
@@ -91,9 +93,9 @@ describe('units queued by mistake come out again (D-CLIENT-55)', () => {
     return { x: (r.x - g.ox) / g.scale, y: (r.y - g.oy) / g.scale, w: r.width / g.scale, h: r.height / g.scale };
   }
   const minus = (s: Setup) => part(s, 'less');
-  const picture = (s: Setup): Rect => {
+  const picture = (s: Setup, i = 0): Rect => {
     const l = s.hud.layout as DesktopLayout | PhoneLayout;
-    return cellRect(l.kind === 'phone' ? l.grid : l.sidebar.grid, 0, 0)!;
+    return cellRect(l.kind === 'phone' ? l.grid : l.sidebar.grid, i, 0)!;
   };
   /** The left half of it, clear of the minus. */
   const beside = (s: Setup): Rect => ({ ...picture(s), w: 28 });
@@ -169,10 +171,71 @@ describe('units queued by mistake come out again (D-CLIENT-55)', () => {
         queue(s, n);
         wait(s, 150);
       }
-      // One tap too many doesn't start it all over.
+      // One tap too many doesn't start it all over, however long it is.
       expect(tap(s, m)).toEqual([]);
+      wait(s, 150);
+      expect(does(s, () => held(s, m, 600, FINGER))).toEqual([]);
       wait(s, 1000);
       expect(tap(s, m)).toEqual([ONE_MORE]);
+    }
+  });
+
+  it('and so they do after a finger was held there', () => {
+    for (const screen of TOUCH) {
+      const s = open(screen);
+      queue(s, 4);
+      const m = minus(s)!;
+      wait(s, 1000);
+      expect(does(s, () => held(s, m, 600, FINGER))).toEqual([less(4)]);
+      queue(s, 0);
+      wait(s, 150);
+      expect(tap(s, m), 'all are out').toEqual([]);
+      wait(s, 1000);
+      if (screen[0] !== 'phone') continue; // there a held finger reads about the unit
+      expect(does(s, () => held(s, m, 600, FINGER))).toEqual([{ ...ONE_MORE, count: 5 }]);
+      queue(s, 5);
+      wait(s, 150);
+      expect(tap(s, m), 'and one on top').toEqual([ONE_MORE]);
+    }
+  });
+
+  it('the picture beside it is another matter', () => {
+    for (const screen of TOUCH) {
+      const s = open(screen);
+      const v = view(s.client.view!.tick + 1);
+      v.you.buildables.find((x) => x.id === 'rifleman')!.queued = 3;
+      v.you.queues[0].items = [{ def: 'rifleman', count: 3, progress: 0 }];
+      v.you.buildables.push(buildable('engineer', 'unit', 'INF'));
+      s.t.views.emit(v);
+      s.frame();
+      const [p, q] = [picture(s), picture(s, 1)];
+      expect(q.y).toBe(p.y);
+      expect(tap(s, { x: p.x + p.w - 2, y: p.y + 20, w: 0, h: 0 })).toEqual([less(1)]);
+      wait(s, 100);
+      expect(tap(s, { x: q.x + 3, y: q.y + 20, w: 0, h: 0 })).toEqual([{ t: 'Build', id: 'engineer', count: 1 }]);
+    }
+  });
+
+  it('plans of a building that wait for the ship have none: those are taken back on the map', () => {
+    for (const screen of TOUCH) {
+      const s = open(screen);
+      s.client.intents.emit({ t: 'SidebarTab', tab: 'CMD' });
+      const v = view(s.client.view!.tick + 1);
+      v.you.buildables.find((x) => x.id === 'barracks')!.queued = 3;
+      s.t.views.emit(v);
+      s.frame();
+      expect(minus(s)).toBeNull();
+      const p = picture(s);
+      expect(tap(s, { x: p.x + 40, y: p.y + 8, w: 14, h: 16 })).toEqual([{ t: 'Build', id: 'barracks' }]);
+    }
+  });
+
+  it('a picture shows it as soon as it has one', () => {
+    const c = new CameoCell();
+    c.setDef('rifleman', 'Rifleman', PLAYER_RAMPS[0]);
+    for (const on of [false, true, false]) {
+      c.apply(emptyCameo(), false, false, on);
+      expect(c['less'].visible).toBe(on);
     }
   });
 

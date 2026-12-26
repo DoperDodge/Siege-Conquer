@@ -1,17 +1,22 @@
 // The buttons for what your ship and your units can do (§15.1, §18.7; D-CLIENT-51): contraband, the signature, Z / X / C
 // on the selection panel and on the phone's command card.
-import { registerFaction, unitDef } from '@fallpoint/shared';
+import { TICK_RATE, registerFaction, unitDef } from '@fallpoint/shared';
 import { UF, type PrivateState, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { setSelection } from '../../game/state';
 import { contains, overlaps, type DesktopLayout, type PhoneLayout } from '../layout';
 import { alertText } from '../model';
+import { WIPE_STEPS } from '../textures';
 import { SCREENS, button, hold, press, region, says, setup, struct, texts, tip, unit, view, type Setup } from './helpers';
 
-// Somebody with two things to do: nobody has yet.
+// Somebody with two things to do, and with three: nobody has yet.
+const [HARPOON, GRAPPLE] = [unitDef('scrapjack').abilities[0], unitDef('kraken').abilities[0]];
 registerFaction({
   faction: 'plunder',
-  units: [{ ...unitDef('scrapjack'), id: 'htest_two', abilities: [unitDef('scrapjack').abilities[0], { ...unitDef('kraken').abilities[0], hotkeySlot: 'X' }] }],
+  units: [
+    { ...unitDef('scrapjack'), id: 'htest_two', abilities: [HARPOON, { ...GRAPPLE, hotkeySlot: 'X' }] },
+    { ...unitDef('scrapjack'), id: 'htest_three', abilities: [HARPOON, { ...GRAPPLE, hotkeySlot: 'X' }, { ...HARPOON, id: 'htest_third', hotkeySlot: 'C' }] },
+  ],
 });
 
 /** The next snapshot, changed by `edit`. */
@@ -317,13 +322,51 @@ describe('Z, X and C on the selection panel (§18.7)', () => {
     two(0, 200);
     expect([reads(s, 'ability-Z'), wiped(s, 'ability-Z')]).toEqual([['HARPOON', 'Z', '1'], false]);
     expect(tip(s, 'ability-Z')).toContain('1 OF 2 READY');
-    two(202, 102);
-    expect([reads(s, 'ability-Z'), wiped(s, 'ability-Z')]).toEqual([['Z', '5'], true]);
+    two(202, 113);
+    expect([reads(s, 'ability-Z'), wiped(s, 'ability-Z')]).toEqual([['Z', '6'], true]); // 5.5 s
     expect(button(s, 'ability-Z')['icon']!.visible).toBe(true);
-    expect(tip(s, 'ability-Z')).toContain('READY IN 0:05');
+    expect(tip(s, 'ability-Z')).toContain('READY IN 0:06');
     // A dozen of them: the number takes the name's room.
     squad(s, Array.from({ length: 12 }, () => 'scrapjack'));
     expect(reads(s, 'ability-Z')).toEqual(['Z', '12']);
+  });
+
+  it('the wipe goes round once in the ability\'s own cooldown', () => {
+    const s = setup();
+    const at = (left: number) => {
+      const t = s.client.view!.tick;
+      squad(s, ['scrapjack'], { abilityReady: { 20: { harpoon: t + 1 + left } } });
+      return button(s, 'ability-Z')['cooldownStep'];
+    };
+    const all = unitDef('scrapjack').abilities[0].cooldownSec * TICK_RATE;
+    expect([at(all), at(all * 0.75), at(all / 2), at(all / 4)]).toEqual([0, WIPE_STEPS * 0.25, WIPE_STEPS / 2, WIPE_STEPS * 0.75]);
+  });
+
+  it('whoever was selected before, only what these can do is there', () => {
+    const s = setup();
+    const KEYS = ['ability-Z', 'ability-X', 'ability-C'];
+    squad(s, ['rifleman']);
+    expect([on(s, KEYS), KEYS.map((k) => button(s, k).disabled)]).toEqual([KEYS, [true, true, true]]);
+    squad(s, ['scrapjack']);
+    expect(on(s, KEYS)).toEqual(['ability-Z']);
+    const t = s.client.view!.tick + 1;
+    squad(s, ['htest_two', 'htest_two'], { abilityReady: { 20: { harpoon: t + 100 }, 21: { harpoon: t + 100 } } });
+    expect([on(s, KEYS), reads(s, 'ability-Z'), wiped(s, 'ability-Z')]).toEqual([['ability-Z', 'ability-X'], ['Z', '5'], true]);
+    squad(s, ['rifleman']);
+    expect(KEYS.map((k) => [reads(s, k), wiped(s, k), !!button(s, k)['icon']?.visible])).toEqual([[['Z'], false, false], [['X'], false, false], [['C'], false, false]]);
+  });
+
+  it('three have room for their letters, and for how many are ready', () => {
+    const s = setup();
+    const KEYS = ['ability-Z', 'ability-X', 'ability-C'];
+    squad(s, ['htest_three']);
+    expect(KEYS.map((k) => [reads(s, k), button(s, k)['icon']!.visible])).toEqual([[['Z'], false], [['X'], false], [['C'], false]]);
+    squad(s, Array.from({ length: 12 }, () => 'htest_three'));
+    for (const k of KEYS) {
+      expect([reads(s, k).sort(), button(s, k)['icon']!.visible]).toEqual([['12', k.at(-1)], false]);
+      const [a, b] = texts(s, button(s, k).view);
+      expect(overlaps(a.r, b.r), k).toBe(false);
+    }
   });
 
   it('the one that somebody could use now comes first', () => {
