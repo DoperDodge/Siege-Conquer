@@ -1,9 +1,10 @@
 // How a bot grows after its opening (§24 Build), what it pays for it, and what troops and turrets are worth in a fight (§24 Army).
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
-import { structureDef, unitDef } from '../../data/registry';
+import { factionStructureId, structureDef, unitDef } from '../../data/registry';
+import type { FactionId } from '../../data/types';
 import { MILLI, TICK_RATE } from '../../math/fixed';
-import { PLAIN, benchCommander, core, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, core, madeUp, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure } from '../../sim/types';
 import { removeStructure } from '../../sim/world';
@@ -44,14 +45,14 @@ describe('billFor', () => {
 
 describe('growing', () => {
   /** A bot 8 minutes into a match with its opening and the first steps of the growth list standing, and `income` $ a second. */
-  function settled(income: number, level: BotLevel = 'normal') {
-    const { sim, bot } = botSim(level, 0, { factions: [PLAIN, PLAIN] });
+  function settled(income: number, level: BotLevel = 'normal', faction: FactionId = PLAIN) {
+    const { sim, bot } = botSim(level, 0, { factions: [faction, PLAIN] });
     const w = sim.world;
     weaponsFree(w);
     benchCommander(w, 0);
     w.touchdownTick = w.tick - 8 * 60 * T;
     const c = core(sim, 0);
-    const at = (def: string, dx: number, dy: number) => wire(w, placeBuilt(w, def, 0, c.tx + dx, c.ty + dy));
+    const at = (def: string, dx: number, dy: number) => wire(w, placeBuilt(w, factionStructureId(faction, def), 0, c.tx + dx, c.ty + dy));
     at('refinery', -8, -4);
     at('refinery', -8, 2);
     at('barracks', 8, -5);
@@ -78,7 +79,17 @@ describe('growing', () => {
       }
     };
     const has = (def: string): Structure | undefined => [...w.structures.values()].find((s) => s.owner === 0 && s.def === def);
-    return { sim, bot: peek(bot), w, play, has };
+    return { sim, bot: peek(bot), w, play, has, at };
+  }
+
+  /** The same bot a little later: the Tech Lab stands, the Core is at tier 2, and `cash` $ are in the Bank. */
+  function teched(cash: number, faction: FactionId = PLAIN) {
+    const s = settled(0, 'normal', faction);
+    s.at('tech_lab', 11, 9);
+    const p = player(s.sim);
+    p.coreTier = 2;
+    p.cash = cash * MILLI;
+    return s;
   }
 
   it('puts a share of its income aside, so that an army that dies as fast as it is built can\'t eat all of it', () => {
@@ -151,6 +162,31 @@ describe('growing', () => {
     play(15);
     expect(count(w, 'spark')).toBe(4);
     expect(bot.fund).toBeGreaterThanOrEqual(3000 * MILLI);
+  });
+
+  it('gets an Advanced Lab once three War Factories stand: the big ones of tier 3 decide matches', () => {
+    const { w, at, play, has } = teched(20_000);
+    at('airpad', 16, 9);
+    play(20);
+    expect(count(w, 'war_factory')).toBe(3);
+    // Its steel, circuits and titanium come off the Exchange.
+    play(25);
+    expect(has('advanced_lab')).toBeDefined();
+  });
+
+  it('builds Airpads only for an army that flies', () => {
+    /** The Airpads it has 25 seconds later, and how many it wants. */
+    const grown = (faction: FactionId) => {
+      const { sim, w, bot, play } = teched(20_000, faction);
+      play(25);
+      expect(count(w, 'war_factory'), faction).toBe(3);
+      const list = bot.growthSteps(w, player(sim)) as { g: { s?: string; n?: number } }[];
+      expect(list.length, faction).toBeGreaterThan(3);
+      return [count(w, 'airpad'), ...list.filter((s) => s.g.s === 'airpad').map((s) => s.g.n)];
+    };
+    expect(grown(PLAIN)).toEqual([1, 2]);
+    expect(grown('plunder')).toEqual([0]);
+    expect(grown(madeUp('xgrounded', { drawbacks: [{ id: 'roster_exclude', params: { ids: 'strike_jet,gunship' } }] }))).toEqual([0]);
   });
 });
 

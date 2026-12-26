@@ -431,8 +431,8 @@ export type BuildStep =
   | { u: string; n?: number }
   | { when: BuildCondition; then: BuildStep[] };
 
-/** Branch conditions (§24 "enemy air seen → Flak"). */
-export type BuildCondition = 'enemy_air_seen' | 'enemy_armor_seen' | 'no_copper_ore' | 'gold_far';
+/** Branch conditions (§24 "enemy air seen → Flak"); `own_aircraft`: its army mix has aircraft that its faction can build. */
+export type BuildCondition = 'enemy_air_seen' | 'enemy_armor_seen' | 'no_copper_ore' | 'gold_far' | 'own_aircraft';
 
 export const BUILD_ORDERS: Record<string, BuildStep[]> = {
   /** M1 standard opening, common units only. */
@@ -475,11 +475,13 @@ export const GROWTH: GrowthStep[] = [
   { s: 'repair_depot', near: 'front' },
   { s: 'tech_lab' },
   { core: 2 },
-  { s: 'airpad' },
+  { s: 'airpad', when: 'own_aircraft' },
   { s: 'war_factory', n: 3 },
+  // The big ones of tier 3 are what ends matches: they get through turrets that eat everything smaller.
+  { s: 'advanced_lab' },
   { s: 'plasma_mortar', n: 1, near: 'front' },
   { s: 'barracks', n: 3 },
-  { s: 'airpad', n: 2 },
+  { s: 'airpad', n: 2, when: 'own_aircraft' },
   { s: 'war_factory', n: 4 },
   { s: 'pulse_laser', n: 2, near: 'front' },
   { s: 'plasma_mortar', n: 2, near: 'front' },
@@ -492,8 +494,12 @@ export const FACTION_BUILD_ORDER: Partial<Record<FactionId, string>> = {};
 
 export type ArmyCategory = 'infantry' | 'vehicles' | 'aircraft';
 
-/** Army composition weights per production category (common ids); what the bot can't build yet doesn't count. */
-export const ARMY_MIX: Record<ArmyCategory, [string, number][]> = {
+/** Army composition weights per production category; what the bot can't build yet doesn't count, and 0 means only as
+ *  long as there is nothing else. */
+export type ArmyMix = Record<ArmyCategory, [string, number][]>;
+
+/** The mix of the generic roster (common ids), for every faction without one of its own. */
+export const ARMY_MIX: ArmyMix = {
   infantry: [
     ['rifleman', 3],
     ['rocket_trooper', 2],
@@ -503,9 +509,24 @@ export const ARMY_MIX: Record<ArmyCategory, [string, number][]> = {
     ['gun_buggy', 2],
     // T2: outranges every T1 turret, so a siege doesn't cost an army.
     ['artillery_truck', 1],
+    ['titan_walker', 1],
   ],
   // T2: over the walls, and out of reach of mortars and artillery.
   aircraft: [['gunship', 1]],
+};
+
+/** Factions with an army of their own (§15): their units, in their mix. The counters below are for the generic roster. */
+export const FACTION_MIX: Partial<Record<FactionId, ArmyMix>> = {
+  // Broadsides carry it, with Krakens in front as soon as there are any. Magpies fetch things, they don't fight.
+  plunder: {
+    infantry: [['deckhand', 1]],
+    vehicles: [
+      ['broadside', 3],
+      ['kraken', 1],
+      ['scrapjack', 0],
+    ],
+    aircraft: [],
+  },
 };
 
 /** Close to the supply cap, worth per supply counts: from `fromPct` % of the cap on, no more units worth less than

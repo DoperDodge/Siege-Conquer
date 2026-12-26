@@ -8,7 +8,7 @@ import { placeBuilt } from '../../sim/systems/construction';
 import type { Sim } from '../../sim/sim';
 import type { Structure, Unit, World } from '../../sim/types';
 import { spawnUnit } from '../../sim/world';
-import { benchCommander, core, placeUnit, rich, run, see, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { benchCommander, core, madeUp, placeUnit, rich, run, see, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { armyValue } from '../army';
 import { army, botSim, peek, type BotSim } from './helpers';
 
@@ -668,8 +668,8 @@ describe('at home', () => {
 });
 
 describe('what it builds', () => {
-  const setup = (used: number) => {
-    const { sim, bot, w, hx, hy } = war('normal', ['voltwrights', 'starfall']); // Bulwark has no combat aircraft
+  const setup = (used: number, faction: FactionId = 'voltwrights') => {
+    const { sim, bot, w, hx, hy } = war('normal', [faction, 'starfall']); // Bulwark has no combat aircraft
     rich(w, 0);
     const p = w.players[0];
     p.coreTier = 2;
@@ -693,6 +693,68 @@ describe('what it builds', () => {
     }
     army(late.sim, 0, 'rifleman', Math.ceil((120 * DENSE_ARMY.infantryPct) / 100), late.hx - 30, late.hy - 30);
     expect(late.bot.pickUnit(late.w, late.p, 'infantry')).toBeNull();
+  });
+
+  /** The next `n` units it would build in a category, each of them standing in the army when it picks the next one. */
+  const picks = ({ sim, w, p, bot, hx, hy }: ReturnType<typeof setup>, cat: string, n: number): Record<string, number> => {
+    const out: Record<string, number> = {};
+    for (let i = 0; i < n; i++) {
+      const id = bot.pickUnit(w, p, cat) as string | null;
+      if (!id) break;
+      out[id] = (out[id] ?? 0) + 1;
+      army(sim, 0, id, 1, hx - 34 + (i % 12), hy - 34 + Math.floor(i / 12));
+    }
+    return out;
+  };
+  const lab = (s: ReturnType<typeof setup>) => {
+    wire(s.w, placeBuilt(s.w, 'advanced_lab', 0, s.hx - 12, s.hy + 14));
+    run(s.sim, 1);
+    s.p.supplyCap = 120;
+    s.p.supplyUsed = 20;
+    return s;
+  };
+
+  it('builds more of what counters the enemies it has seen', () => {
+    const army10 = (cat: string, seen: object) => {
+      const s = setup(20);
+      s.bot.seen = { air: false, armor: false, infantry: false, ...seen };
+      return picks(s, cat, 10);
+    };
+    expect(army10('infantry', {})).toEqual({ rifleman: 6, rocket_trooper: 4 });
+    expect(army10('infantry', { air: true }).rocket_trooper).toBeGreaterThanOrEqual(6);
+    expect(army10('infantry', { armor: true }).rocket_trooper).toBeGreaterThan(4);
+    expect(army10('vehicles', { armor: true }).battle_tank).toBeGreaterThan(army10('vehicles', {}).battle_tank);
+    expect(army10('vehicles', { infantry: true }).gun_buggy).toBeGreaterThan(army10('vehicles', {}).gun_buggy);
+  });
+
+  it('has the big ones of tier 3 in its army as soon as it can build them', () => {
+    expect(picks(setup(20), 'vehicles', 14).titan_walker).toBeUndefined();
+    const army14 = picks(lab(setup(20)), 'vehicles', 14);
+    expect(army14.titan_walker).toBeGreaterThanOrEqual(2);
+    expect(army14.battle_tank).toBeGreaterThan(army14.titan_walker);
+  });
+
+  it('Plunder: Deckhands, Scrapjacks only until there are Broadsides, then every fourth a Kraken', () => {
+    const t1 = setup(20, 'plunder');
+    for (const s of [...t1.w.structures.values()]) if (s.owner === 0 && s.def === 'tech_lab') s.hp = 0;
+    run(t1.sim, 21);
+    expect(picks(t1, 'vehicles', 4)).toEqual({ scrapjack: 4 });
+    expect(picks(setup(20, 'plunder'), 'vehicles', 8)).toEqual({ broadside: 8 });
+    const t3 = lab(setup(20, 'plunder'));
+    t3.bot.seen = { air: true, armor: true, infantry: true }; // (the counters are for the generic roster)
+    expect(picks(t3, 'vehicles', 8)).toEqual({ broadside: 6, kraken: 2 });
+    expect(picks(t3, 'infantry', 5)).toEqual({ deckhand: 5 });
+  });
+
+  it('counts the units of its own faction when it looks for what is missing', () => {
+    // An army whose names the common mix doesn't know: Broadsides for the tanks, Scrapjacks for the buggies, three to two.
+    const { sim, w, p, bot, hx, hy } = setup(20, madeUp('xroster', { roster: ['deckhand', 'scrapjack', 'broadside'] }));
+    const next = () => bot.pickUnit(w, p, 'vehicles');
+    expect(next()).toBe('broadside');
+    army(sim, 0, 'broadside', 3, hx - 30, hy - 30);
+    expect(next()).toBe('scrapjack');
+    army(sim, 0, 'scrapjack', 2, hx - 30, hy - 26);
+    expect(next()).toBe('broadside');
   });
 
   it('puts gunships in the air once it has an Airpad', () => {

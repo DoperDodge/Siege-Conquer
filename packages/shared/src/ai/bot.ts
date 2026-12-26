@@ -25,9 +25,9 @@
 //                wave's only if that is too weak. Hurt units go to a Repair Depot.
 //   scout      — after grace, one fast unit looks for the next target's exact spot: inside its ping circle, near
 //                Battle Smoke, else over unexplored waypoints.
-import { AI, type ArmyCategory, ARMY_COUNTERS, ARMY_MIX, BOT_LEVELS, BUILD_ORDERS, DENSE_ARMY, FACTION_BUILD_ORDER, GROWTH, type BotLevelDef, type BuildCondition, type BuildStep, type GrowthStep } from '../data/ai';
+import { AI, type ArmyCategory, ARMY_COUNTERS, ARMY_MIX, type ArmyMix, BOT_LEVELS, BUILD_ORDERS, DENSE_ARMY, FACTION_BUILD_ORDER, FACTION_MIX, GROWTH, type BotLevelDef, type BuildCondition, type BuildStep, type GrowthStep } from '../data/ai';
 import { COMMANDER, CORE_SIZE, HEAL_HP_COUNTED } from '../data/constants';
-import { factionStructureId, factionUnitId, hasStructureDef, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
+import { factionStructureId, factionUnitId, hasStructureDef, rosterFor, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
 import { Ore } from '../data/terrain';
 import type { MaterialId } from '../data/types';
 import { isqrt, SUB_PER_TILE, TICK_RATE } from '../math/fixed';
@@ -1218,6 +1218,7 @@ export class Bot {
   // ---------------------------------------------------------------------------------------- build
   private condition(world: World, p: Player, c: BuildCondition): boolean {
     if (c === 'gold_far') return this.goldFar(world, p);
+    if (c === 'own_aircraft') return this.mix(p).aircraft.some(([id]) => rosterFor(p.faction).includes(factionUnitId(p.faction, id)));
     if (c === 'enemy_air_seen') return this.seen.air;
     if (c === 'enemy_armor_seen') return this.seen.armor;
     return this.copperOre.length === 0;
@@ -1623,11 +1624,15 @@ export class Bot {
     return n;
   }
 
+  private mix(p: Player): ArmyMix {
+    return FACTION_MIX[p.faction] ?? ARMY_MIX;
+  }
+
   /** The unit (faction id) whose share of the army is furthest below its composition weight. */
   private pickUnit(world: World, p: Player, cat: ArmyCategory): string | null {
-    const weights = new Map<string, number>();
-    for (const [id, w] of ARMY_MIX[cat]) weights.set(id, w);
-    for (const c of ARMY_COUNTERS) {
+    const mix = this.mix(p);
+    const weights = new Map<string, number>(mix[cat]);
+    for (const c of mix === ARMY_MIX ? ARMY_COUNTERS : []) {
       if (!this.seen[c.seen]) continue;
       for (const [id, w] of c.add) if (queueCategoryFor(factionUnitId(p.faction, id)) === cat) weights.set(id, (weights.get(id) ?? 0) + w);
     }
@@ -1642,7 +1647,7 @@ export class Bot {
     let wsum = 0;
     const counts = new Map<string, number>();
     for (const id of weights.keys()) {
-      const n = this.countUnits(world, p, id);
+      const n = this.countUnits(world, p, unitRole(factionUnitId(p.faction, id)));
       counts.set(id, n);
       total += n;
       wsum += weights.get(id)!;
