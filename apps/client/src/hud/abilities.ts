@@ -4,9 +4,11 @@
 import { TICK_RATE, type AbilityDef } from '@fallpoint/shared';
 import type { ViewSnapshot } from '@fallpoint/shared/net/index';
 import { abilityReady, buttonAbility, selectedUnits, type HeldItem, type UnitAbility } from '../game/abilities';
-import { abilityBlocked, clock, shipBlocked } from '../game/aim';
+import { shortfall } from '../game/actions';
+import { abilityBlocked, clock, shipBlocked, timesCost, worksName, worksOf } from '../game/aim';
 import type { GameClient } from '../game/client';
 import type { AbilitySlot } from '../game/intents';
+import { autoBuyText, costText } from './cameos';
 import { cooldownFrac } from './model';
 import { INK } from './panel';
 import type { TooltipSpec } from './regions';
@@ -49,9 +51,24 @@ export function abilityLabel(a: AbilityItem, v: ViewSnapshot, badge: string, roo
   return badge.length < 2 && abilityReady(v, a.def, a.units).ready && room(name) ? name : '';
 }
 
-export function abilityTooltip(a: AbilityItem, v: ViewSnapshot | null): TooltipSpec {
+/** What it does, and what the works cost that it puts up: in red if you can't pay for all of them. */
+function whatItDoes(c: GameClient, a: AbilityDef): { text: string; color?: number }[] {
+  const lines: { text: string; color?: number }[] = a.desc ? [{ text: a.desc }] : [];
+  const v = c.view;
+  const works = worksOf(c, a);
+  if (!v || !works) return lines;
+  const cost = timesCost(works.price, works.count);
+  const color = shortfall(v, cost) ? INK.bad : INK.accent;
+  lines.push({ text: `${worksName(works.def, works.count)}: ${costText(cost)}`, color });
+  const buys = autoBuyText(v.you, cost);
+  if (buys) lines.push({ text: buys, color });
+  return lines;
+}
+
+export function abilityTooltip(a: AbilityItem, c: GameClient): TooltipSpec {
   const { def, units, key } = a;
-  const lines: { text: string; color?: number }[] = def.desc ? [{ text: def.desc }] : [];
+  const v = c.view;
+  const lines = whatItDoes(c, def);
   if (def.cooldownSec) lines.push({ text: `COOLDOWN ${def.cooldownSec}S`, color: INK.dim });
   if (v) {
     const { ready, of, wait } = abilityReady(v, def, units);
@@ -61,6 +78,16 @@ export function abilityTooltip(a: AbilityItem, v: ViewSnapshot | null): TooltipS
     if (blocked) lines.push({ text: blocked, color: INK.bad });
   }
   return { title: `${titleOf(def)} (${key})`, lines };
+}
+
+/** Your ship's own: its signature, the Flare. */
+export function shipTooltip(a: AbilityDef, key: 'Q' | 'E', c: GameClient): TooltipSpec {
+  const lines = whatItDoes(c, a);
+  if (a.range && a.targeting !== 'near') lines.push({ text: `REACHES ${a.range} TILES`, color: INK.dim });
+  lines.push({ text: `COOLDOWN ${a.cooldownSec}S`, color: INK.dim });
+  const why = c.view ? shipBlocked(c.view, a) : '';
+  if (why) lines.push({ text: why, color: INK.bad });
+  return { title: `${titleOf(a)} (${key})`, lines };
 }
 
 // ------------------------------------------------------------------------------------------ the ship's hold

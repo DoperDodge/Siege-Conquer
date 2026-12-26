@@ -3,13 +3,18 @@ import { describe, expect, it } from 'vitest';
 import '../../index';
 import { Ore, T } from '../../data/terrain';
 import { Rng } from '../../math/prng';
-import { core, rich, run, testSim } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, core, rich, run, testSim, weaponsFree } from '../../sim/__tests__/helpers';
 import { validatePlacement } from '../../sim/buildarea';
 import { nodeTakes, onMainGrid } from '../../sim/grid';
 import { rectsTouch, spareLinks, type Wired } from '../../sim/placerules';
 import { defaultSettings } from '../../sim/settings';
-import { placeBuilt } from '../../sim/systems/construction';
-import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, plannedGrid, previewPlacement } from '../placement';
+import { deploy } from '../../sim/deploy';
+import { ramparts } from '../../sim/ramparts';
+import { inTheWay, placeBuilt } from '../../sim/systems/construction';
+import { addRevealer } from '../../sim/visibility';
+import { addStructure, spawnUnit } from '../../sim/world';
+import { SUB_PER_TILE } from '../../math/fixed';
+import { PLACE_BLOCKED, PLACE_NO_GRID, PLACE_OK, barrierLines, plannedGrid, previewPlacement, tileHeld } from '../placement';
 import { buildMatchInfo, buildView, createViewerState, FOG_VISIBLE, SF, type MatchInfo, type PrivateState, type StructureView, type ViewSnapshot } from '../view';
 
 const W = 40;
@@ -350,5 +355,78 @@ describe('the preview and the server agree on power (§8.5)', () => {
     }
     expect(built.white).toBeGreaterThan(10);
     expect(built.yellow).toBeGreaterThan(10);
+  });
+});
+
+describe('the preview and the server agree on what abilities put up in the field (§9.1, §15.6)', () => {
+  it('on every tile of a front near an enemy Core, whatever stands or lies on it', () => {
+    const sim = testSim({ factions: ['bulwark', 'bulwark', PLAIN] });
+    const w = sim.world;
+    w.players[2].team = 0; // an ally
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    const c = core(sim, 1);
+    // The ground to the west of it, from the middle of the no-build zone to well outside.
+    const [X, Y] = [c.tx - 20, c.ty - 6];
+    const tile = (dx: number, dy: number) => (Y + dy) * w.map.width + X + dx;
+    w.map.terrain[tile(1, 1)] = T.DeepWater;
+    w.map.terrain[tile(2, 1)] = T.Cliff;
+    w.map.terrain[tile(3, 1)] = T.Forest;
+    w.map.version++;
+    for (const [def, owner, dx, dy, state] of [
+      ['copper_wall', 0, 1, 3, 'active'],
+      ['refinery', 1, 3, 3, 'active'],
+      ['landmine', 2, 7, 3, 'active'],
+      ['derrick', -1, 9, 3, 'active'],
+      ['copper_wall', 0, 1, 5, 'plan'],
+      ['spark', 2, 2, 5, 'plan'],
+      ['spark', 1, 1, 7, 'plan'], // whoever builds first has the place
+    ] as const) addStructure(w, def, owner, X + dx, Y + dy, 0, state);
+    const put = (def: string, owner: number, dx: number, dy: number, facing = 0) => {
+      const u = spawnUnit(w, def, owner, (X + dx + 0.5) * SUB_PER_TILE, (Y + dy + 0.5) * SUB_PER_TILE);
+      u.fx.scripted = true;
+      u.facing = facing;
+      return u;
+    };
+    // They stand where they are: yours and your ally's make room, except those that have set up; an enemy doesn't.
+    put('rifleman', 0, 1, 9);
+    put('rifleman', 2, 2, 9);
+    put('rifleman', 1, 3, 9);
+    put('shieldwall', -1, 4, 9);
+    put('gyro_observer', 1, 5, 9);
+    put('rifleman', 1, 6, 9).burrowed = true;
+    const folding = put('rampart_walker', 1, 14, 12);
+    deploy(w, folding, true);
+    for (const [owner, dx, dy, facing] of [[0, 2, 12, 0], [1, 5, 12, 0], [1, 8, 12, 256], [2, 11, 12, 256]]) deploy(w, put('rampart_walker', owner, dx, dy, facing), true);
+    run(sim, 40);
+    deploy(w, put('rampart_walker', 0, 13, 9), true); // still at it
+    deploy(w, folding, false); // no wall any more
+    w.vision[0].explored[tile(-6, 1)] = 0;
+    addRevealer(w, 0, (X + 10) * SUB_PER_TILE, (Y + 8) * SUB_PER_TILE, 14, 100, true); // not as far as that
+    run(sim, 4);
+    expect(ramparts(w).map((r) => [r.owner, r.tiles.length])).toEqual([[0, 3], [1, 3], [1, 3], [2, 3]]);
+
+    const info = buildMatchInfo(w, 0);
+    const v = buildView(w, 0, createViewerState(w, 0));
+    const why = new Set<string | undefined>();
+    let held = 0;
+    for (const def of ['bastion_copper_wall', 'tank_trap', 'landmine']) {
+      for (let ty = Y; ty < Y + 15; ty++) {
+        for (let tx = X - 6; tx < X + 16; tx++) {
+          const server = validatePlacement(w, 0, def, tx, ty, 0, undefined, true);
+          const shown = previewPlacement(info, v, def, tx, ty, 0, { field: true });
+          const at = `${def} ${tx - X} ${ty - Y}`;
+          expect(shown.ok, at).toBe(server.ok);
+          expect(shown.reason ?? undefined, at).toBe(server.reason);
+          why.add(server.reason);
+          const taken = inTheWay(w, 0, tx, ty, 1, 1) === null;
+          expect(tileHeld(info, v, tx, ty), at).toBe(taken);
+          if (taken) held++;
+        }
+      }
+    }
+    expect(why).toEqual(new Set([undefined, 'Unexplored', 'Blocked terrain', 'Blocked by a structure', 'Overlaps a plan', 'Too close to an enemy Core']));
+    // Two enemies, your wall's middle and the ally's, all of the enemy's two, the one that sets up and the one that packs up.
+    expect(held).toBe(3 * (2 + 1 + 3 + 3 + 1 + 1 + 1));
   });
 });

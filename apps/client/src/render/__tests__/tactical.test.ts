@@ -1,9 +1,10 @@
 // Tactical View terrain baking and blips (§18.6, §12.1), and a whole map on screen (D-CLIENT-46).
 import '@fallpoint/shared';
-import { ORE_COLOR, T, TERRAIN } from '@fallpoint/shared';
+import { ORE_COLOR, T, TERRAIN, factionDef } from '@fallpoint/shared';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
+import { aimCheck, aimState } from '../../game/aim';
 import { pixelFrame } from '../../game/camera';
 import { blipScale } from '../../game/layout';
 import { cameraAnchor } from '../../game/state';
@@ -206,6 +207,30 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     ping(3000);
     const old = f.look().marks.within(cx - r - 2 * t, cy - r - 2 * t, cx + r + 2 * t, cy + r + 2 * t, [f.rc.ramp(1).indices[1]]);
     expect([old > 0, old % (t * t)]).toEqual([true, 0]);
+  });
+
+  it('what an ability would put up shows tile by tile, and what a unit is on its way to put up like a plan (D-CLIENT-56)', () => {
+    const f = open();
+    f.client.info!.players[0].faction = 'bulwark';
+    const mid = (t: number) => t * 16 + 8;
+    f.push((v) => {
+      v.you.materials = { ...v.you.materials, copper: 1_000_000 };
+      v.structures.push({ ...v.structures.find((s) => s.id === BARRACKS)!, id: 90, def: 'copper_wall', tx: 14, ty: 12, w: 1, h: 1 });
+      v.units.push({ ...v.units.find((u) => u.id === RIFLE_A)!, id: 91, def: 'sapper', cast: { id: 'field_wall', x: mid(40) * 256, y: mid(20) * 256, fromX: mid(30) * 256, fromY: mid(20) * 256 } });
+    });
+    f.clock.t += 500;
+    f.frame();
+    const a = (f.st.aim = aimState({ kind: 'ship', slot: 0, relic: '', ability: factionDef('bulwark').commander.signature }));
+    f.st.mode = 'aim';
+    aimCheck(f.client, a, mid(14), mid(10), a.preview);
+    const { k, marks, px, py } = f.look();
+    const tile = (tx: number, ty: number, c: number) => marks.within(px(tx), py(ty), px(tx + 1) - 1, py(ty + 1) - 1, [c]);
+    for (const ty of [8, 9, 10, 11]) expect(tile(14, ty, P.white), `${ty}`).toBe(k * k);
+    expect(tile(14, 12, P.brightRed)).toBe(k * k);
+    expect(tile(13, 10, P.white) + tile(15, 10, P.white)).toBe(0);
+    const t = Math.round(k / 4);
+    for (const ty of [19, 20, 21]) expect(tile(40, ty, f.rc.ramp(0).indices[1]), `${ty}`).toBe(k * k - (k - 2 * t) ** 2);
+    expect(tile(40, 22, f.rc.ramp(0).indices[1])).toBe(0);
   });
 
   it('nothing is marked outside it', () => {

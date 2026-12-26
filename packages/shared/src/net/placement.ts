@@ -9,8 +9,9 @@
 // to a Grid (yellow, it will be unpowered/isolated, §8.5).
 
 import { CORE_RADIUS_TIER_MULT, DEFENSES, NO_BUILD_NEAR_ENEMY_CORE } from '../data/constants';
-import { hasStructureDef, structureDef } from '../data/registry';
+import { hasStructureDef, structureDef, unitDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
+import { SUB_PER_TILE } from '../math/fixed';
 import { isEmitter } from '../sim/beams';
 import type { PlanSpec } from '../sim/commands';
 import {
@@ -25,9 +26,10 @@ import {
   spareLinks,
   specialRequirement,
   tileRule,
+  wallTiles,
   wiredTo,
 } from '../sim/placerules';
-import { SF, type MatchInfo, type StructureView, type ViewSnapshot } from './view';
+import { SF, UF, type MatchInfo, type StructureView, type ViewSnapshot } from './view';
 
 export { footprintOf, isFieldWork, needsGrid };
 
@@ -54,6 +56,8 @@ export interface PlacementPreview {
 }
 
 export interface PreviewOptions {
+  /** Put up in the field by an ability (sim/fieldworks.ts): it needn't be in the Build Area. */
+  field?: boolean;
   /** Phone plans not yet confirmed (§17.4): they block like real plans. */
   pending?: readonly PlanSpec[];
   /** Reuse this object (and its tiles buffer when large enough) to avoid per-frame allocations. */
@@ -89,7 +93,7 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   const me = info.you;
   const myTeam = info.team;
   const you = view.you;
-  const field = isFieldWork(d);
+  const field = opts.field || isFieldWork(d);
 
   // Fallback Build Area while the server hasn't sent a bitset: the Core's circle (§9.1).
   const core = you.coreId ? findStructure(view, you.coreId) : null;
@@ -135,7 +139,12 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   }
 
   // ---- overlap with known structures, plans and ghosts ----------------------------------------
-  for (const s of view.structures) if (s.state !== 'packed') overlapRect(out, s.tx, s.ty, s.w, s.h, 'Blocked by a structure'); // packed: off the ground
+  for (const s of view.structures) {
+    if (s.state === 'packed') continue; // off the ground
+    const plan = s.state === 'plan';
+    if (plan && info.players[s.owner]?.team !== myTeam) continue; // whoever builds first has the place (D-BUILD-1)
+    overlapRect(out, s.tx, s.ty, s.w, s.h, plan ? 'Overlaps a plan' : 'Blocked by a structure');
+  }
   for (const g of view.ghosts) overlapRect(out, g.tx, g.ty, g.w, g.h, 'Blocked by a structure');
   if (opts.pending) {
     for (const p of opts.pending) {
@@ -189,6 +198,21 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   }
   out.ok = ok;
   return out;
+}
+
+/**
+ * Does somebody on this tile not make room for a building of yours (sim/systems/construction.ts `inTheWay`): an enemy, or one
+ * that has set up there? An enemy's Rampart Walker holds every tile of its wall.
+ */
+export function tileHeld(info: MatchInfo, view: ViewSnapshot, tx: number, ty: number): boolean {
+  return view.units.some((u) => {
+    if (u.flags & (UF.AIR | UF.BURROWED)) return false;
+    const [ux, uy] = [Math.floor(u.x / SUB_PER_TILE), Math.floor(u.y / SUB_PER_TILE)];
+    const enemy = info.players[u.owner]?.team !== info.team;
+    if (ux === tx && uy === ty) return enemy || !!(u.flags & (UF.DEPLOYED | UF.DEPLOYING));
+    if (!enemy || (u.flags & (UF.DEPLOYED | UF.DEPLOYING)) !== UF.DEPLOYED) return false;
+    return wallTiles(ux, uy, u.facing % 8 !== 0, unitDef(u.def).deploy?.wall ?? 0).some(([x, y]) => x === tx && y === ty);
+  });
 }
 
 /** What an Energy Barrier emitter at some spot would do in one direction (§10.1). */

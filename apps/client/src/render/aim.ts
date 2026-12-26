@@ -3,17 +3,20 @@
 //  - point powers: the effect radius as a solid ring over a dotted inner one, a dotted ring closing in on it, four
 //    ticks and a centre cross; the Orbital Strike's blast zone is a dithered red disc; whatever it works on there is
 //    bracketed (the structures a Cloak Field would hide, whom a Grapple would catch, the target of a Harpoon). What your
-//    ship throws reaches as far as the dotted circle round it. White while valid, red while not; a refused click
+//    ship throws or does reaches as far as the dotted circle round it. White while valid, red while not; a refused click
 //    flashes it.
+//  - rows (Raise Rampart, a Sapper's field works): instead of that, each piece as a dithered ghost on its tile, framed in
+//    white if it will stand there and in red if it won't (D-CLIENT-56).
 //  - landings (Core Relaunch, Emergency Thrusters): the Core as a dithered ghost on its 4×4 footprint with closing
 //    corner brackets, a dashed flight path from the Core, and the 30-tile no-landing rings around the enemy Cores
 //    you know of.
 // A Relaunch under way keeps its landing spot marked the same way in aqua, fainter while a new spot is aimed.
 import { CORE_SIZE, PX_PER_TILE, RELAUNCH } from '@fallpoint/shared';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
+import type { PlacementPreview } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
-import { aimFootprint, aimRadius, deniedFlash, knownEnemyCores, type AimState } from '../game/aim';
+import { aimFootprint, aimRadius, deniedFlash, knownEnemyCores, type AimPreview, type AimState } from '../game/aim';
 import { landingSpotOf } from '../game/status';
 import { RING_TEX_MAX_R, boxOf, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
@@ -63,6 +66,15 @@ export function ditherDiscImage(r: number, color: number, level: number): { w: n
   return { w, h: w, px };
 }
 
+/** Your buildings that aren't there yet as dithered ghosts, the ones further back first: what is tall covers what is behind it. */
+export function drawGhosts(ctx: RenderCtx, layer: SpriteLayer, pieces: readonly PlacementPreview[]): void {
+  for (const q of [...pieces].sort((a, b) => a.ty - b.ty)) {
+    const art = ctx.art.struct(q.def);
+    const f = art && ctx.dither.frame(art.keys[q.rot & 3], 'idle', 0, 0, ctx.ramp(ctx.client.me), PLAN_COVERAGE);
+    if (f) layer.frame(f, q.tx * PX_PER_TILE, q.ty * PX_PER_TILE);
+  }
+}
+
 export class AimLayer {
   readonly layer = new SpriteLayer();
   private ctx: RenderCtx | null = null;
@@ -102,6 +114,7 @@ export class AimLayer {
         const [main, accent] = reticleColors(a.preview.ok, deniedFlash(a, ctx.now), aimAccent(a));
         this.drawReach(ctx, a, accent);
         if (landing) this.drawLanding(ctx, a, main, accent);
+        else if (a.preview.pieces.length) this.drawRow(ctx, a.preview, main);
         else this.drawPoint(ctx, a, main, accent);
       }
     }
@@ -174,18 +187,18 @@ export class AimLayer {
   }
 
   // ---------------------------------------------------------------------------------------- reticles
-  /** How far your ship throws what it carries. (Units walk to wherever they are sent.) */
+  /** How far your ship throws what it carries, and how far off it can do what it does. (Units walk to wherever they are sent.) */
   private drawReach(ctx: RenderCtx, a: AimState, color: number): void {
     const ship = ctx.client.commander();
-    if (a.kind !== 'contraband' || !a.ability?.range || !ship) return;
+    if ((a.kind !== 'contraband' && a.kind !== 'ship') || !a.ability?.range || !ship) return;
     const p = ctx.client.interpolatedPos(ship.id, ctx.now, this.at);
     if (p) this.ring(p.x, p.y, a.ability.range * PX_PER_TILE, color, true);
   }
 
   private drawPoint(ctx: RenderCtx, a: AimState, main: number, accent: number): void {
     const p = a.preview;
-    const cx = p.x;
-    const cy = p.y;
+    const cx = Math.round(p.x);
+    const cy = Math.round(p.y);
     const R = Math.max(4, aimRadius(a) * PX_PER_TILE);
     // Blast zone under the Orbital Strike.
     if (a.relic === 'orbital_strike' && p.ok && R <= RING_TEX_MAX_R) this.layer.tex(this.disc(R, P.brightRed), cx - R, cy - R);
@@ -207,6 +220,11 @@ export class AimLayer {
     this.rect(cx - 2, cy, 5, 1, main);
     this.rect(cx, cy - 2, 1, 5, main);
     this.rect(cx, cy, 1, 1, accent);
+  }
+
+  private drawRow(ctx: RenderCtx, p: AimPreview, main: number): void {
+    drawGhosts(ctx, this.layer, p.pieces);
+    for (const q of p.pieces) this.outline(q.tx * PX_PER_TILE, q.ty * PX_PER_TILE, q.w * PX_PER_TILE, q.h * PX_PER_TILE, p.ok && !q.ok ? P.brightRed : main);
   }
 
   private drawLanding(ctx: RenderCtx, a: AimState, main: number, accent: number): void {

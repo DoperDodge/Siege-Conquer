@@ -6,8 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { setSelection } from '../../game/state';
 import { contains, overlaps, type DesktopLayout, type PhoneLayout } from '../layout';
 import { alertText } from '../model';
+import { INK } from '../panel';
 import { WIPE_STEPS } from '../textures';
-import { SCREENS, button, hold, press, region, says, setup, struct, texts, tip, unit, view, type Setup } from './helpers';
+import { SCREENS, b, button, hold, press, region, says, setup, struct, texts, tip, unit, view, type Setup } from './helpers';
 
 // Somebody with two things to do, and with three: nobody has yet.
 const [HARPOON, GRAPPLE] = [unitDef('scrapjack').abilities[0], unitDef('kraken').abilities[0]];
@@ -226,6 +227,102 @@ describe('Smash & Grab under way (§15.1)', () => {
 
   it('whoever was robbed is told so', () => {
     expect(alertText('theft')).toBe('CASH STOLEN');
+  });
+});
+
+describe('Raise Rampart on Q, the Flare on E (§15.6, §7.2; D-CLIENT-56)', () => {
+  const ready = { boost: 0, flare: 0, signature: 0, payload: 0 };
+  /** You as Bulwark, with so much copper on board. */
+  function mason(s: Setup, copper = 300, o: Partial<PrivateState> = {}): void {
+    s.client.info!.players[0].faction = 'bulwark';
+    see(s, (v) => {
+      you({ abilities: ready, buildables: [...v.you.buildables, ...LIST], ...o })(v);
+      v.you.materials = { ...v.you.materials, copper: copper * 1000 };
+    });
+  }
+  /** What walls and traps cost you (§15.6: 25% less). */
+  const LIST = [b('bastion_copper_wall', 'structure', 'DEF', { cost: { materials: { copper: 4.5 } } }), b('tank_trap', 'structure', 'DEF', { cost: { materials: { iron: 3 } } })];
+  const tile = (t: number) => t * 16 + 8;
+  const WALLS = 'Puts up 5 Copper Walls in a row, anywhere on the map. You pay for the walls.';
+  /** The colour of a line of its tooltip. */
+  const ink = (s: Setup, name: string, text: string) => region(s, name).tooltip!()!.lines!.find((l) => l.text === text)?.color;
+
+  it('a press aims it, wherever the camera looks; it is lit until it is used or put back', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      mason(s);
+      for (const [slot, name, other] of [['Q', 'cmdr-q', 'cmdr-e'], ['E', 'cmdr-e', 'cmdr-q']]) {
+        press(s, name);
+        expect(s.history.at(-1)).toEqual({ t: 'Ability', slot });
+        s.frame();
+        expect([s.state.aim?.kind, button(s, name).active, button(s, other).active], name).toEqual(['ship', true, false]);
+      }
+      s.client.intents.emit({ t: 'AimFire', x: tile(12), y: tile(10) });
+      s.frame();
+      expect([s.state.aim, button(s, 'cmdr-e').active]).toEqual([null, false]);
+      expect(s.t.sent.filter((c) => c.t === 'cmdr_ability')).toMatchObject([{ slot: 'E' }]);
+    }
+  });
+
+  it('says what it does, how far off, and what it costs', () => {
+    const s = setup();
+    mason(s);
+    expect(tip(s, 'cmdr-q')).toEqual(['RAISE RAMPART (Q)', WALLS, '5 COPPER WALLS: Cu22.5', 'REACHES 8 TILES', 'COOLDOWN 20S']);
+    expect(ink(s, 'cmdr-q', '5 COPPER WALLS: Cu22.5')).toBe(INK.accent);
+    expect(tip(s, 'cmdr-e')).toEqual(['FLARE (E)', 'Lights up radius 8 for 6 s, and whoever hides there.', 'REACHES 20 TILES', 'COOLDOWN 25S']);
+    mason(s, 22);
+    expect(ink(s, 'cmdr-q', '5 COPPER WALLS: Cu22.5')).toBe(INK.bad);
+    mason(s, 300, { commanderRespawnTick: 500 });
+    for (const n of ['cmdr-q', 'cmdr-e']) expect(tip(s, n)).toContain('YOUR SHIP IS DOWN');
+    // What picks its target itself has no reach to speak of.
+    s.client.info!.players[0].faction = 'plunder';
+    expect(tip(s, 'cmdr-q').filter((l) => /REACHES|: Cu/.test(l))).toEqual([]);
+  });
+
+  it('a Sapper\'s buttons say what its rows cost', () => {
+    const s = setup();
+    const crew = (o: Partial<PrivateState> = {}) => {
+      s.client.info!.players[0].faction = 'bulwark';
+      squad(s, ['sapper'], { buildables: LIST, ...o });
+      return ['ability-Z', 'ability-X', 'ability-C'].map((n) => tip(s, n)[2]);
+    };
+    expect(crew()).toEqual(['3 COPPER WALLS: Cu13.5', '3 TANK TRAPS: Fe9', 'LANDMINE: Fe10 C5']);
+    expect([ink(s, 'ability-Z', '3 COPPER WALLS: Cu13.5'), ink(s, 'ability-X', '3 TANK TRAPS: Fe9')]).toEqual([INK.accent, INK.bad]);
+    // Auto-buy gets what is missing (D-ECON-13).
+    crew({ autoBuy: true, trade: { at: 'exchange', sell: {}, buy: { iron: 2250 } } });
+    expect(tip(s, 'ability-X')[3]).toBe('AUTO-BUY Fe9: $21');
+    expect(ink(s, 'ability-X', '3 TANK TRAPS: Fe9')).toBe(INK.accent);
+  });
+
+  it('a key held down says so on the strip, once it is more than a tap', () => {
+    const s = setup();
+    mason(s);
+    const aim = s.hud['common']!.aim;
+    const at = { x: tile(12), y: tile(10) };
+    Object.assign(s.state.hover, { wx: at.x, wy: at.y, tx: 12, ty: 10 });
+    const frame = (ms = 16) => {
+      s.advance(ms);
+      s.ctl.update(s.now(), ms);
+      s.frame(0);
+    };
+    s.client.intents.emit({ t: 'Ability', slot: 'Q', ...at, hold: true });
+    frame();
+    expect([s.state.mode, aim.rect]).toEqual(['aim', null]);
+    frame(200);
+    expect(aim.rect).not.toBeNull();
+    expect(aim['help'].text).toBe('LET GO: FIRE   RMB / ESC: CANCEL');
+    expect(aim['status'].text.replace(/\n/g, ' ')).toBe('5 COPPER WALLS: 22.5 COPPER');
+    // Let go over the HUD, it waits for a click.
+    s.client.intents.emit({ t: 'Ability', slot: 'Q', hold: false });
+    frame();
+    expect(aim['help'].text).toBe('CLICK: FIRE   RMB / ESC: CANCEL');
+    // A button's strip is there at once.
+    s.client.intents.emit({ t: 'Cancel' });
+    frame();
+    expect(aim.rect).toBeNull();
+    press(s, 'cmdr-q');
+    frame();
+    expect(aim.rect).not.toBeNull();
   });
 });
 

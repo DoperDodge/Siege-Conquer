@@ -34,14 +34,14 @@ export function unitAbilities(units: Iterable<UnitView>, slot: string): UnitAbil
   return out;
 }
 
-/** How often these units of yours could use the ability now, out of how often at best, and how many ticks the first who can't takes yet. */
+/** How often these units of yours could use the ability now, out of how often at best, and in how many ticks one of them can (0 = now). */
 export function abilityReady(v: ViewSnapshot, a: AbilityDef, units: readonly number[]): { ready: number; of: number; wait: number } {
   let ready = 0;
   let wait = Infinity;
   for (const u of units) {
     const s = abilityStock(a, v.you.abilityReady[u]?.[a.id] ?? 0, v.tick);
     ready += s.uses;
-    if (!s.uses) wait = Math.min(wait, s.wait);
+    wait = Math.min(wait, s.wait);
   }
   return { ready, of: units.length * (a.charges ?? 1), wait };
 }

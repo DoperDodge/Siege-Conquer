@@ -13,6 +13,7 @@ import {
   clock,
   colorHex,
   colorName,
+  difficultyText,
   FACTION_CHOICES,
   factionName,
   joinLink,
@@ -222,7 +223,7 @@ function FactionInfo({ slot }: { slot: LobbySlot | undefined }) {
         <>
           <Swatches colors={f.palette} />
           <PixelText text={f.headline ?? f.tagline} color={C.text} maxW={FORM_TEXT_W - 40} />
-          <PixelText text={`Difficulty ${'*'.repeat(f.difficulty)}  - common units only for now`} color={C.dim} maxW={FORM_TEXT_W - 40} />
+          <PixelText text={difficultyText(f)} color={C.dim} maxW={FORM_TEXT_W - 40} />
         </>
       ) : (
         <PixelText text="A random faction is drawn at the start" color={C.dim} />

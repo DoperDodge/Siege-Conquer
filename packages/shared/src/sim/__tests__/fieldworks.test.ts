@@ -4,7 +4,8 @@ import { T } from '../../data/terrain';
 import { TICK_RATE } from '../../math/fixed';
 import { cosInt, sinInt } from '../../math/trig';
 import { inBuildArea } from '../buildarea';
-import { layWorks, rowAcross } from '../fieldworks';
+import { layWorks } from '../fieldworks';
+import { rowAcross } from '../placerules';
 import { addRebuildGhost, placeBuilt } from '../systems/construction';
 import type { World } from '../types';
 import { addStructure } from '../world';
@@ -95,9 +96,10 @@ describe('laying field works', () => {
     const { w } = setup();
     const row = tiles(5).map(([x, y]): [number, number] => [x, y - 2]);
     const [left, right] = [unit(w, 'rifleman', 0, 0.3, 0.5), unit(w, 'battle_tank', 0, 0.8, 1.4)];
+    const beside = unit(w, 'rifleman', 0, 0.4, 0.9); // the next piece goes up closer to it than the edge of the row is
     layWorks(w, 0, 'copper_wall', [2, 1, 3, 0, 4].map((i) => row[i]));
     expect(laid(w).sort((a, b) => a - b)).toEqual([-2, -1, 0, 1, 2]);
-    expect([at(left), at(right)]).toEqual([[-0.5, 0.5], [1.5, 1.5]]);
+    expect([left, right, beside].map(at)).toEqual([[-0.5, 0.5], [1.5, 1.5], [-0.5, 0.5]]);
   });
 
   it.each(['move', 'attack-move', 'patrol'])('whoever makes room carries on with what it was told to do: %s', (order) => {
@@ -123,6 +125,22 @@ describe('laying field works', () => {
     expect(layWorks(w, 0, 'copper_wall', tiles(3))).toBe(false);
     expect([laid(w), p.materials.copper]).toEqual([[0, 1], 1000]);
     expect(said(w.events, 'Insufficient materials.')).toBe(true);
+  });
+
+  it('makes room even if the money runs out after that', () => {
+    const { w, p } = setup();
+    p.materials.copper = 7000;
+    const u = unit(w, 'rifleman', 0, 0.3, 0.5);
+    layWorks(w, 0, 'copper_wall', tiles(3));
+    expect([laid(w), at(u)]).toEqual([[0], [-0.5, 0.5]]);
+  });
+
+  it('only says that the money is lacking, whatever else is in the way', () => {
+    const { w, p } = setup();
+    placeBuilt(w, 'copper_wall', 1, FX, FY);
+    p.materials.copper = 0;
+    expect(layWorks(w, 0, 'copper_wall', tiles(3))).toBe(false);
+    expect([said(w.events, 'Insufficient materials.'), told(w)]).toEqual([true, []]);
   });
 
   it('says why when there is no room at all: what is wrong with the first of them, where you pointed', () => {

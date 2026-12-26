@@ -8,7 +8,8 @@
 import { CACHES, COMMANDER, COMMANDER_TIERS, ECON, VAULT } from '../../data/constants';
 import { factionDef, structureRole } from '../../data/registry';
 import { Ore, ORE_MATERIAL, TERRAIN } from '../../data/terrain';
-import type { AbilityDef, MaterialId } from '../../data/types';
+import type { MaterialId } from '../../data/types';
+import { COMMANDER_FLARE } from '../../data/units';
 import { HALF_TILE, isqrt, MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { castAbility, channelTick, withinReach } from '../abilities';
 import { footprintInArea } from '../buildarea';
@@ -25,17 +26,6 @@ import { spawnCommander } from './matchflow';
 import { autopilot } from './presence';
 
 const T = 20; // ticks per second
-
-/** The commander's Flare (§7.2): reveal radius 8 for 6 s within 20 tiles, 25 s cooldown. */
-export const COMMANDER_FLARE: AbilityDef = {
-  id: 'flare',
-  hotkeySlot: 'E',
-  cooldownSec: COMMANDER.flareCooldownSec,
-  targeting: 'point',
-  range: COMMANDER.flareRange,
-  params: { radius: COMMANDER.flareRadius, durationSec: COMMANDER.flareSec },
-  name: 'Flare',
-};
 
 // ------------------------------------------------------------------------------------------ mining
 /** Material a commander of this player can mine from tile t right now (null if none). */

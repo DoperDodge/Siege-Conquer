@@ -17,7 +17,8 @@
 //  - Mass Drivers (§8.5.7): bundles as small squares, and dots that run where your drivers fire (as in overlays.ts);
 //    around one being placed, how far it reaches.
 //  - Move / attack markers, pings, the box-select rectangle, the placement footprint and (with O or while
-//    placing) the Build Area edge.
+//    placing) the Build Area edge. What an ability would put up tile by tile, and like plans the rows your units are on
+//    their way to (D-CLIENT-56).
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
 // and commands keep working (§18.6 "fully playable"). Blips and lines grow with the tiles; blips are never smaller than
 // the device pixel ratio makes them, so they keep their CSS size on phones (layout.blipScale).
@@ -27,7 +28,7 @@ import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/
 import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
-import { aimFootprint, aimRadius } from '../game/aim';
+import { aimFootprint, aimRadius, rowsToCome } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
 import { pixelFrame } from '../game/camera';
@@ -272,6 +273,8 @@ export class TacticalView {
       if (blink && gh.def === 'core' && coreReveal(view, gh.owner, false) === 'wanted') this.outline(x - 2 * bu, y - 2 * bu, gh.w * k + 4 * bu, gh.h * k + 4 * bu, P.yellow);
     }
 
+    for (const q of rowsToCome(client)) this.outline(ox + q.tx * k, oy + q.ty * k, q.w * k, q.h * k, ctx.ramp(client.me).indices[1]);
+
     // Energy Barrier beams (§10.1): standing ones, and the ones the emitters being placed would hold.
     const across = (x0: number, y0: number, x1: number, y1: number, color: number) => {
       const x = ox + Math.floor(x0 * ppw);
@@ -421,6 +424,8 @@ export class TacticalView {
       if (aimFootprint(a)) {
         const s = Math.max(2, Math.round(CORE_SIZE * k));
         this.outline(Math.round(ox + a.preview.tx * k), Math.round(oy + a.preview.ty * k), s, s, col);
+      } else if (a.preview.pieces.length) {
+        for (const q of a.preview.pieces) this.rect(ox + q.tx * k, oy + q.ty * k, q.w * k, q.h * k, a.preview.ok && !q.ok ? P.brightRed : col);
       } else {
         const sx = ox + a.preview.x * ppw;
         const sy = oy + a.preview.y * ppw;

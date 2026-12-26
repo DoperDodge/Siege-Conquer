@@ -36,9 +36,14 @@ const MOUSE_X = 14;
 const CARD_BTN_H = 28;
 
 export const AIM_HELP_MOUSE = 'CLICK: FIRE   RMB / ESC: CANCEL';
+/** While its key is held down (D-CLIENT-56). */
+export const AIM_HELP_HELD = 'LET GO: FIRE   RMB / ESC: CANCEL';
 export const AIM_HELP_TOUCH = 'TAP OR DRAG THE MAP TO MOVE THE RETICLE';
 /** Abilities and contraband go off where you tap (D-CLIENT-51). */
 export const AIM_HELP_TAP = 'TAP THE MAP TO USE IT THERE';
+
+/** The strip doesn't flash up for a key that is only tapped (ms). */
+const TAP_MS = 180;
 
 const toneInk = (t: AimTone): number => (t === 'bad' ? INK.bad : t === 'good' ? INK.good : INK.text);
 
@@ -79,6 +84,7 @@ export class AimBar {
   private kFlash = false;
   private kOk = false;
   private kMoving = false;
+  private kHeld: AimState['held'] = null;
   private dirty = true;
 
   constructor(private readonly ctx: HudCtx) {
@@ -123,14 +129,14 @@ export class AimBar {
   update(now: number): void {
     const st = this.ctx.st;
     const a = st.mode === 'aim' ? st.aim : null;
-    if (!a || !this.anchor) {
+    if (!a || !this.anchor || (a.held && now - a.since < TAP_MS)) {
       if (this.view.visible) this.hide();
       return;
     }
     const s = aimStatus(a, this.ctx.client.view);
     const flash = deniedFlash(a, now);
     const ok = a.preview.ok;
-    const same = a === this.kAim && s.text === this.kText && s.tone === this.kTone && flash === this.kFlash && ok === this.kOk && a.moving === this.kMoving;
+    const same = a === this.kAim && s.text === this.kText && s.tone === this.kTone && flash === this.kFlash && ok === this.kOk && a.moving === this.kMoving && a.held === this.kHeld;
     if (!this.dirty && this.view.visible && same) return;
     this.dirty = false;
     this.kAim = a;
@@ -139,6 +145,7 @@ export class AimBar {
     this.kFlash = flash;
     this.kOk = ok;
     this.kMoving = a.moving;
+    this.kHeld = a.held;
     this.view.visible = true;
     // A refused fire: the panel flashes red and the status turns white on it.
     const ink = flash ? INK.white : toneInk(s.tone);
@@ -176,7 +183,7 @@ export class AimBar {
     this.title.position.set(r.x + PAD, r.y + PAD);
     this.status.setText(lines.join('\n'), ink);
     this.status.position.set(r.x + PAD, r.y + PAD + HEAD_H + 3);
-    this.help.setText(fitWidth(AIM_HELP_MOUSE, iw), flash ? INK.white : INK.dim);
+    this.help.setText(fitWidth(a.held ? AIM_HELP_HELD : AIM_HELP_MOUSE, iw), flash ? INK.white : INK.dim);
     this.help.position.set(r.x + PAD, r.y + h - PAD - BODY_H);
     this.close.setLabel('');
     this.close.setRect({ x: r.x + r.w - 3 - MOUSE_X, y: r.y + 3, w: MOUSE_X, h: MOUSE_X });

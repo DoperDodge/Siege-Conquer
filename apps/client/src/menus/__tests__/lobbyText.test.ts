@@ -1,10 +1,10 @@
 // Lobby screen helpers (§14.2, §18.8): option lists, labels, colour and faction picks, the READY line.
-import '@fallpoint/shared';
+import { FACTIONS } from '@fallpoint/shared';
 import { describe, expect, it } from 'vitest';
 import { defaultSettings, type LobbySettings } from '@fallpoint/shared/sim/settings';
 import type { LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
 import { cleanNickname } from '../OnlineScreen';
-import { clock, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, rematchLabel, rematchNews, rowsFor, settingRows, slotLabel, slotTags, takenFactions } from '../lobbyText';
+import { clock, difficultyText, handoffLink, joinLink, lobbyMapIds, lobbyStatus, mapBlurb, maxPlayersOptions, nextFreeColor, rematchLabel, rematchNews, rowsFor, settingRows, slotLabel, slotTags, takenFactions } from '../lobbyText';
 import { wrapLines } from '../pixel';
 
 function slot(index: number, o: Partial<LobbySlot> = {}): LobbySlot {
@@ -104,5 +104,13 @@ describe('lobby text', () => {
     expect(wrapLines('hello there general kenobi', 11)).toEqual(['hello there', 'general', 'kenobi']);
     expect(wrapLines('abcdefghijkl', 5)).toEqual(['abcde', 'fghij', 'kl']);
     expect(wrapLines('a\nb', 10)).toEqual(['a', 'b']);
+  });
+});
+
+describe('how hard a faction is to play', () => {
+  it('and that its own army is still to come, while it is', () => {
+    expect(difficultyText({ ...FACTIONS.plunder, difficulty: 2 })).toBe('Difficulty **');
+    expect(difficultyText(FACTIONS.bulwark)).toBe('Difficulty *');
+    expect(difficultyText({ ...FACTIONS.bulwark, roster: [] })).toBe('Difficulty *  - common units only for now');
   });
 });

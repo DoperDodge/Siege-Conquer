@@ -6,9 +6,9 @@
 //  2. Grid links (§8.5 item 8): 1-px laser lines between linked structures; on your Main Grid, palette-cycling
 //     flow pixels travel toward your Core. Where your Mass Drivers fire: dashes that run from sender to catcher, with
 //     the Grid overlay on, for the driver selected or pointed at, and while one is being placed (§8.5.7).
-//  3. Plans (dashed footprints), placement preview (§9.1: dithered structure + footprint tiles white = OK,
-//     red = blocked, yellow = valid but off-Grid), turret range / tower ring of the previewed def, and the phone's
-//     pending plan ghosts (§17.4).
+//  3. Plans (dashed footprints) and, drawn like them, the rows your Sappers are on their way to put up (D-CLIENT-56);
+//     placement preview (§9.1: dithered structure + footprint tiles white = OK, red = blocked, yellow = valid but
+//     off-Grid), turret range / tower ring of the previewed def, and the phone's pending plan ghosts (§17.4).
 //  4. Weapon range rings (dotted) for the selection when the ranges overlay is on, and for the hovered entity.
 //  5. Rally lines + flags of selected own producers.
 //  6. Selection brackets (relation colors) and 1-px health bars only when selected, hovered or damaged (§19.3);
@@ -20,10 +20,12 @@ import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { PLACE_BLOCKED, PLACE_NO_GRID, SF } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
+import { rowsToCome } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cutOff, isDriverDef, shownDriverLines } from '../game/drivers';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
+import { drawGhosts } from './aim';
 import { healthColor, healthFill } from './anim';
 import { beamClock, beamPieces } from './barriers';
 import { drawRing, type Mark, type RenderCtx } from './context';
@@ -252,6 +254,7 @@ export class OverlayLayer {
       this.drawLinks(ctx);
       this.drawDrivers(ctx);
       this.drawPlans(ctx);
+      this.drawRows(ctx);
       this.drawPlacement(ctx);
       this.drawRanges(ctx);
       this.drawRally(ctx);
@@ -374,6 +377,13 @@ export class OverlayLayer {
       if (!ctxSegmentVisible(ctx, x, y, x + s.w * PX_PER_TILE, y + s.h * PX_PER_TILE)) continue;
       this.dashedOutline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, ctx.ramp(s.owner).indices[3], phase);
     }
+  }
+
+  /** What your units are on their way to put up looks like a plan. */
+  private drawRows(ctx: RenderCtx): void {
+    const rows = rowsToCome(ctx.client);
+    drawGhosts(ctx, this.layer, rows);
+    for (const q of rows) this.dashedOutline(q.tx * PX_PER_TILE, q.ty * PX_PER_TILE, q.w * PX_PER_TILE, q.h * PX_PER_TILE, ctx.ramp(ctx.client.me).indices[3], Math.floor(ctx.now / 120));
   }
 
   private drawPlacement(ctx: RenderCtx): void {

@@ -21,6 +21,12 @@ export function isSetUp(u: Unit): boolean {
   return u.deployed && !u.fx.deploying;
 }
 
+/** Is it just unfolding or just folding? */
+export function changing(u: Unit): 'up' | 'down' | null {
+  const c = changeOf(u);
+  return c ? (c.up ? 'up' : 'down') : null;
+}
+
 /** Is it set up or about to be? (One that is packing up can be told already where to go.) */
 export function staysPut(u: Unit): boolean {
   return u.deployed && changeOf(u)?.up !== false;

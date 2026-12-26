@@ -2,12 +2,33 @@
 import { describe, expect, it } from 'vitest';
 import type { FactionId } from '../../data/types';
 import { TICK_RATE } from '../../math/fixed';
+import { cosInt, sinInt } from '../../math/trig';
+import { withinReach } from '../abilities';
 import { placeBuilt } from '../systems/construction';
 import type { SimEvent } from '../types';
 import { PLAIN, rich, run } from './helpers';
 import { FX, FY, TILE, dummy, moved, sortie, unit } from './plunder_helpers';
 
 const BULWARK: FactionId = 'bulwark';
+
+describe('what the ship throws at a spot', () => {
+  it('comes down there or as far as it goes in that direction, never a hair further', () => {
+    const from = { x: 70_000, y: 90_001 };
+    for (let a = 0; a < 1024; a += 3) {
+      const [dx, dy] = [cosInt(a), sinInt(a)];
+      expect(withinReach(from, { range: 8 }, from.x + 7 * dx, from.y + 7 * dy)).toEqual({ x: from.x + 7 * dx, y: from.y + 7 * dy });
+      const at = withinReach(from, { range: 8 }, from.x + 37 * dx, from.y + 37 * dy);
+      const [x, y] = [at.x - from.x, at.y - from.y];
+      expect(Math.hypot(x, y), `${a}`).toBeLessThanOrEqual(8 * TILE);
+      expect(Math.hypot(x, y), `${a}`).toBeGreaterThan(8 * TILE - 3);
+      expect(Math.hypot(x - 8 * dx, y - 8 * dy), `${a}`).toBeLessThan(16);
+    }
+  });
+
+  it('comes down anywhere if nothing says how far it goes', () => {
+    expect(withinReach({ x: 5, y: 5 }, {}, 900_000, 7)).toEqual({ x: 900_000, y: 7 });
+  });
+});
 
 describe('Raise Rampart', () => {
   /** Bulwark's ship in the middle of the field, with copper on board. */
@@ -48,6 +69,15 @@ describe('Raise Rampart', () => {
     q(6.5);
     expect(row()).toEqual([[6, 0], [6, 1], [6, -2], [6, 2]]);
     expect(moved(own, 6.5, 1.5)).toBe(true);
+  });
+
+  it('is on Q and nowhere else', () => {
+    const { sim, ship, row } = mason();
+    const at = { x: ship.x + 6 * TILE, y: ship.y };
+    sim.command(0, { t: 'cmdr_ability', slot: 'E', ...at });
+    sim.command(0, { t: 'cmdr_ability', slot: 'T', ...at });
+    sim.step();
+    expect(row()).toEqual([]);
   });
 
   it('is ready again after 20 s, and at once if there was nothing it could put up', () => {

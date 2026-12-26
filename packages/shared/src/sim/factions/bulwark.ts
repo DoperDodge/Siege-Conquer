@@ -3,7 +3,8 @@ import { entityIs } from '../../data/classes';
 import { factionStructureId } from '../../data/registry';
 import { secToTicks } from '../../math/fixed';
 import { defineAbility } from '../abilities';
-import { layWorks, rowAcross } from '../fieldworks';
+import { layWorks } from '../fieldworks';
+import { rowAcross } from '../placerules';
 import { applyStatus, removeStatus } from '../status';
 import { defineTrait } from '../traits';
 

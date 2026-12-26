@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import '../../index';
+import { structureDef } from '../../data/registry';
 import { T } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { findPath, goalWasUnreachable, isMoving, issueMove, navStats, passable, pathEnd, reachable, nearestPassable, stopMoving } from '../nav';
 import { ENDS_CACHE, MAX_NODES } from '../nav/consts';
+import { layerFor } from '../nav/collide';
+import { getNav } from '../nav/grid';
+import { lineClear } from '../nav/search';
 import type { NavWorld } from '../nav/types';
 import { coreRadius } from '../systems/matchflow';
 import { movement } from '../systems/movement';
@@ -585,6 +589,20 @@ describe('nav: paths', () => {
   });
 });
 
+describe('nav: a straight way', () => {
+  it.each([[152, 51], [151, 52]])('leads past a corner only if there is room on both sides of it: not with a wall at (%i, %i)', (tx, ty) => {
+    const w = arena().world;
+    const u = spawnUnit(w, 'gun_buggy', 0, sub(150), sub(50));
+    const clear = () => {
+      stepNav(w);
+      return lineClear(w, getNav(w), layerFor(w, getNav(w), u)!, -1, sub(150), sub(50), sub(154), sub(54), 0xffff);
+    };
+    expect(clear()).toBe(true);
+    addStructure(w, 'copper_wall', 1, tx, ty, 0, 'active');
+    expect(clear()).toBe(false);
+  });
+});
+
 describe('nav: a way that gets closed', () => {
   /** `n` of them on the way east along row 50, as soon as the first is at x = `at`. */
   const march = (def: string, n: number, at: number) => {
@@ -595,16 +613,23 @@ describe('nav: a way that gets closed', () => {
     go();
     const front = () => Math.floor(Math.max(...us.map((u) => u.x)) / S);
     while (front() < at) stepNav(w);
-    /** Five walls in a row across the way, so many tiles in front of the first. */
-    const close = (ahead: number) => wallLine(w, front() + ahead, 48, front() + ahead, 52, 'copper_wall', 1);
+    stepNav(w); // and has looked round from there
+    /** Walls across the way, so many tiles in front of the first: from the middle as far as that to both sides. */
+    const close = (ahead: number, half = 2, def = 'copper_wall') => {
+      const step = structureDef(def).size[1];
+      for (let y = 50 - half; y <= 50 + half; y += step) addStructure(w, def, 1, front() + ahead, y, 0, 'active');
+    };
     return { w, us, go, front, close };
   };
 
-  it.each([['battle_tank', 1, 160, 2], ['battle_tank', 1, 160, 12], ['rifleman', 1, 160, 2], ['gun_buggy', 3, 160, 3], ['battle_tank', 9, 160, 2], ['gun_buggy', 9, 178, 2], ['rifleman', 9, 178, 2]] as const)(
-    'is noticed at once: %s × %i at x = %i, walls %i tiles ahead', (def, n, at, ahead) => {
+  it.each([
+    ['battle_tank', 1, 160, 1], ['battle_tank', 1, 160, 2], ['battle_tank', 1, 160, 12], ['rifleman', 1, 160, 2], ['gun_buggy', 3, 160, 3],
+    ['battle_tank', 9, 160, 1], ['battle_tank', 9, 160, 2], ['rifleman', 9, 160, 6, 20], ['gun_buggy', 9, 178, 2], ['rifleman', 9, 178, 2], ['titan_walker', 1, 160, 2, 3, 'large_copper_wall'],
+  ] as const)(
+    'is noticed at once: %s × %i at x = %i, walls %i tiles ahead', (def, n, at, ahead, half?: number, wall?: string) => {
       const [late, known] = [false, true].map((told) => {
         const { w, us, go, close } = march(def, n, at);
-        close(ahead);
+        close(ahead, half, wall);
         if (told) for (const u of us) stopMoving(w, u);
         if (told) go(); // told anew: this way leads round them from the start
         return runUntilIdle(w, us, 1500);
@@ -636,6 +661,42 @@ describe('nav: a way that gets closed', () => {
     while (front() < x - 9) stepNav(w);
     expect(navStats(w).served).toBe(served);
     runUntilIdle(w, us, 1500);
+    expect(navStats(w).served).toBe(served + 1);
+  });
+
+  /** A buggy on its way east along row 50 and then south along column 170, both one tile wide, 5 tiles before the corner. There's another way round, from further back. */
+  const corner = () => {
+    const w = arena().world;
+    weaponsFree(w);
+    carve(w, 140, 16, 220, 96, T.Cliff);
+    for (const [x0, y0, x1, y1] of [[150, 50, 171, 51], [170, 50, 171, 81], [154, 50, 155, 81], [154, 80, 171, 81]]) carve(w, x0, y0, x1, y1);
+    const u = spawnUnit(w, 'gun_buggy', 0, sub(150), sub(50));
+    const go = () => issueMove(w, u, sub(170), sub(76));
+    go();
+    while (u.x < 165 * S) stepNav(w);
+    /** A wall so many tiles after the corner. */
+    const close = (after: number) => addStructure(w, 'copper_wall', 1, 170, 50 + after, 0, 'active');
+    return { w, u, go, close };
+  };
+
+  it.each([1, 3])('is noticed at once behind a corner too: %i tiles after it', (after) => {
+    const [late, known] = [false, true].map((told) => {
+      const { w, u, go, close } = corner();
+      close(after);
+      if (told) stopMoving(w, u);
+      if (told) go();
+      return runUntilIdle(w, [u], 3000);
+    });
+    expect(late).toBeLessThanOrEqual(known + 10);
+  });
+
+  it('makes nobody look for another far behind a corner', () => {
+    const { w, u, close } = corner();
+    const { served } = navStats(w);
+    close(14);
+    while (u.y < 55 * S) stepNav(w);
+    expect(navStats(w).served).toBe(served);
+    while (u.y < 58 * S && navStats(w).served === served) stepNav(w);
     expect(navStats(w).served).toBe(served + 1);
   });
 });

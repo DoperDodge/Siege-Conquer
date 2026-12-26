@@ -84,8 +84,8 @@ export class KeyboardAdapter {
   quickBuild = false;
   private lastGroup = -1;
   private lastGroupT = -Infinity;
-  /** Smart cast 'release': ability keys waiting for their key-up (code → action). */
-  private readonly releaseCasts = new Map<string, ActionId>();
+  /** Ability keys that are down and show where theirs would go until they come up (Settings.castOn, D-CLIENT-56): code → slot. */
+  private readonly heldCasts = new Map<string, AbilitySlot>();
   private scoreboard = false;
   private shiftTap = false;
   private readonly res: KeyResolution = { action: 'cancel', group: -1 };
@@ -165,7 +165,10 @@ export class KeyboardAdapter {
     const st = this.ctx.st;
     this.held.delete(k.code);
     // macOS drops key-ups of keys released while Cmd is down: forget everything when Cmd lifts.
-    if (k.code === 'MetaLeft' || k.code === 'MetaRight') this.held.clear();
+    if (k.code === 'MetaLeft' || k.code === 'MetaRight') {
+      this.held.clear();
+      this.callOff();
+    }
     const b = this.bindings();
     let used = b.codes.has(k.code);
     if (isShiftCode(k.code)) {
@@ -176,10 +179,11 @@ export class KeyboardAdapter {
       }
       this.shiftTap = false;
     }
-    const cast = this.releaseCasts.get(k.code);
-    if (cast) {
-      this.releaseCasts.delete(k.code);
-      if (!k.typing && !st.chatOpen && !st.menuOpen) this.cast(ABILITY_FOR[cast]!);
+    const slot = this.heldCasts.get(k.code);
+    if (slot) {
+      if (k.typing || st.chatOpen || st.menuOpen) this.callOff();
+      else this.cast(slot, false);
+      this.heldCasts.delete(k.code);
       used = true;
     }
     if (this.scoreboard && this.codeOf(b, 'scoreboard', k.code)) {
@@ -199,7 +203,7 @@ export class KeyboardAdapter {
   blur(): void {
     this.held.clear();
     this.quickBuild = false;
-    this.releaseCasts.clear();
+    this.callOff();
     this.shiftTap = false;
     if (this.scoreboard) {
       this.scoreboard = false;
@@ -263,9 +267,9 @@ export class KeyboardAdapter {
     if (tab) return emit({ t: 'SidebarTab', tab });
     const slot = ABILITY_FOR[a];
     if (slot) {
-      if (st.settings.smartCast === 'release') this.releaseCasts.set(k.code, a);
-      else this.cast(slot);
-      return;
+      if (st.settings.castOn === 'press') return this.cast(slot);
+      this.heldCasts.set(k.code, slot);
+      return this.cast(slot, true);
     }
     switch (a) {
       case 'relic_1':
@@ -330,12 +334,8 @@ export class KeyboardAdapter {
         }
         return;
       case 'cancel':
-        // Esc: drop a held smart cast, then a box drag, then the controller's chain
-        // (trade window → line → placement → mode → chat → menu, D-CLIENT-15, D-CLIENT-48).
-        if (this.releaseCasts.size) {
-          this.releaseCasts.clear();
-          return;
-        }
+        // Esc: abort a box drag first, then the controller's cancel chain (what a held ability key shows → trade window →
+        // line → placement → mode → chat → menu, D-CLIENT-15, D-CLIENT-48).
         if (this.hooks.abortDrag()) return;
         return emit({ t: 'Cancel' });
       case 'menu':
@@ -360,12 +360,18 @@ export class KeyboardAdapter {
     }
   }
 
-  private cast(slot: AbilitySlot): void {
+  /** Drops what a held ability key shows: nothing goes out when it comes up. */
+  private callOff(): void {
+    this.heldCasts.clear();
+    if (this.ctx.st.aim?.held) this.ctx.emit({ t: 'Cancel' });
+  }
+
+  private cast(slot: AbilitySlot, hold?: boolean): void {
     const has = this.hooks.aim(this.aimPt);
     const x = has ? this.aimPt.x : undefined;
     const y = has ? this.aimPt.y : undefined;
     const target = has ? pickAt(this.ctx, this.aimPt.x, this.aimPt.y, PICK_SLOP_CSS.mouse) || undefined : undefined;
-    this.ctx.emit({ t: 'Ability', slot, x, y, target });
+    this.ctx.emit({ t: 'Ability', slot, x, y, target, hold });
   }
 
   private toggleMode(mode: InputMode): void {

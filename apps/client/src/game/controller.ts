@@ -3,12 +3,12 @@
 // camera follow & clamping, placement preview, and expiry of markers/banners/alerts.
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
-import { PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
-import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { COMMANDER_FLARE, PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
+import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { abilityReady, buttonAbility, unitAbilities, selectedUnits } from './abilities';
-import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
+import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, shipBlocked, signatureOf, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
 import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
 import type { GameClient } from './client';
@@ -16,7 +16,7 @@ import type { Renderer } from './contracts';
 import { centreTileAt, nearestPick, orbitPhase, randomPick, shownPick, type OrbitPhase } from './drop';
 import { FINALE, FINALE_GLIDE_PX, FINALE_LOWER, finaleShot, finaleWinner, resultsAt, type FinaleStage, type FinaleState } from './finale';
 import { entitiesInRect } from './hittest';
-import type { Intent, IntentOf, IntentType } from './intents';
+import type { AbilitySlot, Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
@@ -1341,24 +1341,48 @@ export class GameController {
     else this.aim(t);
   }
 
-  /** Enter aim mode for a power. The mouse carries the reticle; on touch layouts it starts somewhere useful. */
-  private aim(t: AimTarget): void {
+  /** Enter aim mode for a power. A cursor carries the reticle; on touch layouts it starts somewhere useful. */
+  private aim(t: AimTarget, cursor = this.st.layout === 'desktop'): void {
     const st = this.st;
     st.placement = null;
     st.picker = null;
     st.trade = null;
-    st.aim = aimState(t, st.layout === 'desktop' ? null : this.aimStart(t));
+    st.aim = aimState(t, cursor ? null : this.aimStart(t), this.client.now());
     st.mode = 'aim';
     this.updateAim();
   }
 
-  /** The middle of the view; for an ability that needs a target, the nearest one in view (nowhere if there is none). */
+  /**
+   * The middle of the view; for an ability that needs a target, the nearest one in view (nowhere if there is none); for
+   * what your ship puts somewhere, ahead of it.
+   */
   private aimStart(t: AimTarget): { x: number; y: number } {
-    const { camera, screen } = this.st;
-    const { x, y } = camera;
-    if (!t.ability?.on) return { x, y };
-    const e = aimedAt(this.client, t.ability, x, y, Math.min(screen.w, screen.h) / 2 / this.pxPerWorld());
+    const { x, y } = this.st.camera;
+    if (!t.ability?.on) return (t.kind === 'ship' && this.ahead(t.ability!.range!)) || { x, y };
+    const e = aimedAt(this.client, t.ability, x, y, this.viewRadius());
     return e ? { x: e.x, y: e.y } : { x: NaN, y: NaN };
+  }
+
+  /** Half as far as it reaches (tiles) in the direction your ship looks, but well inside the view; null: the ship isn't itself. */
+  private ahead(range: number): { x: number; y: number } | null {
+    const c = this.client;
+    const { camera } = this.st;
+    const ship = c.commander();
+    const p = ship && c.interpolatedPos(ship.id, c.now(), this.pos);
+    const room = this.viewRadius() - 2 * PX_PER_TILE;
+    if (!p || Math.max(Math.abs(p.x - camera.x), Math.abs(p.y - camera.y)) > room) return null;
+    const dir = (c.displayFacing(ship, c.now()) * Math.PI) / 8;
+    const dx = Math.cos(dir);
+    const dy = Math.sin(dir);
+    const toEdge = (from: number, mid: number, d: number) => (Math.abs(d) < 1e-9 ? Infinity : (mid - from) / d + room / Math.abs(d));
+    const far = Math.min((range / 2) * PX_PER_TILE, toEdge(p.x, camera.x, dx), toEdge(p.y, camera.y, dy));
+    return { x: Math.round(p.x + dx * far), y: Math.round(p.y + dy * far) };
+  }
+
+  /** World px from the camera's point to the nearer edges of the screen. */
+  private viewRadius(): number {
+    const { w, h } = this.st.screen;
+    return Math.min(w, h) / 2 / this.pxPerWorld();
   }
 
   /** How far beside a unit or building the pointer may be to mean it, in world px. */
@@ -1372,11 +1396,20 @@ export class GameController {
     return effectiveScale(camera.zoom, hudScale, camera.tacticalPx);
   }
 
-  /** Can what is being aimed still be used? Relics and contraband may run out, units die or lose the selection. */
+  /** Aiming is over: what a held key interrupted goes on. */
+  private endAim(): void {
+    const { st } = this;
+    const before = st.aim?.before;
+    this.setMode('normal');
+    if (before) Object.assign(st, before);
+  }
+
+  /** Can what is being aimed still be used? Relics and contraband may run out, your ship and units die, units lose the selection. */
   private stillAimed(a: AimState): boolean {
     const { you } = this.client.view!;
     if (a.kind === 'relic') return you.relics.includes(a.relic);
     if (a.kind === 'contraband') return you.contraband.includes(a.ability!.id);
+    if (a.kind === 'ship') return you.commanderRespawnTick < 0;
     if (a.kind !== 'ability') return true;
     a.units = unitAbilities(this.selectedUnits(), a.ability!.hotkeySlot!).find((g) => g.def.id === a.ability!.id)?.units ?? [];
     return a.units.length > 0;
@@ -1395,10 +1428,7 @@ export class GameController {
     }
     // A Relaunch under way: the aim moves its landing spot, and ends when the Core lands.
     const landed = a.moving && !v?.you.relaunch;
-    if (!v || !v.you.alive || landed || !this.stillAimed(a)) {
-      this.setMode('normal');
-      return;
-    }
+    if (!v || !v.you.alive || landed || !this.stillAimed(a)) return this.endAim();
     a.moving = a.kind === 'relaunch' && !!v.you.relaunch;
     const h = st.hover;
     const x = a.at ? a.at.x : h.overHud ? NaN : h.wx;
@@ -1450,6 +1480,7 @@ export class GameController {
     } else if (t.ability) {
       const target = p.target || undefined;
       if (t.kind === 'contraband') c.send({ t: 'contraband', item: t.ability.id, x: sx, y: sy, target });
+      else if (t.kind === 'ship') c.send({ t: 'cmdr_ability', slot: t.ability === COMMANDER_FLARE ? 'E' : 'Q', x: sx, y: sy, target });
       else c.send({ t: 'ability', units: [...t.units!], ability: t.ability.id, x: sx, y: sy, target });
       this.marker(t.ability.hostile ? 'attack' : 'ping', p.x, p.y);
     } else if (t.kind === 'sweep') {
@@ -1459,42 +1490,75 @@ export class GameController {
       c.send({ t: 'relaunch', x: sx, y: sy });
       this.marker('rally', p.x, p.y);
     }
-    if (this.st.aim) this.setMode('normal');
+    if (this.st.aim) this.endAim();
     return true;
   }
 
+  /** Your ship's abilities (Q, E, T) or the selected units' (Z, X, C). What needs no target goes out as the key goes down. */
   private ability(i: IntentOf<'Ability'>): void {
     const c = this.client;
-    const { x, y } = i;
-    const at = x !== undefined && y !== undefined;
-    if (i.slot === 'Q' || i.slot === 'E' || i.slot === 'T') {
-      const why = i.slot === 'Q' ? signatureRefusal(c) : '';
-      if (why) pushAlert(this.st, { kind: why, x: 0, y: 0, tick: c.view!.tick, time: c.now() });
-      c.send({ t: 'cmdr_ability', slot: i.slot, x: at ? toSub(x) : undefined, y: at ? toSub(y) : undefined, target: i.target });
-      return;
-    }
     const v = c.view;
+    const { slot, x, y, hold } = i;
+    const at = x !== undefined && y !== undefined ? { x, y } : null;
     if (!v) return;
-    // A button is for one ability, a key for everybody's (§17.5 smart cast): what fits at the cursor goes out at once,
-    // and if nothing does, the first that is ready is aimed.
+    if (hold === false) {
+      // The key was let go: nothing more if what it showed has been used or called off, or if it's over the HUD.
+      const a = this.st.aim;
+      if (a?.held !== slot) return;
+      a.held = null;
+      if (!at) return;
+    }
+    if (slot === 'Q' || slot === 'E' || slot === 'T') return this.shipAbility(v, slot, at, i.target, hold);
+    // A button is for one ability, a key for everybody's.
     const units = this.selectedUnits();
-    const one = at ? undefined : buttonAbility(v, units, i.slot);
+    const one = at ? undefined : buttonAbility(v, units, slot);
+    const toAim: AimTarget[] = [];
     let used = false;
-    let toAim: AimTarget | null = null;
-    for (const g of at ? unitAbilities(units, i.slot) : one ? [one] : []) {
+    for (const g of at ? unitAbilities(units, slot) : one ? [one] : []) {
       if (!abilityReady(v, g.def, g.units).ready) continue;
-      if (g.def.targeting === 'none' || g.def.targeting === 'self') {
+      if (g.def.targeting !== 'none' && g.def.targeting !== 'self') toAim.push({ kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units });
+      else if (hold !== false) {
         c.send({ t: 'ability', units: g.units, ability: g.def.id });
         used = true;
-        continue;
       }
-      const t: AimTarget = { kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units };
-      if (at && this.fireAt(t, x, y)) used = true;
-      else toAim ??= t;
     }
-    if (used || !toAim) return;
-    if (this.st.aim?.ability !== toAim.ability) this.aim(toAim);
-    else if (at) this.denyAim(x, y);
+    this.useAt(slot, toAim, at, hold, used);
+  }
+
+  private shipAbility(v: ViewSnapshot, slot: 'Q' | 'E' | 'T', at: { x: number; y: number } | null, target: number | undefined, hold: boolean | undefined): void {
+    const c = this.client;
+    const a = slot === 'Q' ? signatureOf(c.info, c.me) : slot === 'E' ? COMMANDER_FLARE : null;
+    const why = slot === 'Q' ? signatureRefusal(c) : a ? shipBlocked(v, a) : '';
+    if (why) pushAlert(this.st, { kind: why, x: 0, y: 0, tick: v.tick, time: c.now() });
+    if (a && (a.targeting === 'point' || a.targeting === 'unit' || a.targeting === 'structure')) {
+      const t: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: a };
+      if (!aimBlocked(c, t)) this.useAt(slot, [t], at, hold);
+    } else {
+      // The simulation picks the target, so it hears every press.
+      c.send({ t: 'cmdr_ability', slot, x: at ? toSub(at.x) : undefined, y: at ? toSub(at.y) : undefined, target });
+    }
+  }
+
+  /**
+   * What needs a target. A key uses all that can go where the cursor is (§17.5 smart cast), and aims the first if nothing
+   * can; one that is held down shows the first that could, until it comes up. A button aims, and pressed again uses it there.
+   */
+  private useAt(slot: AbilitySlot, ts: readonly AimTarget[], at: { x: number; y: number } | null, hold: boolean | undefined, used = false): void {
+    const st = this.st;
+    if (!ts.length) return;
+    if (at && hold) {
+      if (!ts.some((t) => t.ability === st.aim?.ability)) {
+        const before = st.aim ? st.aim.before : { mode: st.mode, placement: st.placement };
+        this.aim(ts.find((t) => aimCheck(this.client, t, at.x, at.y, this.fireOut, this.aimSlop()).ok) ?? ts[0], true);
+        if (st.aim) st.aim.before = before;
+      }
+      if (st.aim) st.aim.held = slot;
+      return;
+    }
+    if (at) for (const t of ts) if (this.fireAt(t, at.x, at.y)) used = true;
+    if (used) return;
+    if (!ts.some((t) => t.ability === st.aim?.ability)) this.aim(ts[0]);
+    else if (at) this.denyAim(at.x, at.y);
     else this.fireAim();
   }
 
@@ -1543,6 +1607,7 @@ export class GameController {
   private cancel(): void {
     const c = this.client;
     const st = this.st;
+    if (st.aim?.held) return this.endAim();
     if (st.trade) {
       st.trade = null;
       return;
@@ -1559,10 +1624,7 @@ export class GameController {
       st.picker = null;
       return;
     }
-    if (st.mode !== 'normal') {
-      this.setMode('normal');
-      return;
-    }
+    if (st.mode !== 'normal') return this.endAim();
     if (st.chatOpen) {
       st.chatOpen = null;
       c.notifyUi();

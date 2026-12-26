@@ -1,30 +1,36 @@
-// Aim mode (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch, §15 abilities and contraband): the reticle you place before a
-// power goes out.
+// Aim mode (§13.3 relics, §9.2 Sweep, §13.8 Core Relaunch, §15 abilities and contraband, §7.2 Flare): the reticle you
+// place before a power goes out.
 // Pure rules shared by the controller (validity, what to send), the renderer (the reticle) and the HUD (the aim
 // strip): what each power targets, whether it can be used right now, and whether a spot is a valid target for it.
 //
 // The client checks what it can see so a bad click keeps the relic and says why (the server re-checks everything
 // and answers "Unable to relaunch." / keeps the relic when it disagrees, D-BR-14). What the client can't know is
 // left to the server: enemy Cores it has never seen, structures built in the fog since it last looked.
-import { CORE_SIZE, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, SUB_PER_PX, TERRAIN, TICK_RATE, UPGRADES, factionDef, hasStructureDef, hasUnitDef, relaunchDescending, relicDef, structureDef, structureRole, unitDef, type AbilityDef, type FactionId } from '@fallpoint/shared';
+import { COMMANDER_FLARE, CORE_SIZE, MILLI, NON_ORE_TERRAIN, Ore, PX_PER_TILE, RELAUNCH, RELIC_EFFECTS, SUB_PER_PX, TERRAIN, TICK_RATE, UPGRADES, factionDef, factionStructureId, hasStructureDef, hasUnitDef, relaunchDescending, relicDef, structureDef, structureRole, unitDef, type AbilityDef, type Cost, type FactionId } from '@fallpoint/shared';
 import { inClass } from '@fallpoint/shared/data/classes';
-import { FOG_SHROUD, FOG_VISIBLE, SF, UF, type MatchInfo, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, FOG_VISIBLE, SF, UF, previewPlacement, tileHeld, type MatchInfo, type PlacementPreview, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { withinReach } from '@fallpoint/shared/sim/abilities';
 import { moveInfo } from '@fallpoint/shared/sim/nav/info';
+import { rowAcross } from '@fallpoint/shared/sim/placerules';
 import { abilityReady } from './abilities';
+import { shortfall } from './actions';
 import { dropMask } from './drop';
 import { unitPickRadius } from './hittest';
+import type { AbilitySlot } from './intents';
+import type { InputMode, PlacementState } from './state';
+import { lacking } from './trade';
 
-export type AimKind = 'relic' | 'sweep' | 'relaunch' | 'contraband' | 'ability';
+export type AimKind = 'relic' | 'sweep' | 'relaunch' | 'contraband' | 'ability' | 'ship';
 type Relation = 'own' | 'ally' | 'enemy' | 'neutral';
 
-/** The power being aimed: a relic in a slot (and which relic, to notice the slot changing), Sweep, Relaunch, a piece of contraband or an ability. */
+/** The power being aimed: a relic in a slot (and which relic, to notice the slot changing), Sweep, Relaunch, a piece of contraband, an ability of units or of your ship. */
 export interface AimTarget {
   kind: AimKind;
   /** Relic slot (kind 'relic'). */
   slot: 0 | 1;
   /** Relic id (kind 'relic'), '' otherwise. */
   relic: string;
-  /** What your ship throws (kind 'contraband') or one of `units` does (kind 'ability'). */
+  /** What your ship throws (kind 'contraband') or does (kind 'ship': its signature, the Flare), or one of `units` (kind 'ability'). */
   ability?: AbilityDef;
   /** The selected units that can do it. */
   units?: readonly number[];
@@ -34,7 +40,10 @@ export interface AimTarget {
 export interface AimPreview {
   /** A target point is known: the cursor is over the map, or a touch reticle has been placed. */
   has: boolean;
-  /** The target in world px: the cursor for point powers, the Core's centre (a tile corner) for a landing. */
+  /**
+   * The target in world px: the cursor for point powers, the Core's centre (a tile corner) for a landing. What your ship does
+   * comes down no further off than it reaches (then this isn't a whole number).
+   */
   x: number;
   y: number;
   /** Footprint powers: the Core's top-left tile. */
@@ -50,6 +59,10 @@ export interface AimPreview {
   target: number;
   /** What it works on there: the structures a Cloak Field would hide, whom a Grapple would catch, the target. */
   hits: number[];
+  /** What it puts up there (Raise Rampart, a Sapper's rows), in the order it goes up: `ok` = this piece will stand. */
+  pieces: PlacementPreview[];
+  /** What all that will stand costs, in words. */
+  bill: string;
 }
 
 export interface AimState extends AimTarget {
@@ -60,6 +73,12 @@ export interface AimState extends AimTarget {
   denied: number;
   /** Core Relaunch: one is under way, so this picks its new landing spot (D-BR-16; kept up by the controller). */
   moving: boolean;
+  /** The key that is held down to see it: it goes out when that comes up (D-CLIENT-56). */
+  held: AbilitySlot | null;
+  /** client.now() when aiming began. */
+  since: number;
+  /** What a held key interrupted: it goes on when the aim ends. */
+  before: { mode: InputMode; placement: PlacementState | null } | null;
 }
 
 /** The slice of the GameClient the rules read (tests build it from plain objects). */
@@ -90,11 +109,11 @@ export function deniedFlash(a: Pick<AimState, 'denied'>, now: number): boolean {
 }
 
 export function emptyPreview(): AimPreview {
-  return { has: false, x: 0, y: 0, tx: 0, ty: 0, ok: false, blocked: '', reason: '', target: 0, hits: [] };
+  return { has: false, x: 0, y: 0, tx: 0, ty: 0, ok: false, blocked: '', reason: '', target: 0, hits: [], pieces: [], bill: '' };
 }
 
-export function aimState(t: AimTarget, at: { x: number; y: number } | null = null): AimState {
-  return { ...t, at, preview: emptyPreview(), denied: 0, moving: false };
+export function aimState(t: AimTarget, at: { x: number; y: number } | null = null, since = 0): AimState {
+  return { ...t, at, preview: emptyPreview(), denied: 0, moving: false, held: null, since, before: null };
 }
 
 // ------------------------------------------------------------------------------------------ shapes & words
@@ -136,7 +155,7 @@ function quarry(a: AbilityDef): string {
     const id = cls.replace(/^(role|id):/, '');
     return NOUNS[cls] ?? (hasStructureDef(id) ? structureDef(id) : unitDef(id)).name.toUpperCase();
   });
-  const last = nouns.pop();
+  const last = nouns.pop() ?? 'TARGET';
   return `${a.hostile ? 'ENEMY ' : ''}${nouns.length ? `${nouns.join(', ')} OR ` : ''}${last}`;
 }
 
@@ -200,8 +219,33 @@ export function abilityBrief(a: AbilityDef): string {
   return (a.brief ?? a.desc ?? '').replace(/\{(\w+)\}/g, (_, k: string) => a.params[k].toLocaleString('en-US')).toUpperCase();
 }
 
+/** Field works (§9.1): which building an ability puts up, how many of it, and what one costs you. */
+export interface Works {
+  def: string;
+  count: number;
+  price: Cost;
+}
+
+/** What an ability puts up, or null. */
+export function worksOf(w: Pick<AimWorld, 'info' | 'view' | 'me'>, a: AbilityDef): Works | null {
+  const { structure, count } = a.params as { structure?: string; count: number };
+  if (!structure || !w.info) return null;
+  const def = factionStructureId(w.info.players[w.me].faction as FactionId, structure);
+  return { def, count, price: w.view?.you.buildables.find((b) => b.id === def)?.cost ?? structureDef(def).cost };
+}
+
+/** '5 COPPER WALLS', '3 OF 5 COPPER WALLS', 'LANDMINE'. */
+export function worksName(def: string, count: number, n = count): string {
+  const name = structureDef(def).name.toUpperCase();
+  return count === 1 ? name : `${n}${n < count ? ` OF ${count}` : ''} ${name}S`;
+}
+
+export const timesCost = (c: Cost, n: number): Cost => ({ cash: (c.cash ?? 0) * n, materials: Object.fromEntries(Object.entries(c.materials ?? {}).map(([k, v]) => [k, v * n])) });
+
 /** What the aimed power does at a valid spot. */
 export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'ability' | 'preview'>, v: AimPlayer | null = null): string {
+  const { pieces, bill } = a.preview;
+  if (pieces.length) return `${worksName(pieces[0].def, pieces.length, pieces.filter((q) => q.ok).length)}: ${bill}`;
   if (a.ability) return abilityBrief(a.ability);
   if (a.kind === 'sweep') return `REVEALS RADIUS ${UPGRADES.sweep.radius} FOR ${UPGRADES.sweep.durationSec}S`;
   const flight = RELAUNCH.flightSec;
@@ -228,6 +272,8 @@ export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'ability' | 'prev
 }
 
 // ------------------------------------------------------------------------------------------ availability
+const readyIn = (ticks: number) => (ticks > 0 ? `READY IN ${clock(ticks / TICK_RATE)}` : '');
+
 /** A working Comms Array of yours (Sweep needs one, §9.2): built, switched on and with some power. */
 export function hasWorkingComms(v: ViewSnapshot, me: number): boolean {
   for (const s of v.structures) {
@@ -253,8 +299,7 @@ export function sweepBlocked(v: ViewSnapshot, me: number): string {
   const you = v.you;
   const hard = sweepUnavailable(v, me);
   if (hard) return hard;
-  if (v.tick < you.sweepReadyTick) return `READY IN ${clock((you.sweepReadyTick - v.tick) / TICK_RATE)}`;
-  return '';
+  return readyIn(you.sweepReadyTick - v.tick);
 }
 
 /** The Iron Caravan never relaunches: it drives instead (§13.8). */
@@ -338,11 +383,9 @@ export function aimBlocked(w: AimWorld, t: AimTarget): string {
   if (t.kind === 'sweep') return sweepBlocked(v, w.me);
   if (t.kind === 'relaunch') return relaunchBlockedView(v, w.info);
   if (t.kind === 'contraband') return shipBlocked(v, t.ability!);
+  if (t.kind === 'ship') return shipBlocked(v, t.ability!) || readyIn(v.you.abilities[t.ability === COMMANDER_FLARE ? 'flare' : 'signature']);
   if (!v.you.alive) return 'ELIMINATED';
-  if (t.ability) {
-    const { ready, wait } = abilityReady(v, t.ability, t.units ?? []);
-    return abilityBlocked(v, t.ability) || (ready ? '' : `READY IN ${clock(wait / TICK_RATE)}`);
-  }
+  if (t.ability) return abilityBlocked(v, t.ability) || readyIn(abilityReady(v, t.ability, t.units ?? []).wait);
   if (t.relic === 'emergency_thrusters') return relaunchBlockedView(v, w.info, true);
   return '';
 }
@@ -555,11 +598,85 @@ function caught(w: AimWorld, a: AbilityDef, x: number, y: number, out: number[])
   for (const { id } of near.slice(0, a.params.targets as number)) out.push(id);
 }
 
+/** Where your ship is as you see it, in sub-units. */
+function shipAt(w: AimWorld): { x: number; y: number } | null {
+  const ship = w.commander();
+  const p = ship && w.interpolatedPos(ship.id, w.now());
+  return p ? { x: p.x * SUB_PER_PX, y: p.y * SUB_PER_PX } : null;
+}
+
+/** Which of the units goes there (the sim's `ability` command): one that is ready, rather not on an errand like this already, then the closest. */
+function casterOf(v: ViewSnapshot, t: AimTarget, x: number, y: number): UnitView | null {
+  const units = t.units!.flatMap((id) => v.units.find((u) => u.id === id) ?? []);
+  const ready = units.filter((u) => abilityReady(v, t.ability!, [u.id]).ready);
+  const free = ready.filter((u) => !u.cast);
+  let best: UnitView | null = null;
+  let bestD = Infinity;
+  for (const u of free.length ? free : ready.length ? ready : units) {
+    const d = Math.hypot(u.x - x, u.y - y);
+    if (d < bestD) [best, bestD] = [u, d];
+  }
+  return best;
+}
+
+/** '7.5 IRON + 3.8 COAL', and what auto-buy pays for it. */
+function billOf(v: ViewSnapshot, c: Cost): string {
+  const parts = Object.entries(c.materials ?? {}).map(([k, n]) => `${+n.toFixed(1)} ${k.toUpperCase()}`);
+  if (c.cash) parts.unshift(`$${c.cash}`);
+  const { cash } = lacking(v.you, c);
+  return parts.join(' + ') + (cash ? ` (AUTO-BUY $${Math.ceil(cash / MILLI)})` : '');
+}
+
+/**
+ * The row an ability puts up where the preview is (§9.1), piece by piece as the sim does it (sim/fieldworks.ts): into `pieces`
+ * and `bill`. Why not one of them can stand, or ''.
+ */
+function layOut(w: AimWorld, t: AimTarget, p: AimPreview): string {
+  const [info, v] = [w.info!, w.view!];
+  const [x, y] = [p.x * SUB_PER_PX, p.y * SUB_PER_PX];
+  const from = t.kind === 'ship' ? shipAt(w) : casterOf(v, t, x, y);
+  if (!from) return '';
+  const { def, count, price } = worksOf(w, t.ability!)!;
+  const limit = v.you.buildables.find((b) => b.id === def)?.reason;
+  let n = 0;
+  let why = '';
+  let short = '';
+  for (const [tx, ty] of rowAcross(from.x, from.y, x, y, count)) {
+    const q = previewPlacement(info, v, def, tx, ty, 0, { field: true });
+    const bar = limit ?? (q.ok && tileHeld(info, v, tx, ty) ? 'Units in the way' : null);
+    if (bar) [q.ok, q.reason] = [false, bar];
+    if (q.ok) short ||= shortfall(v, timesCost(price, n + 1));
+    else why ||= q.reason!.toUpperCase();
+    if (short) q.ok = false;
+    if (q.ok) n++;
+    p.pieces.push(q);
+  }
+  p.bill = billOf(v, timesCost(price, n));
+  return n ? '' : short || why;
+}
+
+/** What your units are on their way to put up (a Sapper's rows), as far as it could stand there now. */
+export function rowsToCome(w: AimWorld, out: PlacementPreview[] = []): PlacementPreview[] {
+  const [info, v] = [w.info, w.view];
+  if (!info || !v) return out;
+  for (const { def, cast } of v.units) {
+    if (!cast) continue;
+    const works = worksOf(w, unitDef(def).abilities.find((a) => a.id === cast.id)!);
+    if (!works) continue;
+    for (const [tx, ty] of rowAcross(cast.fromX, cast.fromY, cast.x, cast.y, works.count)) {
+      const q = previewPlacement(info, v, works.def, tx, ty, 0, { field: true });
+      if (q.ok) out.push(q);
+    }
+  }
+  return out;
+}
+
 /** Why an ability can't go where the preview is, or ''; a target it takes draws the preview to it. */
 function abilityReason(w: AimWorld, t: AimTarget, slop: number, p: AimPreview): string {
   const a = t.ability!;
   if (p.tx < 0 || p.ty < 0 || p.tx >= w.info!.mapW || p.ty >= w.info!.mapH) return 'OFF THE MAP';
   if (a.targeting === 'point') {
+    if (a.params.structure) return layOut(w, t, p);
     if (a.on) {
       caught(w, a, p.x, p.y, p.hits);
       if (!p.hits.length) return `NO ${quarry(a)} HERE`;
@@ -611,6 +728,7 @@ export function pointReason(w: AimWorld, t: AimTarget, x: number, y: number, hit
  */
 export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out: AimPreview = emptyPreview(), slop = 0): AimPreview {
   out.hits.length = 0;
+  out.pieces.length = 0;
   out.target = 0;
   out.blocked = aimBlocked(w, t);
   if (Number.isNaN(wx) || Number.isNaN(wy) || !w.info || !w.view) {
@@ -632,8 +750,14 @@ export function aimCheck(w: AimWorld, t: AimTarget, wx: number, wy: number, out:
   } else {
     out.x = Math.round(wx);
     out.y = Math.round(wy);
-    out.tx = Math.floor(wx / PX_PER_TILE);
-    out.ty = Math.floor(wy / PX_PER_TILE);
+    const ship = t.kind === 'ship' && t.ability!.targeting === 'point' && shipAt(w);
+    if (ship) {
+      const at = withinReach(ship, t.ability!, out.x * SUB_PER_PX, out.y * SUB_PER_PX);
+      out.x = at.x / SUB_PER_PX;
+      out.y = at.y / SUB_PER_PX;
+    }
+    out.tx = Math.floor(out.x / PX_PER_TILE);
+    out.ty = Math.floor(out.y / PX_PER_TILE);
     out.reason = t.ability ? abilityReason(w, t, slop, out) : pointReason(w, t, out.x, out.y, out.hits);
   }
   out.ok = !out.blocked && !out.reason;

@@ -40,8 +40,8 @@ export interface Settings {
   confirmBeforeSell: boolean;
   /** Orders buy the materials they lack at your Exchange (§8.8, D-ECON-13); the controller tells the match. */
   autoBuy: boolean;
-  /** Abilities cast on key press or on release (§17.5 "smart cast"). */
-  smartCast: 'press' | 'release';
+  /** Ability keys (§17.5 "smart cast"): 'release' = held down they show where it would go, let go they let it go there (D-CLIENT-56). */
+  castOn: 'press' | 'release';
   /** Hold-vs-toggle for modifiers (Shift queue, etc.). */
   modifierMode: 'hold' | 'toggle';
   /** Rebinding overrides: action id → KeyboardEvent.code. Action ids are defined by the input module. */
@@ -76,7 +76,7 @@ export const DEFAULT_SETTINGS: Settings = {
   leftHanded: false,
   confirmBeforeSell: false,
   autoBuy: false,
-  smartCast: 'press',
+  castOn: 'release',
   modifierMode: 'hold',
   bindings: {},
   reduceShake: false,

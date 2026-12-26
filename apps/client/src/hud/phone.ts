@@ -220,7 +220,7 @@ export class PhoneHud {
         tap: () => item() && ctx.emit({ t: 'Ability', slot: key }),
         tooltip: () => {
           const a = item();
-          return a ? abilityTooltip(a, ctx.client.view) : null;
+          return a ? abilityTooltip(a, ctx.client) : null;
         },
       });
     });

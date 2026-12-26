@@ -24,6 +24,7 @@ import { isqrt, MILLI, SUB_PER_TILE } from '../math/fixed';
 import { atan2Int, dir16 } from '../math/trig';
 import { channelProgress } from '../sim/abilities';
 import { beams, beamTileAt } from '../sim/beams';
+import { changing } from '../sim/deploy';
 import { isMined } from '../sim/factions/contraband';
 import type { LobbySettings } from '../sim/settings';
 import { allGrids, mainGridPower } from '../sim/grid';
@@ -46,7 +47,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 22;
+export const VIEW_VERSION = 23;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -66,6 +67,7 @@ export const UF = {
   MOVING: 1 << 0,
   FIRING: 1 << 1,
   BURROWED: 1 << 2,
+  /** It has set itself up (§11.6), and may be about to pack up again (with DEPLOYING). */
   DEPLOYED: 1 << 3,
   /** Own unit that enemies currently can't see (render dithered for the owner only). */
   STEALTHED: 1 << 4,
@@ -93,6 +95,8 @@ export const UF = {
   MINED: 1 << 19,
   /** At an ability that takes its time (Smash & Grab, §15.1): there is time to stop it. */
   CHANNELING: 1 << 20,
+  /** Unfolding or, together with DEPLOYED, folding again (§11.6). */
+  DEPLOYING: 1 << 21,
 } as const;
 
 /** StructureView.flags bitmask. */
@@ -229,6 +233,17 @@ export interface UnitView {
   cargo: CargoView | null;
   /** Own unit inside a transport or a garrisoned building: that host's id (0 = not inside). */
   inside: number;
+  /** What an own unit is on its way to use an ability on. */
+  cast: CastView | null;
+}
+
+/** An ability (its id), the spot it is for, and where the unit was when it was told to, all in sub-units. */
+export interface CastView {
+  id: string;
+  x: number;
+  y: number;
+  fromX: number;
+  fromY: number;
 }
 
 export interface StructureView {
@@ -943,7 +958,9 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (!still && (u.vx !== 0 || u.vy !== 0)) flags |= UF.MOVING;
   if (tick - u.lastFiredTick < 4) flags |= UF.FIRING;
   if (u.burrowed) flags |= UF.BURROWED;
-  if (u.deployed) flags |= UF.DEPLOYED;
+  const turning = changing(u);
+  if (u.deployed && turning !== 'up') flags |= UF.DEPLOYED;
+  if (turning) flags |= UF.DEPLOYING;
   if (u.isCommander) flags |= UF.COMMANDER;
   if (d.move === 'air') flags |= UF.AIR;
   if (tick - u.lastDamagedTick < 10) flags |= UF.HIT;
@@ -960,6 +977,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   let queued = 0;
   let cargo: CargoView | null = null;
   let inside = 0;
+  let cast: CastView | null = null;
   if (own) {
     if (u.inside) {
       flags |= UF.INSIDE;
@@ -972,6 +990,8 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
     } else flags |= UF.IDLE;
     queued = u.queue.length;
     if (u.gold > 0 || hasAny(u.cargo)) cargo = { gold: u.gold, materials: { ...u.cargo } };
+    const pc = u.fx.pendingCast;
+    if (pc) cast = { id: pc.id, x: pc.x, y: pc.y, fromX: pc.from.x, fromY: pc.from.y };
   }
   return {
     id: u.id,
@@ -995,6 +1015,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
     queued,
     cargo,
     inside,
+    cast,
   };
 }
 

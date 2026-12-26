@@ -12,7 +12,7 @@ const SUB = 256;
 
 function unit(id: number, owner: number, def: string, tx: number, ty: number, o: Partial<UnitView> = {}): UnitView {
   const rel = owner === 0 ? UF.OWN | (o.inside ? UF.INSIDE : UF.SELECTABLE) : UF.HOSTILE;
-  return { id, owner, def, x: (tx * 16 + 8) * SUB, y: (ty * 16 + 8) * SUB, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0, ...o };
+  return { id, owner, def, x: (tx * 16 + 8) * SUB, y: (ty * 16 + 8) * SUB, facing: 0, turret: 0, hp: 100, maxHp: 100, rank: 0, flags: rel, status: 0, target: 0, beam: 0, mineTile: -1, order: null, orderX: 0, orderY: 0, queued: 0, cargo: null, inside: 0, cast: null, ...o };
 }
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {

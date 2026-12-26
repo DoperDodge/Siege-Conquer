@@ -4,6 +4,7 @@
 
 import { ORE_MATERIAL, Ore, T, TERRAIN } from '../data/terrain';
 import type { StructureDef } from '../data/types';
+import { SUB_PER_TILE } from '../math/fixed';
 
 /** Rotated footprint (rot 1/3 swap w and h). */
 export function footprintOf(def: StructureDef, rot: number): [number, number] {
@@ -34,6 +35,27 @@ export function conducts(d: StructureDef): boolean {
 /** Field works ignore the Build Area (§9.1): landmines, Sapper walls, ability-created defenses. */
 export function isFieldWork(d: StructureDef): boolean {
   return !!d.flags?.includes('fieldWork');
+}
+
+/**
+ * `n` tiles in a row across the way from one point to another: the one with that point in it first, then further and
+ * further out to both sides. There are no gaps: nobody gets past between two that touch at a corner.
+ */
+export function rowAcross(fromX: number, fromY: number, x: number, y: number, n: number): [number, number][] {
+  const [dx, dy] = [x - fromX, y - fromY];
+  const [cx, cy] = [Math.floor(x / SUB_PER_TILE), Math.floor(y / SUB_PER_TILE)];
+  const flat = Math.abs(dx) <= Math.abs(dy);
+  const lean = flat ? -dx / (dy || 1) : -dy / dx;
+  return Array.from({ length: n }, (_, i) => {
+    const k = i % 2 ? -(i + 1) / 2 : i / 2;
+    const off = Math.sign(k * lean) * Math.round(Math.abs(k * lean));
+    return flat ? [cx + k, cy + off] : [cx + off, cy + k];
+  });
+}
+
+/** The tiles of the wall that a unit on (tx, ty) makes of itself (§15.6 Rampart Walker), across the way it looks. */
+export function wallTiles(tx: number, ty: number, northSouth: boolean, n: number): [number, number][] {
+  return Array.from({ length: n }, (_, i) => (northSouth ? [tx + i - (n >> 1), ty] : [tx, ty + i - (n >> 1)]));
 }
 
 const ORE_OF_MATERIAL: Record<string, number> = {};

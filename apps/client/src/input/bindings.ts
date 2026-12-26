@@ -14,7 +14,7 @@
 // Mouse buttons are fixed by §17.1 (LMB select, RMB command, MMB pan) and are not in these tables.
 import type { ControlPreset } from '../game/settings';
 
-/** press = fires on key down (abilities: or on release, Settings.smartCast); held = polled every frame; group = control group key. */
+/** press = fires on key down (abilities: and when it comes up, Settings.castOn); held = polled every frame; group = control group key. */
 export type ActionKind = 'press' | 'held' | 'group';
 export type BindingGroup = 'commander' | 'camera' | 'selection' | 'orders' | 'building' | 'interface';
 

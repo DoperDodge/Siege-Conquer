@@ -15,6 +15,7 @@ import { isSetUp } from '../deploy';
 import { satisfactionOf } from '../grid';
 import { moveClassOf, passable } from '../nav';
 import { BK_NONE, blockKindOf } from '../nav/grid';
+import { wallTiles } from '../placerules';
 import { ramparts, rampartsChanged } from '../ramparts';
 import { forUnitsInRadius } from '../spatial';
 import { canAct } from '../status';
@@ -52,18 +53,9 @@ function raiseRamparts(world: World): void {
 
 /** The tiles of a wall `n` tiles long, across the way the unit looks. */
 function wallOf(world: World, u: Unit, n: number): number[] {
-  const W = world.map.width;
+  const { width: W, height: H } = world.map;
   const t = beamTileAt(world, u.x, u.y);
-  const tx = t % W;
-  const ty = (t - tx) / W;
-  const alongX = u.facing % 512 !== 0;
-  const tiles: number[] = [];
-  for (let i = -(n >> 1); i <= n >> 1; i++) {
-    const x = alongX ? tx + i : tx;
-    const y = alongX ? ty : ty + i;
-    if (x >= 0 && y >= 0 && x < W && y < world.map.height) tiles.push(y * W + x);
-  }
-  return tiles;
+  return wallTiles(t % W, Math.floor(t / W), u.facing % 512 !== 0, n).flatMap(([x, y]) => (x >= 0 && y >= 0 && x < W && y < H ? [y * W + x] : []));
 }
 
 /** Does somebody it would keep out stand on this tile? */

@@ -93,9 +93,10 @@ export type Intent =
   | { t: 'Boost'; on: boolean }
   /**
    * Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units: with x/y they go out where
-   * they fit there, else (and always without) the next click or tap is the target (aim mode, D-CLIENT-51).
+   * they fit there, else (and always without) the next click or tap is the target (aim mode, D-CLIENT-51). `hold`: a key
+   * went down that shows them there (true) until it comes up and they go out (false, D-CLIENT-56).
    */
-  | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number }
+  | { t: 'Ability'; slot: AbilitySlot; x?: number; y?: number; target?: number; hold?: boolean }
   /** Phone long-press: manual fire toward a point while held (null releases). */
   | { t: 'ManualFire'; x: number | null; y: number | null }
   /**

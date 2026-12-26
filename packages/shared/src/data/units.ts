@@ -1,9 +1,15 @@
 // Common units (§11.3), Guardians (§10.3), archetype baselines (§11.2) and the commander (§7).
 // Faction rosters live in data/factions/*.ts and are merged by the registry.
 
-import type { UnitDef } from './types';
+import type { AbilityDef, UnitDef } from './types';
 import { weapon } from './weapons';
-import { COMMANDER_TIERS } from './constants';
+import { COMMANDER, COMMANDER_TIERS } from './constants';
+
+/** A flare up to `range` tiles away. */
+const flare = (hotkeySlot: 'E' | 'Z', cooldownSec: number, range: number, radius: number, durationSec: number): AbilityDef => ({
+  id: 'flare', hotkeySlot, cooldownSec, targeting: 'point', range, params: { radius, durationSec },
+  name: 'Flare', desc: `Lights up radius ${radius} for ${durationSec} s, and whoever hides there.`, brief: 'Reveals radius {radius} for {durationSec}s',
+});
 
 /** A unit with the usual sprite for its kind, common to all unless it says whose it is. */
 export const U = (d: Omit<UnitDef, 'faction' | 'sprite' | 'abilities'> & Partial<Pick<UnitDef, 'faction' | 'sprite' | 'abilities'>>): UnitDef => ({
@@ -34,7 +40,7 @@ export type ArchetypeId = keyof typeof ARCHETYPES;
 export const COMMON_UNITS: UnitDef[] = [
   // ------------------------------------------------------------- Common units (§11.3)
   U({ id: 'engineer', archetype: 'special_inf', tier: 1, name: 'Engineer', cost: { cash: 400 }, buildTimeSec: 15, supply: 2, producedAt: 'barracks', armor: 'infantry', move: 'foot', hp: 120, speed: 1.4, vision: 8, weapons: [], flags: ['canCapture', 'repairsBridges', 'defusesMines'], hotkey: 'E', desc: 'Captures neutral sites and damaged enemy structures (consumed).' }),
-  U({ id: 'scout_bike', archetype: 'light_veh', tier: 1, name: 'Scout Bike', cost: { cash: 300 }, buildTimeSec: 10, supply: 2, producedAt: 'war_factory', armor: 'light', move: 'wheeled', hp: 220, speed: 3.2, vision: 12, weapons: [weapon('bike_mg', 'bullet', 10, 5, { air: false })], abilities: [{ id: 'flare', hotkeySlot: 'Z', cooldownSec: 40, targeting: 'point', range: 20, params: { radius: 8, durationSec: 6 }, name: 'Flare' }], hotkey: 'S', desc: 'Fast scout with a Flare.' }),
+  U({ id: 'scout_bike', archetype: 'light_veh', tier: 1, name: 'Scout Bike', cost: { cash: 300 }, buildTimeSec: 10, supply: 2, producedAt: 'war_factory', armor: 'light', move: 'wheeled', hp: 220, speed: 3.2, vision: 12, weapons: [weapon('bike_mg', 'bullet', 10, 5, { air: false })], abilities: [flare('Z', 40, 20, 8, 6)], hotkey: 'S', desc: 'Fast scout with a Flare.' }),
   U({ id: 'harvester', archetype: 'main', tier: 1, name: 'Harvester', cost: { cash: 1400 }, buildTimeSec: 20, supply: 0, producedAt: 'war_factory', armor: 'heavy', move: 'tracked', hp: 1000, speed: 1.4, vision: 6, weapons: [], flags: ['harvester'], harvest: { capacity: 600, ratePerSec: 30 }, hotkey: 'H', requires: ['refinery'], desc: 'Mines gold and returns it to the nearest Refinery. Max 8.' }),
   U({ id: 'skylifter', archetype: 'light_air', tier: 1, name: 'Skylifter', cost: { cash: 900 }, buildTimeSec: 15, supply: 3, producedAt: 'airpad', armor: 'air', move: 'air', hp: 400, speed: 3.0, vision: 10, weapons: [], transport: { slots: 8, accepts: ['infantry', 'light'] }, hotkey: 'L', desc: 'Carries 8 infantry or 1 light vehicle.' }),
   U({ id: 'constructor_drone', archetype: 'light_air', tier: 1, name: 'Constructor Drone', cost: { cash: 250 }, buildTimeSec: 8, supply: 0, producedAt: 'core', armor: 'air', move: 'air', hp: 150, speed: 3.5, vision: 6, weapons: [], buildSpeed: 0.5, flags: ['builder'], hotkey: 'D', desc: 'Builds plans at 0.5×. Cap 4/6/8 by Core tier.' }),
@@ -91,3 +97,6 @@ export function commanderDef(tier: 1 | 2 | 3): UnitDef {
 }
 
 export const COMMANDER_DEFS = [commanderDef(1), commanderDef(2), commanderDef(3)];
+
+/** What every commander has on E (§7.2). On Q it has its faction's signature. */
+export const COMMANDER_FLARE = flare('E', COMMANDER.flareCooldownSec, COMMANDER.flareRange, COMMANDER.flareRadius, COMMANDER.flareSec);

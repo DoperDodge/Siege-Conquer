@@ -39,6 +39,9 @@ function kb(o: { preset?: 'commander' | 'classic'; settings?: Partial<Settings>;
   };
 }
 
+/** An ability key pressed at the cursor, and let go there. */
+const tapped = (slot: string) => [true, false].map((hold) => ({ t: 'Ability', slot, x: 100, y: 200, target: undefined, hold }));
+
 describe('Commander preset', () => {
   it('WASD flies (diagonals normalized); ignored while Ctrl or Alt is held', () => {
     const t = kb();
@@ -74,8 +77,8 @@ describe('Commander preset', () => {
   it('maps the §17.1 press rows to intents', () => {
     const t = kb();
     const cases: [string, Partial<KeyIn>, unknown][] = [
-      ['KeyQ', {}, { t: 'Ability', slot: 'Q', x: 100, y: 200, target: undefined }],
-      ['KeyE', {}, { t: 'Ability', slot: 'E', x: 100, y: 200, target: undefined }],
+      ['KeyQ', {}, tapped('Q')],
+      ['KeyE', {}, tapped('E')],
       // Relic keys only name the slot: the controller aims a point relic, or fires it on the second press (D-CLIENT-29).
       ['KeyY', {}, { t: 'Relic', slot: 0 }],
       ['KeyY', { shift: true }, { t: 'Relic', slot: 1 }],
@@ -91,7 +94,7 @@ describe('Commander preset', () => {
       ['KeyH', {}, { t: 'UnitOrder', order: 'hold' }],
       ['KeyG', {}, { t: 'SetMode', mode: 'guard' }],
       ['KeyP', {}, { t: 'SetMode', mode: 'patrol' }],
-      ['KeyZ', {}, { t: 'Ability', slot: 'Z', x: 100, y: 200, target: undefined }],
+      ['KeyZ', {}, tapped('Z')],
       ['F2', {}, { t: 'SidebarTab', tab: 'IND' }],
       ['F8', {}, { t: 'SidebarTab', tab: 'SPC' }],
       ['KeyJ', {}, { t: 'SetMode', mode: 'repair' }],
@@ -105,7 +108,7 @@ describe('Commander preset', () => {
     for (const [code, m, want] of cases) {
       t.take();
       expect(t.press(code, m), code).toBe(true);
-      expect(t.take(), code).toEqual([want]);
+      expect(t.take(), code).toEqual([want].flat());
     }
   });
 
@@ -134,7 +137,7 @@ describe('Commander preset', () => {
     t.press('Escape');
     expect(t.take()).toEqual([]);
     t.press('KeyQ'); // disarmed: Q casts again
-    expect(types(t.take())).toEqual(['Ability']);
+    expect(t.take()).toEqual(tapped('Q'));
   });
 
   it('control groups: 1–0 recall, Ctrl assign, Shift add, double-tap centres', () => {
@@ -311,13 +314,65 @@ describe('Classic preset (§17.2)', () => {
 });
 
 describe('§17.5 options', () => {
-  it('smart cast on release casts on key-up at the cursor', () => {
-    const t = kb({ settings: { smartCast: 'release' } });
+  it('abilities at once: on key-down, and nothing more when it comes up', () => {
+    const t = kb({ settings: { castOn: 'press' } });
     t.down('KeyQ');
-    expect(t.take()).toEqual([]);
-    t.setAim({ x: 5, y: 6 });
+    expect(t.take()).toEqual([{ t: 'Ability', slot: 'Q', x: 100, y: 200, target: undefined }]);
     t.up('KeyQ');
-    expect(t.take()).toEqual([{ t: 'Ability', slot: 'Q', x: 5, y: 6, target: undefined }]);
+    expect(t.take()).toEqual([]);
+  });
+
+  describe('a held ability key shows where it would go, and lets it go there (D-CLIENT-56)', () => {
+    it('unless you choose otherwise: at the cursor each time', () => {
+      const t = kb();
+      t.down('KeyQ');
+      t.down('KeyQ', { repeat: true });
+      expect(t.take()).toEqual([{ t: 'Ability', slot: 'Q', x: 100, y: 200, target: undefined, hold: true }]);
+      t.setAim({ x: 5, y: 6 });
+      t.up('KeyQ');
+      expect(t.take()).toEqual([{ t: 'Ability', slot: 'Q', x: 5, y: 6, target: undefined, hold: false }]);
+      // Off the map there is no spot: like its button.
+      t.setAim(null);
+      t.press('KeyE');
+      expect(t.take()).toEqual([true, false].map((hold) => ({ t: 'Ability', slot: 'E', hold })));
+    });
+
+    /** Your ship has a Flare to show. */
+    const shown = () => {
+      const t = kb({ controller: true });
+      t.down('KeyE');
+      expect([t.st.mode, t.st.aim?.held]).toEqual(['aim', 'E']);
+      t.take();
+      return { ...t, sent: () => t.transport.sent.filter((c) => c.t === 'cmdr_ability') };
+    };
+
+    it('Esc calls it off, and the key coming up does nothing then', () => {
+      const t = shown();
+      t.press('Escape');
+      expect([t.st.mode, t.st.aim, t.st.menuOpen]).toEqual(['normal', null, false]);
+      t.up('KeyE');
+      expect([t.st.aim, t.sent()]).toEqual([null, []]);
+      // The next Esc is an ordinary one, also while a key is down that shows nothing.
+      t.down('KeyZ');
+      t.press('Escape');
+      expect(t.st.menuOpen).toBe(true);
+    });
+
+    it('so do a lost window, a key that comes up in the chat, and Cmd, which swallows key-ups', () => {
+      const a = shown();
+      a.k.blur();
+      expect([a.st.mode, a.st.aim, a.sent()]).toEqual(['normal', null, []]);
+      a.k.blur();
+      expect([a.st.menuOpen, types(a.take())]).toEqual([false, ['Cancel']]);
+      const b = shown();
+      b.press('Enter');
+      b.up('KeyE', { typing: true });
+      expect([b.st.mode, b.st.aim, b.sent(), !!b.st.chatOpen]).toEqual(['normal', null, [], true]);
+      const c = shown();
+      c.down('MetaLeft', { meta: true });
+      c.up('MetaLeft');
+      expect([c.st.mode, c.st.aim, c.sent()]).toEqual(['normal', null, []]);
+    });
   });
 
   it('modifier toggle mode: a lone Shift tap latches the Queue toggle (not while flying)', () => {

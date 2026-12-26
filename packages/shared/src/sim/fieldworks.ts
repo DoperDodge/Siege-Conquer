@@ -2,28 +2,11 @@
 // it, finished and paid for at once.
 
 import { structureDef } from '../data/registry';
-import { SUB_PER_TILE } from '../math/fixed';
 import { validatePlacement } from './buildarea';
 import { costFor, LACK_VOX, lackFor, spend } from './resources';
 import { buildTicks, inTheWay, placeBuilt, stepAside } from './systems/construction';
 import type { Unit, World } from './types';
 import { emit, vox } from './world';
-
-/**
- * `n` tiles in a row across the way from one point to another: the one with that point in it first, then further and
- * further out to both sides. There are no gaps: nobody gets past between two that touch at a corner.
- */
-export function rowAcross(fromX: number, fromY: number, x: number, y: number, n: number): [number, number][] {
-  const [dx, dy] = [x - fromX, y - fromY];
-  const [cx, cy] = [Math.floor(x / SUB_PER_TILE), Math.floor(y / SUB_PER_TILE)];
-  const flat = Math.abs(dx) <= Math.abs(dy);
-  const lean = flat ? -dx / (dy || 1) : -dy / dx;
-  return Array.from({ length: n }, (_, i) => {
-    const k = i % 2 ? -(i + 1) / 2 : i / 2;
-    const off = Math.sign(k * lean) * Math.round(Math.abs(k * lean));
-    return flat ? [cx + k, cy + off] : [cx + off, cy + k];
-  });
-}
 
 /**
  * Puts one of these on every tile where it may stand, as long as there is enough to pay for it. False = there's not a

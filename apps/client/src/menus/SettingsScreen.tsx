@@ -43,7 +43,7 @@ export function SettingsScreen({ settings, onChange, onBack, overlay }: Settings
             <ToggleRow label="Double-tap to mine" value={settings.doubleTapToMine} onChange={(v) => set('doubleTapToMine', v)} />
             <ToggleRow label="Left-handed" value={settings.leftHanded} onChange={(v) => set('leftHanded', v)} />
             <ToggleRow label="Confirm before sell" value={settings.confirmBeforeSell} onChange={(v) => set('confirmBeforeSell', v)} />
-            <OptionRow label="Ability cast" value={settings.smartCast} options={['press', 'release'] as const} format={(v) => (v === 'press' ? 'On press' : 'On release')} onChange={(v) => set('smartCast', v)} />
+            <OptionRow label="Ability keys" value={settings.castOn} options={['release', 'press'] as const} format={(v) => (v === 'press' ? 'Use at once' : 'Hold to aim')} onChange={(v) => set('castOn', v)} />
             <OptionRow label="Modifiers" value={settings.modifierMode} options={['hold', 'toggle'] as const} onChange={(v) => set('modifierMode', v)} />
             <ToggleRow label="Auto-buy materials" value={settings.autoBuy} onChange={(v) => set('autoBuy', v)} />
             <PixelText text={AUTO_BUY_NOTE} color={C.dim} maxW={FORM_TEXT_W} />

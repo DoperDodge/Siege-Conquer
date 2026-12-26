@@ -10,12 +10,11 @@
 //    removes it, via Select intents).
 //  - Control groups: tap = recall, double-tap = centre, long-press = assign (ControlGroup intents).
 //  - Q signature / E flare with cooldown clock-wipes from PrivateState.abilities; relic slots (Relic), and what
-//    the ship carries beside them (Contraband, §15.1). Point-targeted casts from these buttons aim at the camera
-//    centre (keys aim at the cursor).
+//    the ship carries beside them (Contraband, §15.1). A button aims what needs a spot or a target (D-CLIENT-56).
 //  - Touch follow-camera flight gets a LOCK button that parks the ship (§17.3, state.shipLocked).
 //
 // Per-frame work is change-keyed: text is rebuilt only when the numbers behind it change.
-import { COMMANDER, CONTRABAND, TICK_RATE, hasStructureDef, relicDef, structureDef, type AbilityDef, type Stance } from '@fallpoint/shared';
+import { COMMANDER_FLARE, CONTRABAND, TICK_RATE, hasStructureDef, relicDef, structureDef, type AbilityDef, type Stance } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import { SF, STATUS_BITS, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -26,7 +25,7 @@ import { selectionActions, type SelAction } from '../game/actions';
 import { shipBlocked, signatureMark, signatureOf } from '../game/aim';
 import { cutOff } from '../game/drivers';
 import { flightMode } from '../game/state';
-import { ABILITY_KEYS, HOLD_KEYS, abilityItems, abilityLabel, abilityTooltip, heldTooltip, showAbility, showHeld, type AbilityItem } from './abilities';
+import { ABILITY_KEYS, HOLD_KEYS, abilityItems, abilityLabel, abilityTooltip, heldTooltip, shipTooltip, showAbility, showHeld, type AbilityItem } from './abilities';
 import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
@@ -49,11 +48,6 @@ const STATES = ['plan', 'building', 'active', 'selling', 'packed'];
 
 export function hpColor(frac: number): number {
   return frac > 0.6 ? P.brightGreen : frac > 0.3 ? P.yellow : P.brightRed;
-}
-
-/** Point for HUD-button casts: the camera centre (world px). */
-export function aimPoint(ctx: HudCtx): { x: number; y: number } {
-  return { x: ctx.st.camera.x, y: ctx.st.camera.y };
 }
 
 /**
@@ -354,7 +348,7 @@ export class SelectionPanel {
         tap: () => item() && ctx.emit({ t: 'Ability', slot: key }),
         tooltip: () => {
           const a = item();
-          return a ? abilityTooltip(a, ctx.client.view) : { title: `NO ABILITY (${key})` };
+          return a ? abilityTooltip(a, ctx.client) : { title: `NO ABILITY (${key})` };
         },
       });
     });
@@ -910,22 +904,16 @@ export class CommanderBar {
       icon: sharedIcon('signature'),
       iconScale: s,
       hotkey: 'Q',
-      tap: () => ctx.emit({ t: 'Ability', slot: 'Q', ...aimPoint(ctx) }),
-      tooltip: () => this.sigTooltip(),
+      tap: () => ctx.emit({ t: 'Ability', slot: 'Q' }),
+      tooltip: () => (this.sig ? shipTooltip(this.sig, 'Q', ctx.client) : { title: 'SIGNATURE (Q)' }),
     });
     this.e = ctx.button(parent, {
       name: 'cmdr-e',
       icon: sharedIcon('flare'),
       iconScale: s,
       hotkey: 'E',
-      tap: () => ctx.emit({ t: 'Ability', slot: 'E', ...aimPoint(ctx) }),
-      tooltip: () => ({
-        title: 'FLARE (E)',
-        lines: [
-          { text: `Reveals radius ${COMMANDER.flareRadius} for ${COMMANDER.flareSec}s at the view centre.`, color: INK.text },
-          { text: `COOLDOWN ${COMMANDER.flareCooldownSec}S`, color: INK.dim },
-        ],
-      }),
+      tap: () => ctx.emit({ t: 'Ability', slot: 'E' }),
+      tooltip: () => shipTooltip(COMMANDER_FLARE, 'E', ctx.client),
     });
     this.lock = opts.lock
       ? ctx.button(parent, {
@@ -975,17 +963,6 @@ export class CommanderBar {
     return signatureOf(this.ctx.client.info, this.ctx.client.me);
   }
 
-  private sigTooltip(): TooltipSpec {
-    const a = this.sig;
-    if (!a) return { title: 'SIGNATURE (Q)' };
-    const v = this.ctx.client.view;
-    const why = v ? shipBlocked(v, a) : '';
-    return {
-      title: `${(a.name ?? a.id).toUpperCase()} (Q)`,
-      lines: [...(a.desc ? [{ text: a.desc }] : []), { text: `COOLDOWN ${a.cooldownSec}S`, color: INK.dim }, ...(why ? [{ text: why, color: INK.bad }] : [])],
-    };
-  }
-
   layout(q: Rect, e: Rect, lock: Rect | null, relics: Rect[] = [], hold: Rect[] = []): void {
     this.q.setRect(q);
     this.e.setRect(e);
@@ -1005,10 +982,12 @@ export class CommanderBar {
     const respawn = you.commanderRespawnTick >= 0 ? Math.max(0, Math.ceil((you.commanderRespawnTick - v.tick) / TICK_RATE)) : 0;
     this.q.disabled = dead || (!!sig && shipBlocked(v, sig) !== '');
     this.e.disabled = dead;
-    // Lit while it goes on, and while pressing it would take something: what that is, it picks itself.
-    this.q.active = (!!sig && you.channel?.ability === sig.id) || signatureMark(c) > 0;
+    // Lit while it is aimed or goes on, and while pressing it would take something: what that is, it picks itself.
+    const aimed = this.ctx.st.aim?.ability;
+    this.q.active = (!!sig && (aimed === sig || you.channel?.ability === sig.id)) || signatureMark(c) > 0;
+    this.e.active = aimed === COMMANDER_FLARE;
     this.q.setCooldown(dead ? 0 : cooldownFrac(you.abilities.signature, (sig?.cooldownSec ?? 0) * TICK_RATE));
-    this.e.setCooldown(dead ? 0 : cooldownFrac(you.abilities.flare, COMMANDER.flareCooldownSec * TICK_RATE));
+    this.e.setCooldown(dead ? 0 : cooldownFrac(you.abilities.flare, COMMANDER_FLARE.cooldownSec * TICK_RATE));
     // Badges: seconds left (respawn countdown on Q while the commander is down).
     const qb = dead ? (respawn > 0 ? 1000 + respawn : -1) : you.abilities.signature > 0 ? Math.ceil(you.abilities.signature / TICK_RATE) : -1;
     const eb = !dead && you.abilities.flare > 0 ? Math.ceil(you.abilities.flare / TICK_RATE) : -1;

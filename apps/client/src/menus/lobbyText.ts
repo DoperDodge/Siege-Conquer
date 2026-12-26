@@ -1,6 +1,6 @@
 // Labels and option lists for the online screens (§14.2, §18.8). Pure functions, so the lobby screens stay thin
 // and this file is unit-tested. Option lists come from shared data/lobby.ts, the same lists the server accepts.
-import { FACTIONS, FACTION_IDS, mapDef, type FactionId, type MapDef } from '@fallpoint/shared';
+import { FACTIONS, FACTION_IDS, mapDef, type FactionDef, type FactionId, type MapDef } from '@fallpoint/shared';
 import { GRACE_STEPS_SEC, LOBBY_OPTIONS, LOCATOR_RANGE, lobbyMaps, MAX_PLAYERS_RANGE, maxPlayersFor, PAUSES_RANGE } from '@fallpoint/shared/data/lobby';
 import { paletteHex, PLAYER_RAMPS, rampById } from '@fallpoint/shared/data/palette';
 import type { LobbyFaction, LobbyRow, LobbySlot, LobbyState } from '@fallpoint/shared/net/protocol';
@@ -23,6 +23,9 @@ const MODE_NAMES: Record<GameMode, string> = {
 };
 
 export const modeName = (m: GameMode): string => MODE_NAMES[m] ?? m;
+
+/** How hard a faction is to play, and whether its own army is still to come. */
+export const difficultyText = (f: Pick<FactionDef, 'difficulty' | 'roster'>): string => `Difficulty ${'*'.repeat(f.difficulty)}${f.roster.length ? '' : '  - common units only for now'}`;
 
 export function clock(sec: number): string {
   const s = Math.max(0, Math.round(sec));

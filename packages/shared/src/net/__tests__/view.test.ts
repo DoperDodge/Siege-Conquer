@@ -445,6 +445,58 @@ describe('buildView', () => {
     expect(got.structures.find((s) => s.id === drill.id)!).toMatchObject({ targeting: 'nearest', priority: 1 });
   });
 
+  it('a unit on its way to a spot for an ability says which one, where, and from where it was sent, but only to its owner', () => {
+    const sim = testSim({ factions: ['bulwark', PLAIN] });
+    const w = sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    const sapper = spawnUnit(w, 'sapper', 0, 0, 0);
+    placeUnit(sapper, 110, 120);
+    const eye = spawnUnit(w, 'rifleman', 1, 0, 0);
+    placeUnit(eye, 113, 122);
+    eye.fx.scripted = true;
+    const from = { x: sapper.x, y: sapper.y };
+    const cast = (pid: number) => {
+      see(w);
+      const v = new SnapshotDecoder().decode(new SnapshotEncoder().encode(buildView(w, pid, createViewerState(w, pid)), 1).bytes).view;
+      return v.units.find((u) => u.id === sapper.id)!.cast;
+    };
+    expect([cast(0), cast(1)]).toEqual([null, null]);
+    sim.command(0, { t: 'ability', units: [sapper.id], ability: 'field_wall', x: 116 * SUB_PER_TILE, y: 121 * SUB_PER_TILE });
+    run(sim, 10);
+    expect(sapper.x).toBeGreaterThan(from.x);
+    expect([cast(0), cast(1)]).toEqual([{ id: 'field_wall', x: 116 * SUB_PER_TILE, y: 121 * SUB_PER_TILE, fromX: from.x, fromY: from.y }, null]);
+    // Another order, and it has something else to do.
+    sim.command(0, { t: 'stop', units: [sapper.id] });
+    run(sim, 2);
+    expect(cast(0)).toBeNull();
+  });
+
+  it('whoever sees a unit sees whether it has set up, and whether it is just unfolding or folding (§11.6)', () => {
+    const sim = testSim({ factions: ['bulwark', PLAIN] });
+    const w = sim.world;
+    weaponsFree(w);
+    for (const p of w.players) benchCommander(w, p.id);
+    const walker = spawnUnit(w, 'rampart_walker', 0, 0, 0);
+    placeUnit(walker, 110, 120);
+    const eye = spawnUnit(w, 'rifleman', 1, 0, 0);
+    placeUnit(eye, 114, 120);
+    eye.fx.scripted = true;
+    const { DEPLOYED, DEPLOYING } = UF;
+    const state = () => [0, 1].map((pid) => buildView(w, pid, createViewerState(w, pid)).units.find((u) => u.id === walker.id)!.flags & (DEPLOYED | DEPLOYING));
+    const told = (secs: number) => {
+      sim.command(0, { t: 'deploy', units: [walker.id] });
+      run(sim, 2);
+      const during = state();
+      run(sim, secs * TICK_RATE);
+      return [during, state()];
+    };
+    see(w);
+    expect(state()).toEqual([0, 0]);
+    expect(told(1)).toEqual([[DEPLOYING, DEPLOYING], [DEPLOYED, DEPLOYED]]);
+    expect(told(2)).toEqual([[DEPLOYED | DEPLOYING, DEPLOYED | DEPLOYING], [0, 0]]);
+  });
+
   it('everybody who sees a building sees whether it is manned, but not by whom (§11.9)', () => {
     const sim = testSim({ factions: [PLAIN, 'bulwark'] });
     const w = sim.world;
