@@ -1937,18 +1937,24 @@ export class Bot {
     const fighters = [...this.sightings.values()].filter((f) => f.tick === this.lookedAt);
     for (const [id, until] of [...this.recalled]) if (until <= world.tick) this.recalled.delete(id);
     const { up, down } = setUps(world, p, units.filter((u) => !this.recalled.has(u.id)), { fighters, structs: this.enemyStructs, target: this.siege }, this.dugIn);
-    // Whoever has something else to do can't stay: sent away, on an errand, or the scout.
-    for (const u of world.units.values()) if (u.owner === this.pid && staysPut(u) && (this.recalled.has(u.id) || this.away.has(u.id) || u.id === this.scoutId)) down.push(u.id);
+    // Whoever has got an errand to run can't stay.
+    for (const id of this.away) {
+      const u = world.units.get(id);
+      if (u && staysPut(u)) down.push(id);
+    }
     if (up.length) this.cmd({ t: 'deploy', units: up });
     if (down.length) this.cmd({ t: 'deploy', units: down });
   }
 
-  /** Order a group away from where it is. Whoever has set itself up packs up first, and goes along as soon as that is done. */
+  /**
+   * Order a group away from where it is. Whoever has set itself up packs up first and goes along as soon as that is done;
+   * whoever has only just been told to do so doesn't begin with it. None of them does it again for a while.
+   */
   private sendOff(world: World, units: readonly Unit[], c: Command): boolean {
     if (!units.length || this.tokens < 1000) return false;
-    const ids = units.filter(staysPut).map((u) => u.id);
-    for (const id of ids) this.recalled.set(id, world.tick + AI.setUp.recallSec * T);
-    if (ids.length) this.push({ t: 'deploy', units: ids });
+    const put = units.filter((u) => staysPut(u) || this.dugIn.get(u.id) === world.tick).map((u) => u.id);
+    for (const u of units) this.recalled.set(u.id, world.tick + AI.setUp.recallSec * T);
+    if (put.length) this.push({ t: 'deploy', units: put });
     return this.cmd(c);
   }
 

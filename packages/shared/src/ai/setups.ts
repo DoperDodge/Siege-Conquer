@@ -4,7 +4,7 @@
 import { AI } from '../data/ai';
 import { structureDef, unitDef } from '../data/registry';
 import { dist2, TICK_RATE } from '../math/fixed';
-import { changing, staysPut } from '../sim/deploy';
+import { staysPut } from '../sim/deploy';
 import { weaponRangeSub } from '../sim/targeting';
 import type { Player, Unit, World } from '../sim/types';
 import { inReach, type Sight, strength, turretWorth } from './army';
@@ -35,15 +35,14 @@ export function setUps(world: World, p: Player, units: readonly Unit[], around: 
   for (const id of [...busy.keys()]) if (!world.units.has(id)) busy.delete(id);
   for (const u of units) {
     if (!unitDef(u.def).deploy) continue;
-    const put = staysPut(u);
-    if (!put && u.order?.k === 'move' && !u.order.attackMove) continue;
+    if (u.order?.k === 'repair' || (u.order?.k === 'move' && !u.order.attackMove)) continue; // on its way to somewhere
     const troops = around.fighters.filter((f) => reaches(world, u, f));
     const near = around.structs.filter((k) => inReach(world, u, k));
     const guns = near.reduce((v, k) => v + turretWorth(k.def), 0);
     const long = u.order?.k === 'attack' && u.order.target === around.target && near.some((k) => k.id === around.target && structureDef(k.def).hp >= c.targetHp);
-    if (put) {
+    if (staysPut(u)) {
       if (long || guns > 0 || troops.length) busy.set(u.id, world.tick);
-      if (!changing(u) && world.tick - (busy.get(u.id) ?? 0) >= c.calmSec * TICK_RATE) down.push(u.id);
+      if (world.tick - (busy.get(u.id) ?? 0) >= c.calmSec * TICK_RATE) down.push(u.id);
     } else if (long || strength(world, p, troops) + guns >= c.min) {
       busy.set(u.id, world.tick);
       up.push(u.id);

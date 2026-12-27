@@ -354,7 +354,7 @@ function flowTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
     // It leads nowhere from here, or only up to what has gone up since it was made.
     if (chain.length === 0 || (nxt < 0 && ff.graphVersion !== g.version)) return repath(world, nav, u, st);
     // Fields know nothing of parked vehicles. Most make way, but not one that has dug in.
-    if (world.tick >= st.detourAt && chain.slice(0, L_DETOUR_LOOK).some((i) => parkedOn(nav, i, world.tick) === PK_DUG)) return detour(world, nav, u, st);
+    if (chain.some((i) => parkedOn(nav, i, world.tick) === PK_DUG)) return detour(world, nav, u, st);
     st.ft = chain[0];
     for (let i = chain.length - 1; i > 0; i--) {
       const c = chain[i];

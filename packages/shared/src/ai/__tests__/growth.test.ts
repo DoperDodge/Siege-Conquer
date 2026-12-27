@@ -1,7 +1,7 @@
 // How a bot grows after its opening (§24 Build), what it pays for it, and what troops and turrets are worth in a fight (§24 Army).
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
-import { factionStructureId, structureDef, unitDef } from '../../data/registry';
+import { factionStructureId, registerFaction, structureDef, unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
 import { MILLI, TICK_RATE } from '../../math/fixed';
 import { PLAIN, benchCommander, core, madeUp, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
@@ -188,6 +188,10 @@ describe('growing', () => {
     // Those that have something to build from the start: tanks and buggies, or the Scrapjack.
     expect(first(PLAIN)).toEqual(['war_factory', 'barracks']);
     expect(first('plunder')).toEqual(['war_factory', 'barracks']);
+    // One without a mix of its own, whose only vehicle is a tank of tier 2.
+    const heavy = madeUp('xheavy', { roster: ['rifleman', 'xheavy_tank'] });
+    registerFaction({ faction: heavy, units: [{ ...unitDef('battle_tank'), id: 'xheavy_tank', faction: heavy, tier: 2 }] });
+    expect(first(heavy)).toEqual(['barracks', 'tech_lab']);
   });
 
   it('builds Airpads only for an army that flies', () => {

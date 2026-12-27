@@ -1,7 +1,7 @@
 // Attack waves (§24 Army): when a bot leaves, what it shoots at in an enemy base, when it turns back, whom it leaves at home.
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, DENSE_ARMY } from '../../data/ai';
-import { COMMANDER, DEFENSES, HEAL_HP_COUNTED } from '../../data/constants';
+import { COMMANDER, CORE_SIZE, DEFENSES, HEAL_HP_COUNTED } from '../../data/constants';
 import { unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
@@ -248,6 +248,20 @@ describe('in an enemy base', () => {
     about(sec(PLAIN, true), ship + mender);
     expect(guns).toBeLessThan((ship + mender) * 1.5);
     expect(sec('bulwark', true)).toBe(Infinity);
+  });
+
+  it('only a Mender beside the Core counts for that, and only one of its owner', () => {
+    const { bot, w, far } = war('normal', [PLAIN, PLAIN, PLAIN]);
+    const b = peek(bot);
+    const at = { id: far.id, def: 'core', owner: 1, x: far.x, y: far.y };
+    const mended = (owner: number, tiles: number) => {
+      b.enemyStructs = [at, { id: 900, def: 'mender', owner, x: far.x, y: far.y - tiles * S }];
+      return b.mendedPerSec(w, at);
+    };
+    const reach = DEFENSES.menderRadius + CORE_SIZE / 2;
+    const alone = (HEAL_HP_COUNTED * COMMANDER.repairPctPerSec) / 100;
+    expect(mended(1, reach)).toBeGreaterThan(alone + 50);
+    expect([mended(1, reach + 1), mended(2, reach)]).toEqual([alone, alone]);
   });
 
   it('fights an army that is a match for it instead', () => {
@@ -522,6 +536,34 @@ describe('turning back', () => {
     b.enemyStructs = [];
     w.vision[0].ghosts.clear();
     run(sim, 2 * THINK);
+    expect(b.mode).toBe('muster');
+  });
+
+  it('has done its work once the base has fallen: with too little left for the next one it goes home, out of breath or not', () => {
+    const s = war('normal', [PLAIN, PLAIN, PLAIN]);
+    const { sim, bot, w, fx, fy } = s;
+    const b = peek(bot);
+    send(s, army(sim, 0, 'battle_tank', 2, fx - 14, fy));
+    run(sim, THINK);
+    expect(b.mode).toBe('attack');
+    w.players[1].alive = false;
+    b.tokens = -5000;
+    run(sim, THINK);
+    expect(b.mode).toBe('muster');
+  });
+
+  it('is over as soon as nobody is left of it, out of breath or not', () => {
+    const s = war();
+    const { sim, bot, fx, fy, hx, hy } = s;
+    const b = peek(bot);
+    army(sim, 0, 'battle_tank', 1, hx + 8, hy);
+    const wave = army(sim, 0, 'battle_tank', 2, fx - 14, fy);
+    send(s, wave);
+    run(sim, THINK);
+    expect(b.mode).toBe('attack');
+    for (const u of wave) u.hp = 0;
+    b.tokens = -5000;
+    run(sim, THINK);
     expect(b.mode).toBe('muster');
   });
 

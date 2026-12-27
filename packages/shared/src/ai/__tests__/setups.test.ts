@@ -6,11 +6,13 @@ import { unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import type { Command } from '../../sim/commands';
-import { isSetUp, staysPut } from '../../sim/deploy';
+import { changing, deploy, isSetUp, staysPut } from '../../sim/deploy';
 import { placeBuilt } from '../../sim/systems/construction';
 import { inRangeOf } from '../../sim/targeting';
-import type { Unit } from '../../sim/types';
-import { PLAIN, rich, run, see, wire } from '../../sim/__tests__/helpers';
+import type { Order, Unit } from '../../sim/types';
+import { placeUnit, PLAIN, rich, run, see, wire } from '../../sim/__tests__/helpers';
+import { inReach, type Sight } from '../army';
+import { type Around, setUps } from '../setups';
 import { after, army, peek, send, war, type War } from './helpers';
 
 const S = SUB_PER_TILE;
@@ -41,6 +43,79 @@ function front(def: string, n: number, foe: string, foes: number, gap: number, l
   b.sent.length = 0;
   return { ...b, own, them, x, y };
 }
+
+describe('the rule by itself', () => {
+  /** One unit in the open, asked again and again with whatever the bot knows of around it. */
+  const post = (def = 'rampart_walker') => {
+    const { sim, w, detach } = war('normal', SIDES);
+    detach();
+    const [u] = army(sim, 0, def, 1, 100, 100);
+    const busy = new Map<number, number>();
+    const tank = (gap: number): Sight => ({ id: 1, def: 'battle_tank', owner: 1, x: u.x + gap * S, y: u.y, hp: 750, maxHp: 750 });
+    const ask = (around: Partial<Around> = {}): 'up' | 'down' | '' => {
+      const { up, down } = setUps(w, w.players[0], [u], { fighters: [], structs: [], target: 0, ...around }, busy);
+      return up.length ? 'up' : down.length ? 'down' : '';
+    };
+    return { w, u, busy, tank, ask };
+  };
+
+  it('gives it time after the last enemy has left, from the moment it was told to set up', () => {
+    const { w, u, tank, ask } = post();
+    expect(ask({ fighters: [tank(5)] })).toBe('up');
+    u.deployed = true;
+    w.tick += AI.setUp.calmSec * T - 1;
+    expect(ask()).toBe('');
+    w.tick += 1;
+    expect(ask()).toBe('down');
+  });
+
+  it('has it turn round half way if everybody has gone before it is done', () => {
+    const { w, u, tank, ask } = post('bastion_colossus');
+    expect(ask({ fighters: [tank(5)] })).toBe('up');
+    deploy(w, u, true);
+    w.tick += AI.setUp.calmSec * T;
+    expect(changing(u)).toBe('up');
+    expect(ask({ fighters: [tank(5)] })).toBe('');
+    w.tick += AI.setUp.calmSec * T;
+    expect(ask()).toBe('down');
+  });
+
+  it('sets up for a Core that it is shooting at, not for a hut', () => {
+    const at = (def: string) => {
+      const { u, ask } = post();
+      u.order = { k: 'attack', target: 7 };
+      return ask({ structs: [{ id: 7, def, x: u.x + 4 * S, y: u.y }], target: 7 });
+    };
+    expect(at('core')).toBe('up');
+    expect(at('wind_turbine')).toBe('');
+  });
+
+  it('holds nobody up who has been sent somewhere without a fight, or to be mended', () => {
+    const on = (order: Order | null) => {
+      const { u, tank, ask } = post();
+      u.order = order;
+      return ask({ fighters: [tank(5)] });
+    };
+    const to = { x: 60 * S, y: 60 * S };
+    expect([on(null), on({ k: 'move', ...to, attackMove: true })]).toEqual(['up', 'up']);
+    expect([on({ k: 'move', ...to }), on({ k: 'repair', target: 7, ...to })]).toEqual(['', '']);
+  });
+
+  it('forgets whoever is gone', () => {
+    const { busy, ask } = post();
+    busy.set(999_999, 5);
+    ask();
+    expect(busy.size).toBe(0);
+  });
+
+  it('a building is in reach by the distance from its edge, whatever the direction', () => {
+    const { w, u } = post();
+    const at = (dx: number, dy: number) => inReach(w, u, { def: 'wind_turbine', x: u.x + dx * S, y: u.y + dy * S });
+    const r = RANGE + 1; // from its middle
+    expect([at(r, 0), at(-r, 0), at(0, r), at(0, -r), at(r - 2, r - 2)]).toEqual([true, true, true, true, true]);
+    expect([at(r + 1, 0), at(0, r + 1), at(0, -20), at(r - 1, r - 1)]).toEqual([false, false, false, false]);
+  });
+});
 
 describe('where there is a fight', () => {
   it('sets up everybody who has enemies in reach, with one order', () => {
@@ -116,6 +191,21 @@ describe('where there is a fight', () => {
     expect(stays(4)).toBe(true);
     expect(stays(RANGE + 1)).toBe(true); // Bulwark's troops reach a tile farther once they have stood still for 3 s
     expect(stays(RANGE + 2)).toBe(false);
+  });
+
+  it('goes by the enemies it sees, not by where one was a while ago', () => {
+    const { bot, w, sent, own, detach } = front('rampart_walker', 1, 'battle_tank', 0, 6);
+    detach();
+    const b = peek(bot);
+    b.perceive(w, w.players[0]);
+    const told = (ago: number) => {
+      sent.length = 0;
+      b.sightings.set(77, { id: 77, def: 'battle_tank', owner: 1, x: own[0].x + 5 * S, y: own[0].y, hp: 750, maxHp: 750, tick: b.lookedAt - ago });
+      b.digIn(w, w.players[0], own);
+      return deploys(sent);
+    };
+    expect(told(THINK)).toEqual([]);
+    expect(told(0)).toEqual([ids(own)]);
   });
 
   it('gives them no orders to go anywhere meanwhile', () => {
@@ -229,6 +319,63 @@ describe('in an enemy base', () => {
     expect(at(RANGE + 2).up).toBe(false);
   });
 
+  /** One Walker `gap` tiles west of the middle of the enemy Core, and what a think of the siege has the bot tell it. */
+  const siege = (gap: number, put: boolean, foes: (b: War, u: Unit) => Unit[] = () => []) => {
+    const b = war('normal', SIDES);
+    const { sim, bot, w, far, sent, fx, fy } = b;
+    army(sim, 0, 'scout_bike', 1, fx - 9, fy + 6); // so that it sees all of this
+    const [u] = army(sim, 0, 'rampart_walker', 1, 100, 100);
+    u.x = far.x - gap * S;
+    u.y = far.y;
+    u.deployed = put;
+    if (put) u.order = { k: 'attack', target: far.id };
+    const them = foes(b, u);
+    see(w);
+    b.detach();
+    const me = peek(bot);
+    me.perceive(w, w.players[0]);
+    sent.length = 0;
+    const wave = [...w.units.values()].filter((v) => v.owner === 0 && v.def === 'rampart_walker');
+    me.besiege(w, w.players[0], wave, { to: me.coreOf(w, 1), race: false, fight: false, foes: them.map((f) => me.sightings.get(f.id)) });
+    return { ...b, u, them, wave };
+  };
+
+  it('tells nobody who has dug in to come closer, or to shoot at what is out of reach', () => {
+    const told = (gap: number, put: boolean) => {
+      const { sent, u } = siege(gap, put);
+      if (put) return sent;
+      expect(sent).toHaveLength(1);
+      expect((sent[0] as { units: number[] }).units).toEqual([u.id]);
+      return sent[0].t;
+    };
+    // Two tiles from its middle to its edge, and a Walker reaches 6 (or 7 tiles).
+    expect([told(9.5, false), told(12, false)]).toEqual(['attack', 'move']);
+    for (const gap of [9.5, 12]) {
+      const b = siege(gap, true);
+      b.u.order = null;
+      b.sent.length = 0;
+      peek(b.bot).besiege(b.w, b.w.players[0], b.wave, { to: peek(b.bot).coreOf(b.w, 1), race: false, fight: false, foes: [] });
+      expect(b.sent, `${gap}`).toEqual([]);
+    }
+  });
+
+  it('sends only those against raiders who can get at them: whoever has dug in out of their reach goes on with the Core', () => {
+    let free: Unit | undefined;
+    const { sent, u, them } = siege(7, true, (b, put) => {
+      [free] = army(b.sim, 0, 'rampart_walker', 1, 100, 100);
+      Object.assign(free, { x: put.x, y: put.y + 2 * S });
+      const [foe] = army(b.sim, 1, 'battle_tank', 1, 100, 100);
+      Object.assign(foe, { x: put.x - 10 * S, y: put.y });
+      foe.fx.scripted = true;
+      return [foe];
+    });
+    const to = sent.map((c) => [c.t, (c as { units: number[] }).units]);
+    expect(them).toHaveLength(1);
+    expect(to).toHaveLength(1);
+    expect(to[0][1]).toEqual([free!.id]);
+    expect(u.order).toMatchObject({ k: 'attack' });
+  });
+
   it('aims those who are set up only at what they can reach', () => {
     const { sim, own, w } = wave(6, 14, (b) => {
       const s = placeBuilt(b.w, 'pulse_laser', 1, b.fx - 8, b.fy - 1);
@@ -305,6 +452,80 @@ describe('when they are needed elsewhere', () => {
     const x0 = b.own.map((u) => u.x);
     run(b.sim, 8 * T);
     b.own.forEach((u, i) => expect(u.x).toBeLessThan(x0[i] - S));
+  });
+
+  it('nobody stays behind whom it was just about to have dig in', () => {
+    const b = war('normal', SIDES);
+    const { sim, w, fx, fy } = b;
+    const own = army(sim, 0, 'rampart_walker', 4, fx - 24, fy);
+    send(b, own);
+    for (const u of army(sim, 1, 'battle_tank', 20, fx - 18, fy - 2)) {
+      u.fx.scripted = true;
+      u.stance = 'hold_fire';
+    }
+    see(w);
+    b.sent.length = 0;
+    const x0 = own.map((u) => u.x);
+    run(sim, THINK + 1);
+    expect(deploys(b.sent)[0]).toEqual(ids(own));
+    expect(peek(b.bot).mode).toBe('muster');
+    for (let i = 0; i < 6; i++) {
+      expect(own.some(staysPut), `s ${i}`).toBe(false);
+      run(sim, T);
+    }
+    own.forEach((u, i) => expect(u.x, `${i}`).toBeLessThan(x0[i] - 2 * S));
+  });
+
+  /** Three Walkers in a column, only the first of them with an enemy in reach and set up, and a bot that does nothing by itself. */
+  const mixed = () => {
+    const b = front('rampart_walker', 3, 'battle_tank', 1, 6);
+    run(b.sim, 2 * T);
+    expect(b.own.map(isSetUp)).toEqual([true, false, false]);
+    b.detach();
+    b.sent.length = 0;
+    const go: Command = { t: 'move', units: ids(b.own), x: b.own[0].x - 20 * S, y: b.own[0].y };
+    return { ...b, me: peek(b.bot), p: b.w.players[0], go };
+  };
+
+  it('only those who are set up are told to pack up, ahead of the order for all of them', () => {
+    const { w, sent, own, me, go } = mixed();
+    me.tokens = 5000;
+    me.dugIn.set(own[1].id, w.tick - 30 * T); // it had been, but not any more
+    expect(me.sendOff(w, own, go)).toBe(true);
+    expect(sent).toEqual([{ t: 'deploy', units: [own[0].id] }, go]);
+  });
+
+  it('nobody packs up for an order it has no breath to give', () => {
+    const { w, sent, own, me, go } = mixed();
+    me.tokens = 900;
+    expect(me.sendOff(w, own, go)).toBe(false);
+    expect(sent).toEqual([]);
+    expect(me.recalled.size).toBe(0);
+  });
+
+  it('none of those sent away digs in again for a while, whatever it is told to do on the way', () => {
+    const { sim, w, sent, own, them, me, p, go } = mixed();
+    for (const [i, u] of own.entries()) placeUnit(u, Math.floor(them[0].x / S) - 5, Math.floor(them[0].y / S) + i - 1);
+    me.tokens = 5000;
+    me.sendOff(w, own, go);
+    const until = w.tick + AI.setUp.recallSec * T;
+    run(sim, 3 * T);
+    for (const [i, u] of own.entries()) {
+      placeUnit(u, Math.floor(them[0].x / S) - 5, Math.floor(them[0].y / S) + i - 1);
+      u.order = { k: 'move', x: 10 * S, y: 10 * S, attackMove: true };
+    }
+    const told = () => {
+      see(w);
+      me.perceive(w, p);
+      me.tokens = 5000;
+      sent.length = 0;
+      me.digIn(w, p, own);
+      return deploys(sent);
+    };
+    w.tick = until - 1;
+    expect(told()).toEqual([]);
+    w.tick = until;
+    expect(told()).toEqual([ids(own)]);
   });
 
   it('fall back to the reinforcements with the others', () => {

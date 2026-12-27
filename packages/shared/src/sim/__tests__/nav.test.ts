@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import '../../index';
+import { MOVEMENT } from '../../data/constants';
 import { structureDef } from '../../data/registry';
 import { T } from '../../data/terrain';
 import { SUB_PER_TILE } from '../../math/fixed';
 import { findPath, goalWasUnreachable, isMoving, issueMove, navStats, passable, pathEnd, reachable, nearestPassable, stopMoving } from '../nav';
-import { ENDS_CACHE, MAX_NODES } from '../nav/consts';
-import { layerFor } from '../nav/collide';
-import { getNav } from '../nav/grid';
-import { lineClear } from '../nav/search';
+import { COST_PER_TILE, DIRECT_CAP, DIRECT_MARGIN, ENDS_CACHE, MAX_NODES } from '../nav/consts';
+import { layerFor, markParked } from '../nav/collide';
+import { getNav, park, parkedOn, PK_DUG, PK_SHOVE } from '../nav/grid';
+import { astar, lineClear, type SearchOpts } from '../nav/search';
 import type { NavWorld } from '../nav/types';
 import { coreRadius } from '../systems/matchflow';
 import { movement } from '../systems/movement';
@@ -597,6 +598,35 @@ describe('nav: paths', () => {
     expect(drive(...Array.from({ length: 13 }, (_, i): [number, number] => [178, 44 + i]))).toBeLessThan(free + 4);
   });
 
+  it('a group drives up to those that only stand in the way, as most of them make way, but turns off early where somebody has dug in', () => {
+    /** Has anybody of a group looked for a way of its own by the time that its first ones are two tiles away from the row? */
+    const turned = (deployed: boolean) => {
+      const sim = arena();
+      const w = sim.world;
+      for (const u of dugIn(w, ...Array.from({ length: 5 }, (_, i): [number, number] => [172, 48 + i]))) u.deployed = deployed;
+      const us = Array.from({ length: 12 }, (_, i) => spawnUnit(w, 'battle_tank', 0, sub(150 + (i % 4)), sub(49 + Math.floor(i / 4))));
+      for (const u of us) issueMove(w, u, sub(205), sub(50));
+      while (us.some((u) => u.pathPending)) stepNav(w);
+      expect(navStats(w).flowsBuilt).toBeGreaterThan(0);
+      const n0 = navStats(w).served;
+      while (Math.max(...us.map((u) => u.x)) < sub(170)) stepNav(w);
+      return navStats(w).served > n0;
+    };
+    expect([turned(false), turned(true)]).toEqual([false, true]);
+  });
+
+  it('goes as close as it can to where somebody has dug in, on long ones too, and plans that way only once', () => {
+    const sim = arena();
+    const w = sim.world;
+    dugIn(w, [205, 50]);
+    const u = spawnUnit(w, 'battle_tank', 0, sub(150), sub(50));
+    issueMove(w, u, sub(205), sub(50));
+    while (distTiles(u, 205, 50) > 8) stepNav(w);
+    expect(navStats(w).served).toBe(1);
+    runUntilIdle(w, [u], 60 * 20);
+    expect(distTiles(u, 205, 50)).toBeLessThan(2);
+  });
+
   it('air units fly straight over obstacles', () => {
     const sim = arena();
     const w = sim.world;
@@ -645,6 +675,129 @@ describe('nav: paths', () => {
     expect(isMoving(u)).toBe(false);
     expect(u.path).toBeNull();
     expect(Math.abs(u.x - x)).toBeLessThan(S);
+  });
+});
+
+describe('nav: what is parked in the way', () => {
+  const at = (w: World, x: number, y: number) => y * w.map.width + x;
+  const TOLL = { shove: 500, dug: 5000, gap: 2000 };
+
+  /** What the way from (150, 50) to `to` costs a tank that has nothing but the tiles up to there to drive on. */
+  const cost = (to: [number, number], marks: [number, number, number][], tick = 0) => {
+    const w = arena().world;
+    w.tick = 10;
+    const nav = getNav(w);
+    const layer = layerFor(w, nav, spawnUnit(w, 'battle_tank', 0, sub(200), sub(80)))!;
+    for (const [x, y, kind] of marks) park(nav, at(w, x, y), w.tick + tick, kind);
+    const o: SearchOpts = { x0: 150, y0: 50, x1: to[0] + 1, y1: to[1] + 1, tk: -1, cap: 1000, parked: TOLL };
+    expect(astar(w, nav, layer, at(w, 150, 50), at(w, ...to), o).status).toBe(0);
+    return nav.g[at(w, ...to)];
+  };
+  const DIAGONAL = cost([151, 51], []);
+
+  it('costs more to drive through, most of all somebody who has dug in; but not where it is going anyway', () => {
+    const free = 10 * COST_PER_TILE;
+    expect(cost([160, 50], [])).toBe(free);
+    expect(cost([160, 50], [[155, 50, PK_SHOVE]])).toBe(free + TOLL.shove);
+    expect(cost([160, 50], [[155, 50, PK_DUG]])).toBe(free + TOLL.dug);
+    expect(cost([160, 50], [[160, 50, PK_DUG]])).toBe(free);
+  });
+
+  it('counts for one tick only', () => {
+    expect(cost([160, 50], [[155, 50, PK_DUG]], -1)).toBe(10 * COST_PER_TILE);
+  });
+
+  it('two that stand corner to corner leave a gap that costs as well', () => {
+    const between = (a: number, b: number) => cost([151, 51], [[151, 50, a], [150, 51, b]]) - DIAGONAL;
+    expect([between(PK_SHOVE, PK_SHOVE), between(PK_SHOVE, PK_DUG), between(PK_DUG, PK_SHOVE)]).toEqual([TOLL.shove, TOLL.shove, TOLL.shove]);
+    expect(between(PK_DUG, PK_DUG)).toBe(TOLL.gap);
+    // Past a single one there is room.
+    expect([cost([151, 51], [[151, 50, PK_DUG]]), cost([151, 51], [[150, 51, PK_SHOVE]])]).toEqual([DIAGONAL, DIAGONAL]);
+  });
+
+  it('the one that has dug in counts where another one stands on the same tile', () => {
+    const w = arena().world;
+    const nav = getNav(w);
+    const both = (a: number, b: number, i: number) => {
+      park(nav, i, w.tick, a);
+      park(nav, i, w.tick, b);
+      return parkedOn(nav, i, w.tick);
+    };
+    expect([both(PK_DUG, PK_SHOVE, 700), both(PK_SHOVE, PK_DUG, 701), parkedOn(nav, 702, w.tick)]).toEqual([PK_DUG, PK_DUG, 0]);
+    expect(parkedOn(nav, 700, w.tick + 1)).toBe(0);
+  });
+
+  it('takes up its own tile, and the next one too if it stands close to that', () => {
+    /** Which tiles around (160, 60) a unit takes up that stands that far (tiles) off its middle, and how. */
+    const taken = (def: string, dx: number, dy: number, deployed = false) => {
+      const w = arena().world;
+      const nav = getNav(w);
+      const u = spawnUnit(w, def, 0, sub(160) + Math.round(dx * S), sub(60) + Math.round(dy * S));
+      u.deployed = deployed;
+      markParked(w, nav);
+      const out: Record<string, number> = {};
+      for (let y = 58; y <= 62; y++) for (let x = 158; x <= 162; x++) if (parkedOn(nav, at(w, x, y), w.tick)) out[`${x - 160},${y - 60}`] = parkedOn(nav, at(w, x, y), w.tick);
+      return out;
+    };
+    expect(taken('battle_tank', 0, 0)).toEqual({ '0,0': PK_SHOVE });
+    expect(taken('battle_tank', 0, 0, true)).toEqual({ '0,0': PK_DUG });
+    expect(taken('battle_tank', 0.45, 0, true)).toEqual({ '0,0': PK_DUG, '1,0': PK_DUG });
+    expect(taken('titan_walker', 0, 0)).toEqual({ '0,0': PK_SHOVE, '1,0': PK_SHOVE, '-1,0': PK_SHOVE, '0,1': PK_SHOVE, '0,-1': PK_SHOVE });
+    expect([taken('rifleman', 0, 0), taken('strike_jet', 0, 0)]).toEqual([{}, {}]);
+  });
+
+  /** The first tiles of the way a unit is given, with those that stand in its way (dug in or not). */
+  const way = (def: string, from: [number, number], to: [number, number], parked: [number, number][], deployed: boolean, prepare: (w: World) => void = () => {}) => {
+    const w = arena().world;
+    prepare(w);
+    for (const [x, y] of parked) spawnUnit(w, 'battle_tank', 0, sub(x), sub(y)).deployed = deployed;
+    const u = spawnUnit(w, def, 0, sub(from[0]), sub(from[1]));
+    // In its first ticks a match makes the graphs of the whole map that long paths need.
+    do stepNav(w);
+    while (navStats(w).lastTickExp > 0);
+    issueMove(w, u, sub(to[0]), sub(to[1]));
+    const n0 = navStats(w).expansions;
+    stepNav(w);
+    return { w, u, path: u.path ?? [], work: navStats(w).expansions - n0 };
+  };
+
+  it('infantry squeezes past parked vehicles where others drive around them', () => {
+    // A wall with two openings: a tank stands in the one straight ahead, the other one is 6 tiles farther down.
+    const through = (def: string) => {
+      const { w, path } = way(def, [166, 50], [174, 50], [[170, 50]], false, (w) => {
+        for (let y = 38; y <= 62; y++) if (y !== 50 && y !== 56) wallLine(w, 170, y, 170, y);
+      });
+      return [50, 56].filter((y) => path.includes(at(w, 170, y)));
+    };
+    expect(through('rifleman')).toEqual([50]);
+    expect(through('gun_buggy')).toEqual([56]);
+  });
+
+  it('infantry walks between two that have dug in corner to corner, a vehicle takes the long way round', () => {
+    const row = Array.from({ length: 25 }, (_, i): [number, number] => [158 + i, 38 + i]);
+    const steps = (def: string) => way(def, [168, 52], [172, 48], row, true).path.length;
+    expect(steps('rifleman')).toBeLessThan(7);
+    expect(steps('battle_tank')).toBeGreaterThan(20);
+  });
+
+  it('one look for a way is enough, unless it leads through somebody who has dug in', () => {
+    /** How many times as much as the first look (within 12 tiles around the two ends) the unit's path has cost to find. */
+    const looks = (parked: [number, number][], deployed: boolean) => {
+      const { w, u, work } = way('battle_tank', [160, 50], [180, 50], parked, deployed);
+      const nav = getNav(w);
+      const { vehicle, dugIn } = MOVEMENT.parkedCostTiles;
+      const o: SearchOpts = {
+        x0: 160 - DIRECT_MARGIN, y0: 50 - DIRECT_MARGIN, x1: 181 + DIRECT_MARGIN, y1: 51 + DIRECT_MARGIN, tk: 1, cap: DIRECT_CAP, partial: true,
+        parked: { shove: vehicle * COST_PER_TILE, dug: dugIn * COST_PER_TILE, gap: dugIn * COST_PER_TILE },
+      };
+      return work / astar(w, nav, layerFor(w, nav, u)!, at(w, 160, 50), at(w, 180, 50), o).expansions;
+    };
+    // Shoulder to shoulder from one end of what it looks at to the other.
+    const row = Array.from({ length: 27 }, (_, i): [number, number] => [170, 37 + i]);
+    expect(looks([], false)).toBe(1);
+    expect(looks(row, false)).toBe(1);
+    expect(looks([[180, 50]], true)).toBe(1);
+    expect(looks(row, true)).toBeGreaterThan(1.5);
   });
 });
 
