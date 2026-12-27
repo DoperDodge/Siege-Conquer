@@ -2,7 +2,7 @@
 import '@fallpoint/shared';
 import { ORE_COLOR, T, TERRAIN, factionDef } from '@fallpoint/shared';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, UF } from '@fallpoint/shared/net/index';
+import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { aimCheck, aimState } from '../../game/aim';
 import { pixelFrame } from '../../game/camera';
@@ -221,6 +221,45 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     f.st.placement = { defId: 'shield_projector', rot: 0, lineStart: null, confirm: false, diagonal: false, ghosts: [], linePreview: [], preview: { def: 'shield_projector', tx: 30, ty: 30, w: 3, h: 3, rot: 0, tiles: new Uint8Array(9), ok: true, grid: true, reason: null } };
     expect(ring() / full).toBeGreaterThan(0.4);
     expect(ring() / full).toBeLessThan(0.6);
+  });
+
+  it('power for whoever runs on a battery, how far a node being placed reaches, and how far a Discharge goes (D-CLIENT-62)', () => {
+    const f = open();
+    f.client.info!.players[0].faction = 'voltwrights';
+    const placing = (def: string, w: number) => ({ defId: def, rot: 0, lineStart: null, confirm: false, diagonal: false, ghosts: [], linePreview: [], preview: { def, tx: 30, ty: 30, w, h: w, rot: 0, tiles: new Uint8Array(w * w), ok: true, grid: true, reason: null } });
+    /** Does all there is of this colour lie between these tiles, up to their edge (null: there is nothing)? */
+    const fills = (color: number, ...want: number[]) => {
+      const { k, marks, px, py } = f.look();
+      const b = marks.box(color);
+      return b && [b.x0 - px(want[0]), b.y0 - py(want[1]), b.x1 - px(want[2]), b.y1 - py(want[3])].every((d) => Math.abs(d) <= k / 3);
+    };
+    f.push((v) => {
+      const node = { ...v.structures.find((s) => s.id === BARRACKS)!, def: 'power_node', w: 1, h: 1, flags: SF.OWN | SF.LIVE };
+      // (The enemy's things are blue, like the line.)
+      v.structures = v.structures.filter((s) => s.owner === 0);
+      v.units = v.units.filter((u) => u.owner === 0);
+      v.structures.push({ ...node, id: 80, tx: 26, ty: 30 }, { ...node, id: 81, tx: 35, ty: 30 }, { ...node, id: 82, def: 'capacitor_bank', tx: 30, ty: 45, w: 3, h: 3, flags: SF.OWN });
+      v.units.find((u) => u.id === RIFLE_A)!.charge = 50;
+    });
+    expect(fills(P.sky)).toBe(null);
+    f.st.selection.add(RIFLE_A);
+    // One line around both, 11.2 tiles from their middles, and nothing where the one's ends in the other's.
+    expect(fills(P.sky, 26.5 - 11.2, 30.5 - 11.2, 35.5 + 11.2, 30.5 + 11.2)).toBe(true);
+    const { marks, px, py } = f.look();
+    expect(marks.within(px(25), py(27), px(37) + 5, py(34), [P.sky])).toBe(0);
+    expect(marks.count(P.sky)).toBeGreaterThan(200);
+    f.st.selection.clear();
+    f.st.selection.add(82);
+    expect([fills(P.sky), fills(P.mist, 23.5, 38.5, 39.5, 54.5)]).toEqual([null, true]);
+    f.st.selection.clear();
+    f.st.placement = placing('capacitor_bank', 3);
+    expect(fills(P.mist, 23.5, 23.5, 39.5, 39.5)).toBe(true);
+    // Placing a node, too, shows where there is power already.
+    f.push((v) => (v.structures = v.structures.filter((s) => s.id !== 80 && s.id !== 81)));
+    f.st.placement = placing('power_node', 1);
+    expect(fills(P.sky, 30.5 - 11.2, 30.5 - 11.2, 30.5 + 11.2, 30.5 + 11.2)).toBe(true);
+    f.st.placement = null;
+    expect([fills(P.sky), fills(P.mist)]).toEqual([null, null]);
   });
 
   it('rings are as thick as the outlines: a fresh Locator ping is solid, an old one dotted', () => {

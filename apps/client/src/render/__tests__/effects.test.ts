@@ -249,7 +249,7 @@ describe('field works (§9.1, §15.6)', () => {
   });
 
   it('the abilities that lay them add nothing to that, but a rampart shakes the ground', () => {
-    for (const id of ['field_wall', 'field_traps', 'field_mine', 'raise_rampart']) {
+    for (const id of ['field_wall', 'field_traps', 'field_mine', 'field_node', 'raise_rampart']) {
       const { p, shake } = after(id);
       expect(p.count(), id).toBe(0);
       if (id === 'raise_rampart') expect(shake).toMatchObject(CACHE_SHAKE);

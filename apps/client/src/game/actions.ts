@@ -3,6 +3,7 @@
 //  - the Core tier upgrade (§9.3): cost, "Requires Tech Lab", progress while it builds, cancel (refunds what was paid);
 //  - Comms / Locator Array research (Sweep, Detection Suite, Phased Array, Deep Scan);
 //  - the Exchange's trade window (§8.8);
+//  - what a building can do itself when told to: a Capacitor Bank's Discharge (§15.5);
 //  - the water toggles: Water Boost on drills (§8.3) and Coolant on turrets (§8.9), so water has a use before the
 //    Steam Turbine.
 // Pure rules over the client view, shared by the desktop / tablet selection panel and the phone's structure card.
@@ -20,10 +21,12 @@ import {
   structureDef,
   structureRole,
   unitDef,
+  type AbilityDef,
   type Cost,
   type UpgradeId,
 } from '@fallpoint/shared';
 import { SF, UF, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { abilityBlocked, abilityBrief, readyIn } from './abilities';
 import type { Intent } from './intents';
 import { lacking } from './trade';
 
@@ -34,11 +37,11 @@ export interface ActionWorld {
   readonly structures: ReadonlyMap<number, StructureView>;
 }
 
-export type ActionKind = 'unload' | 'core' | 'core_cancel' | 'research' | 'trade' | 'coolant' | 'water' | 'power' | 'priority' | 'targeting';
+export type ActionKind = 'unload' | 'ability' | 'core' | 'core_cancel' | 'research' | 'trade' | 'coolant' | 'water' | 'power' | 'priority' | 'targeting';
 
 export interface SelAction {
   kind: ActionKind;
-  /** Stable per button: 'unload', 'core', 'trade', 'coolant', 'water', 'power', 'priority', 'targeting', 'research:<id>'. */
+  /** Stable per button: 'unload', 'core', 'trade', 'coolant', 'water', 'power', 'priority', 'targeting', 'research:<id>', 'ability:<id>'. */
   key: string;
   /** Button label (fits a ~56 px slot). */
   label: string;
@@ -57,7 +60,13 @@ export interface SelAction {
   brief: string;
   /** Core upgrade underway: 0..1, else −1. */
   progress: number;
-  /** Unload: units inside (and the capacity, 0 = unknown); `transport` = aboard transports, not in a building. */
+  /** What it is of: how much of that is left to wait, 0..1 (0 = it has recharged). */
+  ability: AbilityDef | null;
+  cooldown: number;
+  /**
+   * Unload: units inside (and the capacity, 0 = unknown); `transport` = aboard transports, not in a building.
+   * One building's ability: the PU in it, and how many fit.
+   */
   count: number;
   capacity: number;
   transport: boolean;
@@ -65,7 +74,7 @@ export interface SelAction {
   tier: number;
   /** Toggles: the effect while on, e.g. '+30% FIRE RATE'. */
   effect: string;
-  /** Cycles (priority, targeting): the current setting ('MIXED' for a group that differs) and the one a press picks. */
+  /** Cycles (priority, targeting): the current setting ('MIXED' for a group that differs) and the one a press picks. Abilities: 'READY'. */
   value: string;
   next: string;
   intent: Intent;
@@ -174,7 +183,7 @@ export function shortfall(view: ViewSnapshot, cost: Cost, compact = false): stri
 }
 
 function action(kind: ActionKind, key: string, label: string, title: string, intent: Intent): SelAction {
-  return { kind, key, label, title, desc: '', cost: null, on: false, reason: '', note: '', brief: '', progress: -1, count: 0, capacity: 0, transport: false, tier: 0, effect: '', value: '', next: '', intent };
+  return { kind, key, label, title, desc: '', cost: null, on: false, reason: '', note: '', brief: '', progress: -1, ability: null, cooldown: 0, count: 0, capacity: 0, transport: false, tier: 0, effect: '', value: '', next: '', intent };
 }
 
 /**
@@ -251,6 +260,7 @@ export function structureActions(w: ActionWorld, s: StructureView, out: SelActio
   }
   if (!own || s.state === 'plan') return out;
   const you = v.you;
+  if (abilityOf(s.def)) out.push(structAbility(v, [s]));
   // Core tier upgrade (§9.3).
   if (s.id === you.coreId && s.def === 'core') {
     const up = you.coreUpgrade;
@@ -299,6 +309,39 @@ export function structureActions(w: ActionWorld, s: StructureView, out: SelActio
   return out;
 }
 
+const abilityOf = (def: string) => (hasStructureDef(def) ? structureDef(def).ability : undefined);
+
+/** What these buildings of one kind can do when told to: a press goes to those of them that can. */
+function structAbility(v: ViewSnapshot, ss: StructureView[]): SelAction {
+  const def = abilityOf(ss[0].def)!;
+  const min = (def.params.minPU as number | undefined) ?? 0;
+  const all = ss.map((s) => {
+    const pu = v.you.charge[s.id] ?? 0;
+    const wait = Math.max(0, (v.you.abilityReady[s.id]?.[def.id] ?? 0) - v.tick);
+    const low = pu < min ? `NEEDS ${min.toLocaleString('en-US')} PU` : '';
+    const out = s.state !== 'active' ? 'NOT BUILT YET' : s.flags & SF.DISABLED ? 'OUT BY AN EMP' : '';
+    return { s, pu, wait, rank: out ? 2 : low ? 1 : 0, why: out || abilityBlocked(v, def) || readyIn(wait) || low };
+  });
+  const ready = all.filter((x) => !x.why);
+  const name = (def.name ?? def.id).toUpperCase();
+  const a = action('ability', `ability:${def.id}`, name, name, { t: 'StructAbility', ids: ready.map((x) => x.s.id) });
+  a.ability = def;
+  a.desc = def.desc ?? '';
+  a.brief = abilityBrief(def);
+  a.value = ss.length > 1 ? `${ready.length} OF ${ss.length} READY` : 'READY';
+  if (ss.length === 1) {
+    a.count = all[0].pu;
+    a.capacity = structureDef(ss[0].def).batteryPU ?? 0;
+  }
+  if (!ready.length) {
+    // The one that will be able to first has the word.
+    const next = all.reduce((p, q) => ((q.rank - p.rank || q.wait - p.wait || p.pu - q.pu) < 0 ? q : p));
+    a.reason = a.brief = next.why;
+    a.cooldown = Math.min(1, next.wait / (def.cooldownSec * TICK_RATE));
+  }
+  return a;
+}
+
 const NO_WATER = 'NO WATER';
 const GET_WATER = 'BUILD A PUMP OR WATER EXTRACTOR';
 
@@ -324,12 +367,18 @@ function waterBoost(v: ViewSnapshot, ss: StructureView[], on: boolean): SelActio
 }
 
 /**
- * Several structures: each setting over every eligible one (a toggle is on when all of them are; a cycle steps on
+ * Several structures: what they can do themselves, then each setting over every eligible one (a toggle is on when all of them are; a cycle steps on
  * from the first one's setting and sets them all).
  */
 function groupToggles(w: ActionWorld, structs: StructureView[], out: SelAction[]): void {
   const v = w.view!;
   const mine = (ok: (def: string) => boolean) => structs.filter((s) => s.owner === w.me && s.state !== 'plan' && ok(s.def));
+  const able = new Map<string, StructureView[]>();
+  for (const s of mine((def) => !!abilityOf(def))) {
+    const { id } = abilityOf(s.def)!;
+    able.set(id, [...(able.get(id) ?? []), s]);
+  }
+  for (const ss of able.values()) out.push(structAbility(v, ss));
   const turrets = mine(canCoolant);
   const drills = mine(canWaterBoost);
   const crafters = mine(isCrafter);

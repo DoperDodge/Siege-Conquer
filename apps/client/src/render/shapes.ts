@@ -142,6 +142,52 @@ export function reachOutline(w: number, h: number, r: number): Int16Array {
   return out;
 }
 
+/** A disc around a whole pixel. */
+export interface Disc {
+  x: number;
+  y: number;
+  r: number;
+}
+
+/**
+ * Outline of all these discs together as (x, y) pairs without duplicates: of each one's circle, in the order of
+ * `circleOutline`, the part that lies in none of the others.
+ */
+export function unionOutline(discs: readonly Disc[]): Int32Array {
+  const list = discs.filter((d, i) => !discs.slice(0, i).some((o) => o.x === d.x && o.y === d.y && o.r === d.r));
+  const pts: number[] = [];
+  const seen = new Set<number>();
+  for (const d of list) {
+    const near = list.filter((o) => o !== d && Math.hypot(o.x - d.x, o.y - d.y) < o.r + d.r);
+    const c = circleOutline(d.r);
+    for (let i = 0; i < c.length; i += 2) {
+      const x = d.x + c[i];
+      const y = d.y + c[i + 1];
+      const k = (x + 32768) * 65536 + (y + 32768);
+      if (seen.has(k) || near.some((o) => (x - o.x) ** 2 + (y - o.y) ** 2 < (o.r - 0.5) ** 2)) continue;
+      seen.add(k);
+      pts.push(x, y);
+    }
+  }
+  return Int32Array.from(pts);
+}
+
+/** Keeps such an outline for as long as the discs stay the same. */
+export class UnionCache {
+  private key = '';
+  private points: Int32Array = new Int32Array();
+
+  get(discs: readonly Disc[]): Int32Array {
+    let key = '';
+    for (const d of discs) key += `${d.x},${d.y},${d.r};`;
+    if (key !== this.key) {
+      this.key = key;
+      this.points = unionOutline(discs);
+    }
+    return this.points;
+  }
+}
+
 /**
  * A `thick`-px ring of outer radius r around (cx, cy) as horizontal runs (two per row through the hole, one across
  * the top and bottom rows): every pixel whose centre lies between radii r − thick + ½ and r + ½. Gap-free at the

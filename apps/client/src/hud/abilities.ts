@@ -3,9 +3,9 @@
 // menu. Pressing one aims it (D-CLIENT-51).
 import { TICK_RATE, unitDef, type AbilityDef } from '@fallpoint/shared';
 import type { ViewSnapshot } from '@fallpoint/shared/net/index';
-import { abilityReady, buttonAbility, selectedUnits, staysPut, type HeldItem, type UnitAbility } from '../game/abilities';
+import { abilityBlocked, abilityReady, buttonAbility, readyIn, selectedUnits, staysPut, type HeldItem, type UnitAbility } from '../game/abilities';
 import { shortfall } from '../game/actions';
-import { abilityBlocked, clock, shipBlocked, timesCost, worksName, worksOf } from '../game/aim';
+import { shipBlocked, timesCost, worksName, worksOf } from '../game/aim';
 import type { GameClient } from '../game/client';
 import type { AbilitySlot } from '../game/intents';
 import { autoBuyText, costText } from './cameos';
@@ -79,7 +79,7 @@ export function abilityTooltip(a: AbilityItem, c: GameClient): TooltipSpec {
   if (def.cooldownSec) lines.push({ text: `COOLDOWN ${def.cooldownSec}S`, color: INK.dim });
   if (v) {
     const { ready, of, wait } = abilityReady(v, def, units);
-    if (!ready) lines.push({ text: `READY IN ${clock(wait / TICK_RATE)}`, color: INK.warn });
+    if (!ready) lines.push({ text: readyIn(wait), color: INK.warn });
     else if (of > 1 && def.id !== 'deploy') lines.push({ text: `${ready} OF ${of} READY`, color: INK.text });
     const blocked = abilityBlocked(v, def);
     if (blocked) lines.push({ text: blocked, color: INK.bad });

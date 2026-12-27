@@ -1,6 +1,6 @@
 // The selected units' abilities (§17.1 Z / X / C) and what your ship has in its hold (§15.1): what the keys, the
 // buttons and aim mode (game/aim.ts) go by.
-import { CONTRABAND, hasUnitDef, unitDef, type AbilityDef, type ContrabandDef } from '@fallpoint/shared';
+import { CONTRABAND, TICK_RATE, hasUnitDef, unitDef, type AbilityDef, type ContrabandDef } from '@fallpoint/shared';
 import { UF, type PrivateState, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { abilityStock } from '@fallpoint/shared/sim/abilities';
 import type { GameClient } from './client';
@@ -50,6 +50,25 @@ export function abilityReady(v: ViewSnapshot, a: AbilityDef, units: readonly num
     wait = Math.min(wait, s.wait);
   }
   return { ready, of: units.length * (a.charges ?? 1), wait };
+}
+
+/** Why nobody of yours can do this right now, however long ago they last did, or ''. */
+export function abilityBlocked(v: ViewSnapshot, a: Pick<AbilityDef, 'hostile'>): string {
+  if (!v.you.alive) return 'ELIMINATED';
+  return a.hostile && v.phase !== 'live' ? 'WEAPONS FREE FIRST' : '';
+}
+
+/** '0:42' / '10:00' for a number of seconds (rounded up). */
+export function clock(sec: number): string {
+  const s = Math.max(0, Math.ceil(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export const readyIn = (ticks: number): string => (ticks > 0 ? `READY IN ${clock(ticks / TICK_RATE)}` : '');
+
+/** What an ability does in a few words (data/types.ts `brief`). */
+export function abilityBrief(a: AbilityDef): string {
+  return (a.brief ?? a.desc ?? '').replace(/\{(\w+)\}/g, (_, k: string) => a.params[k].toLocaleString('en-US')).toUpperCase();
 }
 
 /** The one a button is for: the first that one of them could use now, else the first. */

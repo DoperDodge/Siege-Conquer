@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FactionId } from '../../data/types';
 import { TICK_RATE } from '../../math/fixed';
-import { buildView } from '../../net/view';
+import { SF, UF, buildView } from '../../net/view';
 import { stopMoving } from '../nav';
 import { applyStatus, hasStatus } from '../status';
 import { placeBuilt } from '../systems/construction';
@@ -173,6 +173,52 @@ describe('Electric Army', () => {
     for (const pid of [1, 2]) unit(w, 'rifleman', pid, 2);
     see(w);
     expect([0, 1, 2].map((pid) => charge(w, tank, pid))).toEqual([100, -1, 100]);
+  });
+});
+
+describe('where there is power, for whoever looks', () => {
+  const live = (w: World, s: Structure, pid = 0) => {
+    const o = buildView(w, pid).structures.find((x) => x.id === s.id);
+    return o && (o.flags & SF.LIVE) !== 0;
+  };
+  const pylon = (w: World, u: Unit, pid = 0) => (buildView(w, pid).units.find((x) => x.id === u.id)!.flags & UF.PYLON) !== 0;
+
+  it('a node is live while there is power on it, and so is the Core: what a field goes out from', () => {
+    const { sim, w } = field();
+    const n = placeBuilt(w, 'power_node', 0, FX, FY);
+    const depot = placeBuilt(w, 'depot', 0, FX + 3, FY);
+    const now = () => [core(sim), n, depot].map((s) => live(w, s));
+    run(sim, 1);
+    expect(now()).toEqual([true, false, false]);
+    for (const s of [n, depot]) wire(w, s);
+    run(sim, 1);
+    expect(now()).toEqual([true, true, false]);
+    applyStatus(w, n, 'emp', 1, 10 * T);
+    expect(now()).toEqual([true, false, false]);
+  });
+
+  it('whoever sees the node sees that; other factions\' have no such fields', () => {
+    const { sim, w } = field([VOLT, PLAIN]);
+    const nodes = [0, 1].map((pid) => wire(w, placeBuilt(w, 'power_node', pid, FX + 4 * pid, FY)));
+    run(sim, 1);
+    expect(nodes.map((n) => live(w, n, 1))).toEqual([undefined, false]);
+    for (const pid of [0, 1]) unit(w, 'rifleman', pid, 2, 3);
+    see(w);
+    expect([0, 1].map((pid) => nodes.map((n) => live(w, n, pid)))).toEqual([[true, false], [true, false]]);
+  });
+
+  it('a Coil Rover is a pylon once it is parked, for everybody', () => {
+    const { sim, w } = field();
+    const rover = unit(w, 'coil_rover', 0);
+    const foe = unit(w, 'rifleman', 1, 3);
+    foe.stance = rover.stance = 'hold_fire';
+    see(w);
+    const now = () => [0, 1].map((pid) => pylon(w, rover, pid));
+    run(sim, T);
+    expect([now(), pylon(w, foe, 1)]).toEqual([[true, true], false]);
+    sim.command(0, { t: 'move', units: [rover.id], x: rover.x + 6 * TILE, y: rover.y });
+    run(sim, 5);
+    expect(now()).toEqual([false, false]);
   });
 });
 

@@ -46,6 +46,8 @@ export type Intent =
   | { t: 'SetPrimary'; id: number }
   /** U: loaded transports and garrisoned buildings (ids, or the selection) let their passengers out where they are. */
   | { t: 'Unload'; ids?: number[] }
+  /** What these buildings can do themselves (a Capacitor Bank's Discharge, §15.5). */
+  | { t: 'StructAbility'; ids: number[] }
   // ---- building (§9.1, §17.1 placement, §17.4 plan-then-confirm) -----------------------------
   /** Pick a sidebar cameo: units → queue `count` (cancel removes), structures → enter placement. */
   | { t: 'Build'; id: string; count?: number; cancel?: boolean }
@@ -92,7 +94,7 @@ export type Intent =
   | { t: 'FlyVector'; x: number; y: number }
   | { t: 'Boost'; on: boolean }
   /**
-   * Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units: with x/y they go out where
+   * Q signature · E flare · T payload (commander); Z/X/C abilities of the selected units, or buildings: with x/y they go out where
    * they fit there, else (and always without) the next click or tap is the target (aim mode, D-CLIENT-51). `hold`: a key
    * went down that shows them there (true) until it comes up and they go out (false, D-CLIENT-56). `queue`: behind the
    * orders before it, for units that set themselves up (D-CLIENT-57).

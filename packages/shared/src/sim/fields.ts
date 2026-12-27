@@ -7,7 +7,7 @@ import { SUB_PER_TILE, TICK_RATE, secToTicks } from '../math/fixed';
 import { ensureGrids, isPowered, nodeRange, nodeRangeOf } from './grid';
 import { applyStatus, canAct } from './status';
 import { traitParams } from './traits';
-import type { Player, Unit, World } from './types';
+import type { Player, Structure, Unit, World } from './types';
 import { teamOf } from './world';
 
 /** The trait whose vehicles and aircraft live on batteries: `sec` of driving or shooting, filled up in `fillSec`. */
@@ -35,6 +35,13 @@ export function pylons(world: World, team: number): PowerField[] {
   return out;
 }
 
+/** How far the power field around a building reaches, in tiles; 0 = there is none. */
+export function fieldReach(world: World, s: Structure): number {
+  const p = world.players[s.owner];
+  if (!p || !traitParams(p.faction, ELECTRIC_ARMY) || !isPowered(world, s)) return 0;
+  return s.id === p.coreId ? nodeRangeOf(world, p.id, structureDef(factionStructureId(p.faction, 'power_node'))) : nodeRange(world, s);
+}
+
 /** The fields a player's side has, worked out once a tick. */
 export function powerFields(world: World, pid: number): readonly PowerField[] {
   let c = world.cache.fields as { tick: number; of: Map<number, PowerField[]> } | undefined;
@@ -48,8 +55,8 @@ export function powerFields(world: World, pid: number): readonly PowerField[] {
     for (const g of ensureGrids(world).grids.values()) {
       if (g.owner !== p.id) continue;
       for (const s of g.members) {
-        const tiles = s.id === p.coreId ? nodeRangeOf(world, p.id, structureDef(factionStructureId(p.faction, 'power_node'))) : nodeRange(world, s);
-        if (tiles && isPowered(world, s)) out.push({ x: s.x, y: s.y, r: tiles * SUB_PER_TILE });
+        const tiles = fieldReach(world, s);
+        if (tiles) out.push({ x: s.x, y: s.y, r: tiles * SUB_PER_TILE });
       }
     }
   }

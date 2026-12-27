@@ -92,8 +92,8 @@ function view(tick: number): ViewSnapshot {
   const n = MAP * MAP;
   const you = {
     pid: 0, alive: true, coreId: CORE, coreTier: 1, commanderId: COMMANDER, buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null,
-    commanderRespawnTick: -1, abilities: { signature: 0, flare: 0 }, abilityReady: {}, contraband: [], clouds: [], shields: [], channel: null,
-    cash: 0, materials: {}, trade: null, autoBuy: false, upgrades: [], relics: [], pings: [], sweepReadyTick: 0, relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null,
+    commanderRespawnTick: -1, abilities: { signature: 0, flare: 0 }, abilityReady: {}, charge: {}, contraband: [], clouds: [], shields: [], channel: null,
+    cash: 0, materials: {}, power: { gen: 0, demand: 0, stored: 0, cap: 0, satisfaction: 1000 }, trade: null, autoBuy: false, upgrades: [], relics: [], pings: [], sweepReadyTick: 0, relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null,
     salvage: null, smoke: [], surge: null, vote: null, veils: [], beams: [], outposts: [], superweapon: null, chronoUntil: 0, naniteUntil: 0, drop: null, rebuildGhosts: [], queues: [],
     buildables: [
       { id: 'rifleman', kind: 'unit', tab: 'INF', cat: 'infantry', cost: {}, enabled: true, reason: null, afford: true, hotkey: 'R', queued: 0, progress: 0 },

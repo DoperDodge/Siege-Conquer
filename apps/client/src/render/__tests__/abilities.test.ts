@@ -2,7 +2,7 @@
 // what Q would take, and the frame that fills while your ship is at it. Drawn by the real passes on a real client, over
 // the units the entity pass drew, then checked pixel by pixel (helpers.ts paint).
 import '@fallpoint/shared';
-import { contrabandDef, unitDef } from '@fallpoint/shared';
+import { contrabandDef, factionDef, unitDef } from '@fallpoint/shared';
 import { P } from '@fallpoint/shared/data/palette';
 import { UF, type GhostView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -64,6 +64,11 @@ describe('the reticle of an ability (render/aim.ts)', () => {
     expect(aimAccent(ability('cutthroat'))).toBe(P.orange);
     expect(aimAccent(piece('sticky_mine'))).toBe(P.orange);
     expect(aimAccent(piece('smoke_bomb'))).toBe(P.mist);
+  });
+
+  it('is yellow on one of yours that it does some good (§15.5)', () => {
+    expect(aimAccent({ kind: 'ship', relic: '', ability: factionDef('voltwrights').commander.signature })).toBe(P.yellow);
+    expect(aimAccent({ kind: 'ship', relic: '', ability: factionDef('bulwark').commander.signature })).toBe(P.mist);
   });
 
   it('puts brackets round everybody a Grapple would catch, and nobody else', () => {

@@ -769,6 +769,24 @@ describe('a selected Energy Barrier emitter (D-CLIENT-42)', () => {
   });
 });
 
+describe('a Capacitor Bank (§15.5)', () => {
+  it('says how much is in it: yours on the panel, of how much in its card; of anybody else nothing', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const says = (o: Partial<StructureView>) => {
+      push(f, (v) => {
+        v.structures.push(struct(80, 0, 'capacitor_bank', 30, 30, 3, 3, { hp: 900, maxHp: 900, ...o }));
+        v.you.charge = !o.owner ? { 80: 12_300 } : {};
+      });
+      f.client.intents.emit({ t: 'Select', id: 80 });
+      f.frame();
+      return [f.hud['desktop']!.selection['info'].text.replace(/^HP [\d,/]+ */, ''), entitySpec(f.hud.ctx, f.client.structures.get(80)!, false).lines!.map((l) => l.text).filter((t) => /HOLDS/.test(t)).join()];
+    };
+    expect(says({})).toEqual(['12,300 PU', 'HOLDS 12,300 OF 20,000 PU']);
+    expect(says({ owner: 1, flags: SF.HOSTILE })).toEqual(['', '']);
+    expect(says({ state: 'building', progress: 400 })).toEqual(['BUILDING 40%', '']);
+  });
+});
+
 describe('a selected Shield Projector (D-CLIENT-61)', () => {
   it('says how strong its shield is, when a broken one is back, or that it has no power', () => {
     const f = open('desktop', 1280, 720, 1);

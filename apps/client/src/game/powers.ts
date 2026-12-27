@@ -8,7 +8,8 @@
 import { RELAUNCH, TICK_RATE, UPGRADES, relaunchDescending, type Cost } from '@fallpoint/shared';
 import type { MatchInfo, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { shortfall } from './actions';
-import { clock, drivesInstead, relaunchUnavailable, sweepUnavailable } from './aim';
+import { clock } from './abilities';
+import { drivesInstead, relaunchUnavailable, sweepUnavailable } from './aim';
 import type { Intent } from './intents';
 
 export type PowerId = 'sweep' | 'relaunch';

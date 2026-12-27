@@ -34,7 +34,7 @@ export function reticleColors(ok: boolean, flash: boolean, accentOk: number): [n
 
 /** Accent of a power's reticle while valid. */
 export function aimAccent(a: Pick<AimState, 'kind' | 'relic' | 'ability'>): number {
-  if (a.ability) return a.ability.hostile ? P.orange : P.mist;
+  if (a.ability) return a.ability.hostile ? P.orange : a.ability.on ? P.yellow : P.mist;
   if (a.kind === 'sweep') return P.skyLight;
   if (a.kind === 'relaunch' || a.relic === 'emergency_thrusters') return P.aquaLight;
   switch (a.relic) {

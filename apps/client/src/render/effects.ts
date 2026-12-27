@@ -28,16 +28,18 @@
 //    smaller). Lift-off: fire and dust under the Core (landing.ts draws its pod).
 //  - Abilities (§15.1): gold flies when cash is taken, and streams into a ship as long as it is at it (UF.CHANNELING);
 //    a Grapple's ring closes in on its spot. Ropes, smoke clouds and ticking mines last longer: gadgets.ts.
+//  - Electricity (§15.5): a Discharge's wave with lightning in it, a bolt from the ship at an Overcharge, a shock on a live
+//    wire; for as long as it lasts, sparks fly from what an EMP has knocked out and rise from what is overcharged.
 //  - Relaunch prep (§13.8 "thruster glow visible to anyone who can see it"): as long as a Core's thrusters burn, a
 //    flickering halo of light on the ground around it, flames under its front edge, sparks and smoke.
 //  - The match's last explosion (§3.3, ClientState.finale): wide rings, a second round of blasts and a shower of gold
 //    on top of the Core's own, in slow motion. Effects run on a clock of their own for that (blast.ts FxClock); the
 //    screen shake doesn't.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
-import { PX_PER_TILE, SUB_PER_PX, allUnitDefs, weaponById, type DamageType, type WeaponDef } from '@fallpoint/shared';
+import { PX_PER_TILE, SUB_PER_PX, allUnitDefs, unitDef, weaponById, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { BUNDLE_KEY, CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, bundleCargo, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, UF, rampartOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { SF, STATUS_BITS, UF, rampartOf, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
@@ -197,6 +199,17 @@ const DUST: readonly number[] = [P.tan, P.sand, P.sandDark];
 /** Thick dust, light enough to stand out on any ground. */
 const BILLOW: readonly number[] = [P.sand, P.tan, P.mist];
 const VIOLET: readonly number[] = [P.violet, P.lavender, P.purple];
+/** Electricity (§15.5). */
+const VOLTS: readonly number[] = [P.white, P.foam, P.skyLight, P.sky];
+
+/** The wave of a Discharge is on its way for so long (ms), with this many bolts in it. */
+const DISCHARGE_MS = 420;
+const BOLTS = 14;
+/** Sparks fly from what an EMP has knocked out, and rise from what is overcharged, this often (ms); an arc across the former is there so long. */
+const EMP_MS = 90;
+const OVER_MS = 50;
+const ARC_MS = 80;
+const [EMP, OVERCHARGED] = (['emp', 'overcharged'] as const).map((id) => 1 << STATUS_BITS.indexOf(id));
 
 /** A unit being mended gives off a sparkle this often, and a coin flies into a ship at a theft. */
 const MEND_MS = 160;
@@ -384,6 +397,8 @@ export class EffectsLayer {
   private smokeMs = 0;
   private mendMs = 0;
   private theftMs = 0;
+  private empMs = 0;
+  private overMs = 0;
   private readonly projArt = new Map<string, { key: string; anim: string; bundle: boolean }>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
@@ -551,9 +566,9 @@ export class EffectsLayer {
   }
 
   // ---------------------------------------------------------------------------------------- events
-  private inView(ctx: RenderCtx, x0: number, y0: number, x1: number, y1: number): boolean {
+  private inView(ctx: RenderCtx, x0: number, y0: number, x1: number, y1: number, margin = EVENT_MARGIN): boolean {
     const c = ctx.cull;
-    return Math.max(x0, x1) > c.x0 - EVENT_MARGIN && Math.min(x0, x1) < c.x1 + EVENT_MARGIN && Math.max(y0, y1) > c.y0 - EVENT_MARGIN && Math.min(y0, y1) < c.y1 + EVENT_MARGIN;
+    return Math.max(x0, x1) > c.x0 - margin && Math.min(x0, x1) < c.x1 + margin && Math.max(y0, y1) > c.y0 - margin && Math.min(y0, y1) < c.y1 + margin;
   }
 
   /** How high above the ground (px) that weapon fires from: aircraft in the air, a fortress's guns on its towers. */
@@ -644,7 +659,8 @@ export class EffectsLayer {
       const y = ev.y / SUB_PER_PX;
       const x2 = ev.x2 !== undefined ? ev.x2 / SUB_PER_PX : x;
       const y2 = ev.y2 !== undefined ? ev.y2 / SUB_PER_PX : y;
-      if (!this.inView(ctx, x, y, x2, y2)) continue;
+      const r = ev.r ?? 0;
+      if (!this.inView(ctx, x, y, x2, y2, ev.id === 'discharge' ? r * PX_PER_TILE : EVENT_MARGIN)) continue;
       const w = weaponById(ev.id);
       if (w) {
         const gun = ctx.garrisons.shots.get(ev);
@@ -653,7 +669,6 @@ export class EffectsLayer {
       }
       // Of a line that goes on in the fog, no hit is seen.
       const hits = ev.cut !== 'to';
-      const r = ev.r ?? 0;
       switch (ev.id) {
         case 'boom': {
           const key = explosionForSplash(r);
@@ -764,6 +779,7 @@ export class EffectsLayer {
         case 'field_wall':
         case 'field_traps':
         case 'field_mine':
+        case 'field_node':
           break; // the pieces show it
         case 'raise_rampart':
           this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
@@ -771,9 +787,14 @@ export class EffectsLayer {
         case 'set_up': {
           // It has come to stand (§15.6): dust from under a wall, all along it, or from under the towers of a fortress.
           const u = ctx.client.view?.units.find((o) => o.x === ev.x && o.y === ev.y);
-          const wall = u ? rampartOf(u) : [];
+          if (!u) break;
+          const wall = rampartOf(u);
           for (const [tx, ty] of wall) this.billow((tx + 0.5) * PX_PER_TILE, (ty + 0.5) * PX_PER_TILE);
           if (wall.length) break;
+          if (!unitDef(u.def).deploy?.guns) {
+            this.burst(x, y + 3, 10, VOLTS, 45, 320); // a Tesla Tank has grounded itself (§15.5)
+            break;
+          }
           for (const [dx, dy] of TOWERS) this.burst(x + dx, y + dy, 6, DUST, 35, 500, 30);
           this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
           break;
@@ -914,6 +935,39 @@ export class EffectsLayer {
           break;
         case 'hook':
           break; // the rope is drawn as long as it pulls (gadgets.ts)
+        // ---- electricity (§15.5)
+        case 'discharge': {
+          // A wave as far as it knocks things out, and lightning that runs out with it.
+          const far = r * PX_PER_TILE;
+          this.addWave(x, y, now, PX_PER_TILE, far, DISCHARGE_MS, 2, P.white, P.skyLight);
+          this.addWave(x, y, now + 60, PX_PER_TILE, far, DISCHARGE_MS, 1, P.foam, P.sky);
+          for (let k = 0; k < BOLTS; k++) {
+            const a = ((k + this.rand.next()) / BOLTS) * 2 * Math.PI;
+            const from = 0.7 * this.rand.next();
+            const to = Math.min(1, from + 0.32);
+            const [dx, dy] = [Math.cos(a) * far, Math.sin(a) * far];
+            this.addLine(x + dx * from, y + dy * from, x + dx * to, y + dy * to, now + from * DISCHARGE_MS, 140, P.white, P.skyLight, true);
+          }
+          this.burst(x, y, 24, VOLTS, 120, 420);
+          this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
+          break;
+        }
+        case 'overcharge': {
+          // A bolt out of the ship, if you see it, into what it speeds up.
+          const ship = ctx.client.view?.units.find((u) => u.owner === ev.owner && (u.flags & UF.COMMANDER) !== 0);
+          const p = this.pos;
+          if (ship && ctx.client.interpolatedPos(ship.id, ctx.now, p)) {
+            const up = ctx.art.unit(ship.def)?.altitude ?? 0;
+            for (let k = 0; k < 2; k++) this.addLine(p.x, p.y - up, x, y, now + k * 70, 160, P.white, P.foam, true);
+          }
+          this.addWave(x, y, now, 22, 8, 260, 1, P.white, P.foam);
+          this.burst(x, y, 14, VOLTS, 45, 450, -30, 20);
+          break;
+        }
+        case 'live_wire':
+          this.fx(ctx, 'fx/zap', x, y, now);
+          this.burst(x, y, 6, VOLTS, 55, 260);
+          break;
         default:
           // Anything new: a generic flare at the point.
           this.fx(ctx, 'fx/flare', x, y, now);
@@ -1060,7 +1114,7 @@ export class EffectsLayer {
     if (this.mendMs < MEND_MS) return;
     this.mendMs %= MEND_MS;
     const rnd = this.rand;
-    this.about(ctx, units, UF.MENDING, (x, y, lift, half) => {
+    this.about(ctx, units, (u) => (u.flags & UF.MENDING) !== 0, (x, y, lift, half) => {
       this.particles.spawn(x + rnd.range(-half, half), y - lift + rnd.range(-half, half) / 2, 0, -rnd.range(10, 18), rnd.range(450, 800), HEAL[Math.floor(rnd.next() * HEAL.length)], rnd.next() < 0.4 ? 2 : 1, 0);
     });
   }
@@ -1071,7 +1125,7 @@ export class EffectsLayer {
     if (this.theftMs < THEFT_MS) return;
     this.theftMs %= THEFT_MS;
     const rnd = this.rand;
-    this.about(ctx, units, UF.CHANNELING, (x, y, lift) => {
+    this.about(ctx, units, (u) => (u.flags & UF.CHANNELING) !== 0, (x, y, lift) => {
       const a = rnd.next() * Math.PI * 2;
       const r = rnd.range(COIN_R / 2, COIN_R);
       const dx = Math.cos(a) * r;
@@ -1081,16 +1135,60 @@ export class EffectsLayer {
     });
   }
 
-  /** Every unit in view with this flag: where it stands, how high it flies and half its width (px). */
-  private about(ctx: RenderCtx, units: readonly UnitView[], flag: number, spawn: (x: number, y: number, lift: number, half: number) => void): void {
+  /**
+   * For as long as it lasts (§11.7, §15.5): arcs jump across what an EMP has knocked out, and sparks fly from it and fall; others rise
+   * from what is overcharged.
+   */
+  private drawSparks(ctx: RenderCtx, { units, structures }: ViewSnapshot, dt: number): void {
+    const rnd = this.rand;
+    this.empMs += dt;
+    if (this.empMs >= EMP_MS) {
+      this.empMs %= EMP_MS;
+      const calm = ctx.st.settings.reduceFlashing;
+      const spark = (x: number, y: number) => {
+        if (rnd.next() < 0.5) return; // now here, now there
+        const a = rnd.next() * 2 * Math.PI;
+        const [dx, dy] = [Math.cos(a) * 6, Math.sin(a) * 6];
+        if (!calm) this.addLine(x - dx, y - dy, x + dx, y + dy, this.clock, ARC_MS, P.white, P.yellow, true);
+        for (let k = 0; k < 2; k++) this.particles.spawn(x, y, rnd.range(-20, 20), -rnd.range(10, 45), rnd.range(200, 380), SPARK[Math.floor(rnd.next() * SPARK.length)], k + 1, 160);
+      };
+      this.about(ctx, units, (u) => (u.status & EMP) !== 0, (x, y, lift, half) => spark(x + rnd.range(-half, half) / 2, y - lift + rnd.range(-half, half) / 2));
+      this.over(ctx, structures, SF.DISABLED, spark);
+    }
+    this.overMs += dt;
+    if (this.overMs >= OVER_MS) {
+      this.overMs %= OVER_MS;
+      const rise = (x: number, y: number) => this.particles.spawn(x, y, 0, -rnd.range(25, 50), rnd.range(250, 500), VOLTS[Math.floor(rnd.next() * VOLTS.length)], rnd.next() < 0.6 ? 2 : 1, 0);
+      this.about(ctx, units, (u) => (u.status & OVERCHARGED) !== 0, (x, y, lift, half) => rise(x + rnd.range(-half, half), y - lift + rnd.range(-half, half) / 2));
+      this.over(ctx, structures, SF.OVERCHARGED, rise);
+    }
+  }
+
+  /** Every unit in view that is like that: where it stands, how high it flies and half its width (px). */
+  private about(ctx: RenderCtx, units: readonly UnitView[], on: (u: UnitView) => boolean, spawn: (x: number, y: number, lift: number, half: number) => void): void {
     const { cull: c } = ctx;
     const p = this.pos;
     for (const u of units) {
-      if ((u.flags & flag) === 0 || !ctx.client.interpolatedPos(u.id, ctx.now, p)) continue;
+      if (!on(u) || (u.flags & UF.INSIDE) !== 0 || !ctx.client.interpolatedPos(u.id, ctx.now, p)) continue;
       if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 16) continue;
       if (this.particles.n > this.particles.capacity / 2) return;
       const a = ctx.art.unit(u.def);
       spawn(p.x, p.y, a?.air ? a.altitude : 0, a ? (a.box.x1 - a.box.x0) / 2 : 4);
+    }
+  }
+
+  /** Places on every building in view with this flag, more of them on a bigger one. */
+  private over(ctx: RenderCtx, structures: readonly StructureView[], flag: number, spawn: (x: number, y: number) => void): void {
+    const { cull: c } = ctx;
+    const rnd = this.rand;
+    for (const s of structures) {
+      if ((s.flags & flag) === 0) continue;
+      const [x, y, w, h] = [s.tx, s.ty, s.w, s.h].map((t) => t * PX_PER_TILE);
+      if (x + w < c.x0 || x > c.x1 || y + h < c.y0 || y > c.y1) continue;
+      for (let k = Math.ceil((s.w * s.h) / 3); k > 0; k--) {
+        if (this.particles.n > this.particles.capacity / 2) return;
+        spawn(x + rnd.range(3, w - 3), y + rnd.range(3, h - 3));
+      }
     }
   }
 
@@ -1150,6 +1248,7 @@ export class EffectsLayer {
       this.drawThrusters(ctx, snap.structures, dt);
       this.drawMending(ctx, snap.units, dt);
       this.drawThefts(ctx, snap.units, dt);
+      this.drawSparks(ctx, snap, dt);
     }
 
     // Scorches (fading by dither levels).
@@ -1227,6 +1326,7 @@ export class EffectsLayer {
         this.lines[wl] = l;
       }
       wl++;
+      if (age < 0) continue; // still to come
       const color = age < l.dur / 2 ? l.c0 : l.c1;
       if (l.zap) {
         // Jagged: two segments through a midpoint jittered perpendicular to the line, re-rolled every 40 ms.

@@ -4,6 +4,7 @@
 import '@fallpoint/shared';
 import { CAMEO_NAME } from '@fallpoint/shared/art/index';
 import { rampById } from '@fallpoint/shared/data/palette';
+import { structureDef } from '@fallpoint/shared';
 import { SF, STATUS_BITS, UF, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { GameClient } from '../../game/client';
@@ -860,6 +861,75 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
       expect(text).toEqual(['POWER ON SHUT DOWN TO FREE ITS POWER', 'PRIORITY: LOW HIGH GETS SCARCE INPUTS FIRST']);
       f.click(rows[1].rect, { pointerType: 'touch' });
       expect(f.t.sent.filter((c) => c.t === 'config')).toEqual([{ t: 'config', ids: [65], key: 'priority', value: 1 }]);
+    }
+  });
+
+  /** A Capacitor Bank (80) with so much in it, and so many ticks to go until it can discharge again. */
+  const bank = (pu: number, wait = 0) => (v: ViewSnapshot) => {
+    v.phase = 'live';
+    v.structures.push(struct(80, 0, 'capacitor_bank', 30, 10, 3, 3));
+    Object.assign(v.you, { charge: { 80: pu }, abilityReady: wait ? { 80: { discharge: v.tick + wait } } : {} });
+  };
+  const fired = (f: Fx) => f.t.sent.filter((c) => c.t === 'struct_ability');
+
+  it('desktop: a Capacitor Bank shows its charge and gets DISCHARGE (Z), which wipes while it recharges (§15.5)', () => {
+    const f = setup('desktop');
+    push(f, bank(12_300));
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.frame();
+    const sel = f.hud['desktop']!.selection;
+    const b = button(f.hud, 'sel-action-0');
+    const reads = () => [sel['info'].text.replace(/^HP [\d,/]+ */, ''), sel['detail'].text, b.disabled, b['cooldownStep']];
+    expect(b.visible).toBe(true);
+    expect([b['label']!.text, b['hot']!.text]).toEqual(['DISCHARGE', 'Z']);
+    expect(reads()).toEqual(['12,300 PU', 'DISCHARGE: READY', false, -1]);
+    f.click(b.rect);
+    expect(fired(f)).toEqual([{ t: 'struct_ability', id: 80 }]);
+    push(f, bank(400, 900));
+    expect(reads()).toEqual(['400 PU', 'DISCHARGE: READY IN 0:45', false, 8]);
+    f.click(b.rect);
+    expect(fired(f)).toHaveLength(1);
+    push(f, bank(4900));
+    expect(reads()).toEqual(['4,900 PU', 'DISCHARGE: NEEDS 5,000 PU', true, -1]);
+    const tip = () => b.region.tooltip!()!;
+    expect(tip().title).toBe('DISCHARGE (Z)');
+    expect(tip().lines!.map((l) => l.text)).toEqual(['DISCHARGE: NEEDS 5,000 PU', structureDef('capacitor_bank').ability!.desc, 'COOLDOWN 60S']);
+    // The letter and the wipe go with it: the Core's button has neither.
+    push(f, (v) => {
+      bank(400, 900)(v);
+      lab(v);
+    });
+    f.client.intents.emit({ t: 'Select', id: 50 });
+    f.frame();
+    expect([b['label']!.text, b['hot']!.text, b['cooldownStep']]).toEqual(['UPGRADE', '', -1]);
+  });
+
+  it('phone: a Capacitor Bank gets a card with DISCHARGE, how much is in it and what it does', () => {
+    for (const [w, h] of [
+      [2532, 1170],
+      [1170, 1992],
+    ]) {
+      const f = setup('phone', w, h, 3, hudScaleFor('phone', w, h, 3));
+      push(f, bank(12_300));
+      f.client.intents.emit({ t: 'Select', id: 80 });
+      f.frame();
+      const sc = f.hud.phone!['structCard'];
+      const b = button(f.hud, 'struct-action-0');
+      const says = () => sc['lines'][0].text.replace(/\n/g, ' ');
+      expect([b.visible, b.disabled, b['label']!.text, b['cooldownStep']]).toEqual([true, false, 'DISCHARGE', -1]);
+      expect(says()).toBe('12,300/20,000 PU EMP WITHIN 8 TILES FOR 5 S');
+      f.click(b.rect, { pointerType: 'touch' });
+      expect(fired(f)).toEqual([{ t: 'struct_ability', id: 80 }]);
+      push(f, bank(400, 900));
+      expect([says(), b.disabled, b['cooldownStep']]).toEqual(['400/20,000 PU READY IN 0:45', false, 8]);
+      f.click(b.rect, { pointerType: 'touch' });
+      expect(fired(f)).toHaveLength(1);
+      push(f, bank(4900));
+      expect([says(), b.disabled, b['cooldownStep']]).toEqual(['4,900/20,000 PU NEEDS 5,000 PU', true, -1]);
+      // It keeps up with what comes in.
+      push(f, bank(5000));
+      push(f, bank(5100));
+      expect(says()).toBe('5,100/20,000 PU EMP WITHIN 8 TILES FOR 5 S');
     }
   });
 

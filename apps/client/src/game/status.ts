@@ -4,7 +4,8 @@
 // Pure rules over the client view, shared by the status strip, the Exile arrow, the world markers and the radar.
 import { CORE_SIZE, EXILE, PX_PER_TILE, SUB_PER_PX, TICK_RATE, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { FOG_SHROUD, type MatchInfo, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
-import { clock, signatureOf } from './aim';
+import { clock } from './abilities';
+import { signatureOf } from './aim';
 
 /** What the rules read (a GameClient; tests build it from plain objects). */
 export interface StatusWorld {

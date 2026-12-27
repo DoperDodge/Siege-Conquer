@@ -4,7 +4,7 @@ import { CONTRABAND, MATERIALS, MATERIAL_SHORT, RELICS, contrabandDef, relicDef,
 import type { BuildableView, PrivateState, StructureView, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { exchangePrice } from '@fallpoint/shared/sim/exchange';
 import { describe, expect, it } from 'vitest';
-import { abilityBrief } from '../../game/aim';
+import { abilityBrief } from '../../game/abilities';
 import { PHONE_MIN_SHORT } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import { cellRect, computeLayout, overlaps, phoneCashTap, type DesktopLayout, type PhoneLayout, type Rect } from '../layout';

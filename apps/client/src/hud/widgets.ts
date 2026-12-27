@@ -151,7 +151,7 @@ export class Button {
     if (this.sub.setText(text)) this.layoutContent();
   }
 
-  /** Cooldown remaining 0..1 (0 = ready): dithered clock wipe over the button (§18.7). */
+  /** Cooldown remaining 0..1 (0 = ready): dithered clock wipe over the button and its icon, under the text (§18.7). */
   setCooldown(remaining: number): void {
     const step = remaining <= 0 ? -1 : Math.max(0, Math.min(WIPE_STEPS - 1, Math.floor((1 - remaining) * WIPE_STEPS)));
     if (step === this.cooldownStep) return;
@@ -163,7 +163,7 @@ export class Button {
     if (!this.wipe) {
       this.wipe = new Sprite();
       this.wipe.eventMode = 'none';
-      this.view.addChildAt(this.wipe, this.view.getChildIndex(this.badge));
+      this.view.addChildAt(this.wipe, this.view.getChildIndex(this.dim));
     }
     this.wipe.texture = wipeTexture(Math.max(1, this.r.w - 4), Math.max(1, this.r.h - 4), step);
     this.wipe.position.set(2, 2);

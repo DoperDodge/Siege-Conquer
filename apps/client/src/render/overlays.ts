@@ -15,7 +15,7 @@
 //     construction shows a progress bar instead. Over the bar of a building or a transport, when it is selected or
 //     hovered: a pip for everybody it has room for, filled for each who is in it (§11.9, D-CLIENT-58).
 //  7. Move / attack markers (instant feedback, §21.7), pings (local and Locator), the box-select rectangle.
-import { CORE_RADIUS_TIER_MULT, MASS_DRIVER, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
+import { MASS_DRIVER, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { BARRIER_BEAM, barrierBeamFrame } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { PLACE_BLOCKED, PLACE_NO_GRID, SF } from '@fallpoint/shared/net/index';
@@ -24,6 +24,7 @@ import { indexedTexture } from '../assets/art';
 import { rowsToCome } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cutOff, isDriverDef, shownDriverLines } from '../game/drivers';
+import { abilityTiles, buildRadius, factionOf, liveWire, nodeTiles, powerFields, showsFields } from '../game/fields';
 import { holds } from '../game/orders';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
@@ -32,8 +33,9 @@ import { healthColor, healthFill } from './anim';
 import { beamClock, beamPieces } from './barriers';
 import { drawRing, type Mark, type RenderCtx } from './context';
 import { PLAN_COVERAGE } from './entities';
-import { lineRuns, reachOutline } from './shapes';
+import { UnionCache, lineRuns, reachOutline } from './shapes';
 import { SpriteLayer } from './sprites';
+import { tileHash } from './tiles';
 
 // ------------------------------------------------------------------------------------------ pure helpers
 /**
@@ -104,6 +106,9 @@ export function bracketColor(relation: string, selected: boolean): number {
   }
 }
 
+/** Lights on the edge of a power field are this far apart (px). */
+const FIELD_LIGHT = 24;
+
 const unitRanges = new Map<string, { max: number; min: number }>();
 
 /** Longest and shortest-minimum weapon range of a unit or structure def, world px (0 = none). */
@@ -150,6 +155,37 @@ function hatchImage(color: number): { w: number; h: number; px: Uint8Array } {
   return { w: 16, h: 16, px };
 }
 
+/** A live wire has one arc for so many px of its length (none within `ARC_END` px of its ends), and they jump this often (ms). */
+const ARC_EVERY = 36;
+const ARC_END = 4;
+const ARC_MS = 90;
+const ARC_CALM_MS = 600;
+
+/**
+ * The arcs that jump along a live wire from (x0, y0) to (x1, y1), as pieces of jagged lines 1 or 2 px beside it: each lies in its own
+ * stretch of the wire, anywhere there, and with every `slot` it is another one. `k` tells the arcs apart.
+ */
+export function wireArcs(x0: number, y0: number, x1: number, y1: number, slot: number, piece: (x0: number, y0: number, x1: number, y1: number, k: number) => void): void {
+  const len = Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2);
+  const n = Math.round(len / ARC_EVERY) || 1;
+  const stretch = (len - 2 * ARC_END) / n;
+  const [ux, uy] = [(x1 - x0) / len, (y1 - y0) / len];
+  for (let k = 0; k < n; k++) {
+    const h = tileHash(k, slot, Math.round(x0 * 3 + y1));
+    const size = Math.min(stretch, 6 + 3 * (h % 4)); // 2 to 5 zigzags of 3 px
+    if (size < 6) continue;
+    const from = ARC_END + k * stretch + (((h >>> 4) & 255) / 256) * (stretch - size);
+    let [px, py] = [x0 + ux * from, y0 + uy * from];
+    for (let i = 1; i * 3 <= size; i++) {
+      const last = (i + 1) * 3 > size;
+      const off = last ? 0 : ((i + (h >>> 12)) & 1 ? 1 : -1) * (1 + ((h >>> (12 + i)) & 1));
+      const [qx, qy] = [x0 + ux * (from + i * 3) - uy * off, y0 + uy * (from + i * 3) + ux * off];
+      piece(px, py, qx, qy, k);
+      [px, py] = [qx, qy];
+    }
+  }
+}
+
 const MARKER_ATTACK = new Set(['attack', 'attack_move']);
 
 export class OverlayLayer {
@@ -160,6 +196,7 @@ export class OverlayLayer {
   private edges: Int32Array = new Int32Array(0);
   private edgeVersion = -1;
   private edgeInfo: unknown = null;
+  private readonly fieldEdge = new UnionCache();
   private ctx: RenderCtx | null = null;
   private runColor = 0;
   private readonly run = (x: number, y: number, len: number): void => {
@@ -262,6 +299,7 @@ export class OverlayLayer {
       const st = ctx.st;
       const showArea = st.overlays.grid || st.placement !== null;
       if (showArea) this.drawBuildArea(ctx, st.overlays.grid);
+      if (showsFields(ctx.client, st)) this.drawFields(ctx);
       this.drawLinks(ctx);
       this.drawDrivers(ctx);
       this.drawPlans(ctx);
@@ -311,7 +349,6 @@ export class OverlayLayer {
     }
     // Core and Core Tower build rings; with O also node coverage and Grid status blinking.
     const view = client.view!;
-    const coreR = info.coreRadius * (CORE_RADIUS_TIER_MULT[view.you.coreTier] ?? 1) * PX_PER_TILE;
     const blink = st.settings.reduceFlashing || Math.floor(now / 400) % 2 === 0;
     const me = client.me;
     for (const s of view.structures) {
@@ -319,15 +356,29 @@ export class OverlayLayer {
       const d = structureDef(s.def);
       const cx = (s.tx + s.w / 2) * PX_PER_TILE;
       const cy = (s.ty + s.h / 2) * PX_PER_TILE;
-      if (s.id === view.you.coreId) this.ring(cx, cy, coreR, P.aqua, true);
-      else if (d.buildArea && s.state === 'active') this.ring(cx, cy, coreR * d.buildArea.radiusMult, (s.flags & SF.SEVERED) !== 0 ? P.brightRed : P.aqua, true);
+      if (s.id === view.you.coreId) this.ring(cx, cy, buildRadius(client) * PX_PER_TILE, P.aqua, true);
+      else if (d.buildArea && s.state === 'active') this.ring(cx, cy, buildRadius(client, d) * PX_PER_TILE, (s.flags & SF.SEVERED) !== 0 ? P.brightRed : P.aqua, true);
       if (!full) continue;
-      if (d.node && s.state === 'active') this.ring(cx, cy, d.node.range * PX_PER_TILE, P.sky, true);
+      // (Around live ones goes the edge of the field: drawFields.)
+      if (d.node && s.state === 'active' && !(s.flags & SF.LIVE)) this.ring(cx, cy, nodeTiles(factionOf(client, me), d) * PX_PER_TILE, P.sky, true);
       if (!blink || s.state === 'plan') continue;
       const x = s.tx * PX_PER_TILE;
       const y = s.ty * PX_PER_TILE;
       if ((s.flags & SF.LOW_POWER) !== 0 && (d.powerUse ?? 0) > 0) this.outline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, P.brightRed);
       else if (cutOff(s)) this.outline(x, y, s.w * PX_PER_TILE, s.h * PX_PER_TILE, P.amber);
+    }
+  }
+
+  /** The edge of the power fields your side's machines run in (§15.5), with little lights that run along it. */
+  private drawFields(ctx: RenderCtx): void {
+    const { cull: c, client, now, swatch } = ctx;
+    const o = this.fieldEdge.get(powerFields(client).map((f) => ({ x: Math.round(f.x), y: Math.round(f.y), r: Math.round(f.r) })));
+    const [line, light] = [swatch.get(P.sky), swatch.get(P.foam)];
+    const run = FIELD_LIGHT - (Math.floor(now / 50) % FIELD_LIGHT);
+    for (let k = 0; k < o.length; k += 2) {
+      const x = o[k];
+      const y = o[k + 1];
+      if (x >= c.x0 && x <= c.x1 && y >= c.y0 && y <= c.y1) this.layer.tex((k / 2 + run) % FIELD_LIGHT < 3 ? light : line, x, y);
     }
   }
 
@@ -339,6 +390,8 @@ export class OverlayLayer {
     const coreY = core ? (core.ty + core.h / 2) * PX_PER_TILE : 0;
     const me = client.me;
     const offset = Math.floor(now / 90) % 6;
+    const slot = Math.floor(now / (ctx.st.settings.reduceFlashing ? ARC_CALM_MS : ARC_MS));
+    const arc = (x0: number, y0: number, x1: number, y1: number, k: number) => this.line(x0, y0, x1, y1, (k + slot) & 1 ? P.white : P.foam);
     for (const s of view.structures) {
       if (!s.links.length || s.state === 'packed') continue; // a Core in flight has left its links behind
       const ax = (s.tx + s.w / 2) * PX_PER_TILE;
@@ -351,6 +404,7 @@ export class OverlayLayer {
         const by = (t.ty + t.h / 2) * PX_PER_TILE;
         if (!ctxSegmentVisible(ctx, ax, ay, bx, by)) continue;
         this.line(ax, ay, bx, by, ctx.ramp(s.owner).indices[3]);
+        if (liveWire(s, t)) wireArcs(ax, ay, bx, by, slot, arc);
         // Flow pixels on your Main Grid, toward the end nearer your Core.
         if (!core || s.owner !== me || ((s.flags | t.flags) & SF.ISOLATED) !== 0) continue;
         const towardB = (bx - coreX) ** 2 + (by - coreY) ** 2 < (ax - coreX) ** 2 + (ay - coreY) ** 2;
@@ -435,12 +489,12 @@ export class OverlayLayer {
       const d = structureDef(far.def);
       const [x, y, w, h] = [far.tx * PX_PER_TILE, far.ty * PX_PER_TILE, far.w * PX_PER_TILE, far.h * PX_PER_TILE];
       if (d.turret) this.reach(x, y, w, h, d.turret.range * PX_PER_TILE, P.mist);
-      if (d.buildArea) {
-        const coreR = client.info!.coreRadius * (CORE_RADIUS_TIER_MULT[client.view!.you.coreTier] ?? 1) * PX_PER_TILE;
-        this.ring(x + w / 2, y + h / 2, coreR * d.buildArea.radiusMult, P.aquaLight, true);
-      }
-      if (isDriverDef(far.def)) this.ring(x + w / 2, y + h / 2, MASS_DRIVER.range * PX_PER_TILE, P.mist, true);
-      if (d.shield) this.ring(x + w / 2, y + h / 2, d.shield.radius * PX_PER_TILE, P.skyLight, true);
+      const around = (tiles: number, color: number) => this.ring(x + w / 2, y + h / 2, tiles * PX_PER_TILE, color, true); // (0: nothing)
+      around(buildRadius(client, d), P.aquaLight);
+      around(nodeTiles(factionOf(client, client.me), d), P.sky);
+      around(isDriverDef(far.def) ? MASS_DRIVER.range : 0, P.mist);
+      around(d.shield?.radius ?? 0, P.skyLight);
+      around(abilityTiles(far.def), P.mist);
     }
     // Energy Barrier emitters: the beams they would hold, or how far from a lone one a second may stand (§10.1).
     for (const l of fencePreview(client, pl)) {
@@ -461,15 +515,16 @@ export class OverlayLayer {
     const hover = st.hover.entityId;
     for (let i = 0; i < marks.n; i++) {
       const m = marks.items[i];
+      const far = client.relation(m.owner) === 'enemy' ? P.brightRed : P.mist;
+      // Where a Discharge would reach (§15.5): for the bank that is selected, too, as phones have nothing to point with.
+      if (m.structure && (m.id === hover || st.selection.has(m.id)) && client.structures.get(m.id)?.state === 'active') this.ring(m.cx, m.cy, abilityTiles(m.def) * PX_PER_TILE, far, true);
       if (!(all && st.selection.has(m.id)) && m.id !== hover) continue;
       // What a shield would cover: while it is up its bubble shows that (shield.ts).
       const shield = m.structure && hasStructureDef(m.def) ? structureDef(m.def).shield : undefined;
       if (shield && !((client.structures.get(m.id)?.flags ?? 0) & SF.SHIELD)) this.ring(m.cx, m.cy, shield.radius * PX_PER_TILE, P.skyLight, true);
       const r = weaponRangePx(m.def, m.structure);
       if (!r.max) continue;
-      const enemy = client.relation(m.owner) === 'enemy';
-      const far = enemy ? P.brightRed : P.mist;
-      const near = enemy ? P.red : P.steel;
+      const near = far === P.brightRed ? P.red : P.steel;
       if (m.structure) {
         // (y0 is the top of the picture; the footprint is as far above its centre as y1 is below.)
         const w = m.x1 - m.x0;

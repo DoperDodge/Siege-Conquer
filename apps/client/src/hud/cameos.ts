@@ -12,7 +12,7 @@ import { MATERIAL_SHORT, type Cost, type MaterialId } from '@fallpoint/shared';
 import { CAMEO_NAME, FONT_5x7, POWER_CAMEO_NAME, cameoKey, fitText } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
 import type { PrivateState, QueueView } from '@fallpoint/shared/net/index';
-import { clock } from '../game/aim';
+import { clock } from '../game/abilities';
 import { powerDesc, powerShortName, type PowerItem } from '../game/powers';
 import { lacking } from '../game/trade';
 import { Container, Graphics, Sprite } from 'pixi.js';

@@ -7,7 +7,7 @@
 import { CONTRABAND, CONTRABAND_MAX_HELD, FENCE_PRICE, MATERIALS, MATERIAL_SHORT, factionStructureId, hasStructureDef, relicDef, structureRole, type MaterialId } from '@fallpoint/shared';
 import type { BuildableView, PrivateState, ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container } from 'pixi.js';
-import { abilityBrief } from '../game/aim';
+import { abilityBrief } from '../game/abilities';
 import type { Layout } from '../game/settings';
 import { BUNDLES, contrabandOffer, fenceOffer, sellsContraband, tradeOffer } from '../game/trade';
 import { wrapLines } from './aim';

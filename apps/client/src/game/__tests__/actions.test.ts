@@ -1,7 +1,7 @@
 // Selection actions (D-CLIENT-30): the pure rules (game/actions.ts) on plain view data, then the controller's
 // Unload / Config / Upgrade intents and the U key on the input fixture (real GameClient + GameController).
 import '@fallpoint/shared';
-import { CORE_TIERS, UPGRADES, type Command } from '@fallpoint/shared';
+import { CORE_TIERS, UPGRADES, structureDef, type Command } from '@fallpoint/shared';
 import { SF, UF, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { CORE, setup as inputSetup } from '../../input/__tests__/helpers';
@@ -259,6 +259,53 @@ describe('selection actions: crafter power and priority, turret targeting (§8.5
   });
 });
 
+describe('selection actions: Discharge (§15.5)', () => {
+  const bank = (id: number, o: Partial<StructureView> = {}) => struct(id, 0, 'capacitor_bank', 20 + 4 * (id - 70), 20, 3, 3, o);
+  /** At tick 100, with so much in the banks 70, 71, …, and their cooldowns up at those ticks. */
+  const banks = (pu: number[], ready: number[] = [], o: Partial<StructureView> = {}, phase = 'live') => {
+    const w = world({
+      structures: pu.map((_, i) => bank(70 + i, o)),
+      you: { alive: true, charge: Object.fromEntries(pu.map((n, i) => [70 + i, n])), abilityReady: Object.fromEntries(ready.map((t, i) => [70 + i, { discharge: t }])) },
+    });
+    w.view.phase = phase as ViewSnapshot['phase'];
+    return selectionActions(w, pu.map((_, i) => 70 + i));
+  };
+
+  it('is there with enough in the bank, and says what it does', () => {
+    const all = banks([12_300]);
+    expect(all).toHaveLength(1);
+    expect(all[0]).toMatchObject({ kind: 'ability', key: 'ability:discharge', label: 'DISCHARGE', reason: '', cooldown: 0, value: 'READY', count: 12_300, capacity: 20_000, brief: 'EMP WITHIN 8 TILES FOR 5 S', intent: { t: 'StructAbility', ids: [70] } });
+    expect(all[0].desc).toBe(structureDef('capacitor_bank').ability!.desc);
+    expect(banks([5000])[0].reason).toBe('');
+  });
+
+  it('or why it cannot go off, and how much longer', () => {
+    expect(banks([4900])[0]).toMatchObject({ reason: 'NEEDS 5,000 PU', brief: 'NEEDS 5,000 PU', cooldown: 0, count: 4900, intent: { t: 'StructAbility', ids: [] } });
+    // 60 s = 1,200 ticks, 900 of them to go: whatever is in it by now.
+    for (const pu of [0, 9000]) expect(banks([pu], [1000])[0]).toMatchObject({ reason: 'READY IN 0:45', brief: 'READY IN 0:45', cooldown: 0.75, count: pu });
+    expect(banks([9000], [100])[0]).toMatchObject({ reason: '', cooldown: 0 });
+    expect(banks([9000], [], { flags: SF.OWN | SF.DISABLED })[0].reason).toBe('OUT BY AN EMP');
+    expect(banks([9000], [], { state: 'building' })[0].reason).toBe('NOT BUILT YET');
+    expect(banks([9000], [], {}, 'grace')[0].reason).toBe('WEAPONS FREE FIRST');
+    // Not while it is only planned, and never somebody else's.
+    expect(banks([9000], [], { state: 'plan' })).toEqual([]);
+    expect(banks([9000], [], { owner: 1, flags: SF.HOSTILE })).toEqual([]);
+  });
+
+  it('several banks: all of them that can', () => {
+    expect(banks([9000, 200, 20_000], [0, 0, 0])[0]).toMatchObject({ reason: '', value: '2 OF 3 READY', capacity: 0, intent: { t: 'StructAbility', ids: [70, 72] } });
+    expect(banks([9000, 9000])[0].value).toBe('2 OF 2 READY');
+    // None of them: what the one says that has the shortest wait.
+    expect(banks([9000, 9000], [1000, 400])[0]).toMatchObject({ reason: 'READY IN 0:15', cooldown: 0.25, intent: { t: 'StructAbility', ids: [] } });
+    expect(banks([100, 4000])[0].reason).toBe('NEEDS 5,000 PU');
+    expect(banks([9000, 100], [1000])[0].reason).toBe('READY IN 0:45');
+    // Beside another kind of building, too.
+    const w = world({ structures: [bank(70), struct(80, 0, 'spark', 40, 4, 1, 1)], you: { alive: true, charge: { 70: 9000 }, abilityReady: {} } });
+    expect(selectionActions(w, [80, 70]).map((a) => a.key)).toEqual(['ability:discharge', 'coolant', 'targeting']);
+    expect(selectionActions(w, [80, 70])[0]).toMatchObject({ value: 'READY', count: 9000, intent: { ids: [70] } });
+  });
+});
+
 // ------------------------------------------------------------------------------------------ controller
 const SKY = 90;
 const sent = (f: { transport: { sent: Command[] } }) => f.transport.sent.filter((c) => c.t !== 'cmdr');
@@ -349,6 +396,37 @@ describe('controller: Unload, Config, Upgrade (D-CLIENT-30)', () => {
       { t: 'upgrade', upgrade: 'core_cancel' },
       { t: 'upgrade', upgrade: 'sweep', id: 61 },
     ]);
+  });
+
+  it('StructAbility tells the buildings; Z does it for the selected ones that can, unless there are units with a Z', () => {
+    const f = fixture();
+    const v = f.client.view!;
+    const put = (s: StructureView) => {
+      v.structures.push(s);
+      f.client.structures.set(s.id, s);
+    };
+    for (const id of [80, 81]) put(struct(id, 0, 'capacitor_bank', 30 + 4 * (id - 80), 20, 3, 3));
+    Object.assign(v, { phase: 'live' });
+    Object.assign(v.you, { alive: true, charge: { 80: 9000, 81: 300 }, abilityReady: {} });
+    f.client.intents.emit({ t: 'StructAbility', ids: [80, 81] });
+    expect(sent(f)).toEqual([{ t: 'struct_ability', id: 80 }, { t: 'struct_ability', id: 81 }]);
+    const z = (...ids: number[]) => {
+      f.transport.sent.length = 0;
+      ids.forEach((id, i) => f.client.intents.emit({ t: 'Select', id, add: i > 0 }));
+      for (const hold of [true, false]) f.client.intents.emit({ t: 'Ability', slot: 'Z', x: 0, y: 0, hold });
+      return sent(f);
+    };
+    expect(z(80, 81)).toEqual([{ t: 'struct_ability', id: 80 }]);
+    expect(z(81)).toEqual([]);
+    expect(z(70)).toEqual([]);
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.transport.sent.length = 0;
+    for (const slot of ['X', 'C'] as const) f.client.intents.emit({ t: 'Ability', slot, x: 0, y: 0 });
+    expect(sent(f)).toEqual([]);
+    // The panel's button and a key that acts at once say it without `hold`.
+    f.client.intents.emit({ t: 'Ability', slot: 'Z' });
+    expect(sent(f)).toEqual([{ t: 'struct_ability', id: 80 }]);
+    expect(f.st.aim).toBeNull();
   });
 
   it('U unloads the selection; an empty transport sends nothing', () => {

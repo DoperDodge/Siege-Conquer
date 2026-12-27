@@ -1,7 +1,7 @@
 // Aim mode (D-CLIENT-29): the pure target rules (game/aim.ts) on plain view data, then the controller's relic /
 // Sweep / Relaunch flows on the input fixture (real GameClient + GameController, fake transport).
 import '@fallpoint/shared';
-import { CONTRABAND, RELAUNCH, RELIC_EFFECTS, T, TICK_RATE, UPGRADES, contrabandDef, defaultSettings, unitDef, type Command } from '@fallpoint/shared';
+import { CONTRABAND, RELAUNCH, RELIC_EFFECTS, T, TICK_RATE, UPGRADES, contrabandDef, defaultSettings, factionDef, unitDef, type Command } from '@fallpoint/shared';
 import { registerFaction } from '@fallpoint/shared/data/registry';
 import { U } from '@fallpoint/shared/data/units';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, UF, type GhostView, type MatchInfo, type PrivateState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -82,7 +82,7 @@ function world(o: WorldOpts = {}): AimWorld & { info: MatchInfo; view: ViewSnaps
   const alive = o.alive ?? [true, true, true];
   const you = {
     pid: 0, alive: alive[0], coreId: 50, cash: 10_000_000, materials: { steel: 1_000_000 }, upgrades: [], relics: [], pings: [], sweepReadyTick: 0,
-    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, commanderId: SHIP, commanderRespawnTick: -1, abilityReady: {}, contraband: [], ...o.you,
+    relaunch: null, relaunchReadyTick: 0, relaunchFree: false, exile: null, commanderId: SHIP, commanderRespawnTick: -1, abilities: { signature: 0, flare: 0 }, abilityReady: {}, contraband: [], ...o.you,
   } as unknown as PrivateState;
   const view = {
     tick: o.tick ?? 20_000, phase: o.phase ?? 'live', matchSec: o.matchSec ?? 1000, touchdownTick: 0, graceEndTick: 0, night: false, winnerTeam: -1, exposure: false,
@@ -296,6 +296,7 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
   const HARPOON = ability('scrapjack');
   const HEIST = ability('cutthroat');
   const GRAPPLE = ability('kraken');
+  const OVERCHARGE: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: factionDef('voltwrights').commander.signature };
   const ship = unit(SHIP, 0, 'commander_t1', 20, 20, UF.COMMANDER | UF.AIR);
 
   it('a Harpoon takes the enemy vehicle nearest to the reticle, if one is close', () => {
@@ -379,6 +380,39 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(mine(20, 20)).toMatchObject({ ok: false, reason: 'NO ENEMY VEHICLE HERE' });
   });
 
+  it('Overcharge goes to whatever gets something done, unit or building, on your side', () => {
+    const w = world({
+      ally: true,
+      units: [
+        ship, unit(100, 0, 'battle_tank', 24, 20), unit(101, 2, 'harvester', 16, 20), // yours and your ally's
+        unit(102, 1, 'battle_tank', 24, 24), unit(103, 0, 'skylifter', 16, 24), unit(104, 0, 'rifleman', 20, 24, UF.INSIDE), // an enemy's; nothing to speed up; aboard something
+      ],
+      structures: [
+        struct(60, 0, 'barracks', 24, 14, 2, 3), struct(61, 2, 'spark', 16, 15, 1, 1),
+        struct(62, 0, 'copper_wall', 20, 15, 1, 1), struct(63, 0, 'spark', 22, 15, 1, 1, { state: 'building' }), struct(64, -1, 'derrick', 28, 20, 2, 2), struct(65, 1, 'spark', 18, 15, 1, 1),
+      ],
+    });
+    const at = (tx: number, ty: number) => aimCheck(w, OVERCHARGE, px(tx), px(ty), undefined, 4);
+    for (const [id, tx, ty] of [[100, 24, 20], [101, 16, 20], [60, 24, 15], [61, 16, 15]]) expect(at(tx, ty), `${id}`).toMatchObject({ ok: true, reason: '', target: id, hits: [id] });
+    for (const [tx, ty] of [[24, 24], [16, 24], [20, 24], [20, 15], [22, 15], [28, 20], [18, 15], [20, 20], [20, 28]]) {
+      expect(at(tx, ty), `${tx}, ${ty}`).toMatchObject({ ok: false, reason: 'NO UNIT OR BUILDING TO SPEED UP HERE', target: 0, hits: [] });
+    }
+  });
+
+  it('it reaches 10 tiles from the ship: to a unit\'s middle, to a building\'s edge', () => {
+    const w = world({ units: [ship, unit(100, 0, 'battle_tank', 30, 20), unit(101, 0, 'battle_tank', 20, 31)], structures: [struct(60, 0, 'barracks', 9, 19, 2, 3), struct(61, 0, 'spark', 20, 8, 1, 1)] });
+    const at = (tx: number, ty: number) => aimCheck(w, OVERCHARGE, px(tx), px(ty), undefined, 4);
+    expect([at(30, 20), at(9, 20)]).toMatchObject([{ ok: true, target: 100 }, { ok: true, target: 60 }]);
+    expect([at(20, 31), at(20, 8)]).toMatchObject([{ ok: false, reason: 'TOO FAR FROM YOUR SHIP', target: 101 }, { ok: false, reason: 'TOO FAR FROM YOUR SHIP', target: 61 }]);
+  });
+
+  it('of a unit above a building it is the one whose middle is nearer', () => {
+    const w = world({ units: [ship, unit(100, 0, 'gunship', 24, 14)], structures: [struct(60, 0, 'barracks', 24, 14, 2, 3)] });
+    expect(aimCheck(w, OVERCHARGE, px(24), px(14), undefined, 4).target).toBe(100);
+    expect(aimCheck(w, OVERCHARGE, 25 * TILE, 15.5 * TILE, undefined, 4).target).toBe(60);
+    expect(aimCheck(w, OVERCHARGE, px(24), px(14) - 12, undefined, 8).target).toBe(100); // above the roof's edge
+  });
+
   it('knows what Smash & Grab would take from where the ship is, as long as it could', () => {
     const cart = unit(104, 1, 'harvester', 21, 20);
     const refinery = struct(60, 1, 'refinery', 22, 19, 3, 3); // 1.5 tiles from the ship
@@ -444,6 +478,10 @@ describe('abilities of units and contraband (§15.1, D-CLIENT-51)', () => {
     expect(says(piece('smoke_bomb'))).toEqual(['SMOKE BOMB', 'PICK A SPOT NEAR YOUR SHIP', 'text']);
     expect(says(piece('smoke_bomb'), px(22))).toEqual(['SMOKE BOMB', 'BLOCKS THE SIGHT FOR 12S', 'good']);
     expect(says(piece('sticky_mine'), px(22))).toEqual(['STICKY MINE', '400 DAMAGE AFTER 5S', 'good']);
+    expect(says(OVERCHARGE)).toEqual(['OVERCHARGE', 'PICK A UNIT OR BUILDING TO SPEED UP', 'text']);
+    expect(says(OVERCHARGE, px(22))).toEqual(['OVERCHARGE', 'NO UNIT OR BUILDING TO SPEED UP HERE', 'bad']);
+    w.view.units.push(unit(105, 0, 'harvester', 22, 20));
+    expect(says(OVERCHARGE, px(22))).toEqual(['OVERCHARGE', 'TWICE AS FAST FOR 8 S', 'good']);
   });
 });
 

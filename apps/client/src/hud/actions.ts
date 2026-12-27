@@ -1,6 +1,6 @@
 // Selection actions in the HUD (D-CLIENT-30): tooltip and status text shared by the desktop / tablet selection
 // panel, and the phone's structure card. Phones have no selection panel (§17.4), so tapping one of your structures
-// that has something to offer (the Core upgrade, research, trade, Coolant / Water Boost, a garrison to empty) shows this
+// that has something to offer (the Core upgrade, research, trade, Coolant / Water Boost, Discharge, a garrison to empty) shows this
 // card in the command card's spot: a title, then one row per action with a big labelled button and its cost or state.
 import { Container } from 'pixi.js';
 import { P } from '@fallpoint/shared/data/palette';
@@ -9,6 +9,7 @@ import { selectionActions, type SelAction } from '../game/actions';
 import { mapStill } from '../game/state';
 import { autoBuyText, costText } from './cameos';
 import { defName, type HudCtx } from './context';
+import { fmtInt } from './model';
 import { overlaps, type Rect } from './layout';
 import { INK, STYLE, Solid } from './panel';
 import type { TooltipSpec } from './regions';
@@ -25,12 +26,14 @@ export function actionTooltip(a: SelAction, hotkey = '', you?: PrivateState): To
   const buys = a.cost && !a.reason && you && autoBuyText(you, a.cost);
   if (buys) lines.push({ text: buys, color: INK.accent });
   if (a.desc) lines.push({ text: a.desc, color: INK.text });
+  if (a.ability) lines.push({ text: `COOLDOWN ${a.ability.cooldownSec}S`, color: INK.dim });
   // Toggles: the hint and what to do about it (no water: build a pump); others: the hint.
   if (a.note) lines.push({ text: a.kind === 'coolant' || a.kind === 'water' ? `${a.note}: ${a.brief}` : a.note, color: INK.warn });
   if (a.kind === 'coolant' || a.kind === 'water') lines.push({ text: a.on ? 'Click to turn it off.' : 'Click to turn it on.', color: INK.dim });
   if (a.kind === 'power') lines.push({ text: a.on ? 'Click to shut it down.' : 'Click to turn it back on.', color: INK.dim });
   if (a.kind === 'priority' || a.kind === 'targeting') lines.push({ text: `Click for ${a.next}.`, color: INK.dim });
-  return { title: hotkey ? `${a.title} (${hotkey})` : a.title, lines };
+  const key = hotkey || a.ability?.hotkeySlot;
+  return { title: key ? `${a.title} (${key})` : a.title, lines };
 }
 
 /**
@@ -47,6 +50,8 @@ export function actionLine(a: SelAction): { text: string; color: number; short?:
       const n = a.capacity ? `${a.count}/${a.capacity}` : String(a.count);
       return { text: `${n} ${a.transport ? 'ABOARD' : 'INSIDE'}`, color: a.count ? INK.text : INK.dim };
     }
+    case 'ability':
+      return { text: `${a.label}: ${a.reason || a.value}`, color: !a.reason ? INK.good : a.cooldown ? INK.dim : INK.bad };
     case 'research':
       return a.reason ? { text: `${a.label}: ${a.reason}`, color: INK.bad } : { text: `${a.label}: ${costText(a.cost!)}`, color: INK.accent };
     case 'trade':
@@ -74,8 +79,8 @@ export interface LeadLines {
 }
 
 /**
- * The selection panel's detail text for a structure's actions: the Core upgrade first, then a garrison, research (one
- * line per option, or the one reason they share), the Exchange, else its settings (toggles and cycles, one line each,
+ * The selection panel's detail text for a structure's actions: the Core upgrade first, then a garrison, what it can do
+ * itself, research (one line per option, or the one reason they share), the Exchange, else its settings (toggles and cycles, one line each,
  * two at most).
  */
 export function leadLine(actions: readonly SelAction[]): LeadLines | null {
@@ -83,6 +88,8 @@ export function leadLine(actions: readonly SelAction[]): LeadLines | null {
   if (core) return { lines: [actionLine(core)], progress: core.progress };
   const un = actions.find((a) => a.kind === 'unload');
   if (un) return { lines: [actionLine(un)], progress: -1 };
+  const does = actions.find((a) => a.kind === 'ability');
+  if (does) return { lines: [actionLine(does)], progress: -1 };
   const rs = actions.filter((a) => a.kind === 'research');
   if (rs.length) {
     if (rs.every((a) => a.reason === rs[0].reason) && rs[0].reason) return { lines: [{ text: rs[0].reason, color: INK.bad }], progress: -1 };
@@ -107,6 +114,7 @@ const COL_GAP = 6;
 
 /** The phone card's first line: actionLine without the prefixes its title and button already give (T2:, SWEEP:). */
 export function cardLine(a: SelAction): { text: string; color: number; short?: string } {
+  if (a.kind === 'ability') return { text: a.capacity ? `${fmtInt(a.count)}/${fmtInt(a.capacity)} PU` : a.value, color: actionLine(a).color };
   if (a.kind === 'core' || a.kind === 'research') return a.reason ? { text: a.reason, color: INK.bad } : { text: costText(a.cost!), color: INK.accent };
   return actionLine(a);
 }
@@ -387,7 +395,8 @@ export class StructCard {
       b.setLabel(fitWidth(a.label, BTN_W - 4));
       b.setBadge(a.kind === 'unload' && a.count ? String(a.count) : '', INK.accent);
       b.active = a.on;
-      b.disabled = !!a.reason;
+      b.disabled = !!a.reason && !a.cooldown;
+      b.setCooldown(a.cooldown);
       b.setVisible(true);
       t.setText(cell.lines.join('\n'), texts[i].color);
       t.visible = true;

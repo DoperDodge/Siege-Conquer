@@ -1,7 +1,7 @@
 // What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
 // Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and, whoever has it, how strong a Shield Projector's
-// shield is (§10.2) and what a Derrick pays during a surge (docs/IDEAS.md #1). Short for the selection panel, in full for the
-// info card. And how full a building or a transport is.
+// shield is (§10.2) and what a Derrick pays during a surge (docs/IDEAS.md #1); how much is in a Capacitor Bank (§15.5).
+// Short for the selection panel, in full for the info card. And how full a building or a transport is.
 import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE, hasStructureDef, structureDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { barrierTrouble } from '../game/barriers';
@@ -75,9 +75,16 @@ function shieldNote(client: GameClient, s: StructureView): Note | null {
   return note(`SHIELD BACK ${left}`, `SHIELD BROKEN: BACK IN ${left}`, INK.warn);
 }
 
+function chargeNote(client: GameClient, s: StructureView): Note | null {
+  const pu = client.view?.you.charge[s.id];
+  const of = hasStructureDef(s.def) ? structureDef(s.def).batteryPU : undefined;
+  if (pu === undefined || !of || s.state !== 'active') return null;
+  return { text: `${fmtInt(pu)} PU`, full: `HOLDS ${fmtInt(pu)} OF ${fmtInt(of)} PU`, color: INK.info };
+}
+
 /** What is worth knowing about `s`, or null. */
 export function buildingNote(client: GameClient, s: StructureView): Note | null {
-  return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s) ?? shieldNote(client, s);
+  return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s) ?? shieldNote(client, s) ?? chargeNote(client, s);
 }
 
 /** How full a building or a transport is (§11.9); of an enemy's only that somebody is in it. */

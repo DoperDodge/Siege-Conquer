@@ -12,7 +12,7 @@ import { FOG_SHROUD, FOG_VISIBLE, SF, UF, previewPlacement, tileHeld, type Match
 import { withinReach } from '@fallpoint/shared/sim/abilities';
 import { moveInfo } from '@fallpoint/shared/sim/nav/info';
 import { rowAcross } from '@fallpoint/shared/sim/placerules';
-import { abilityReady } from './abilities';
+import { abilityBlocked, abilityBrief, abilityReady, clock, readyIn } from './abilities';
 import { shortfall } from './actions';
 import { dropMask } from './drop';
 import { unitPickRadius } from './hittest';
@@ -147,7 +147,10 @@ export function aimTitle(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>, movin
   return (relicDef(t.relic)?.name ?? t.relic).toUpperCase();
 }
 
-const NOUNS: Record<string, string> = { ground_vehicles: 'VEHICLE', ground_units: 'GROUND UNIT' };
+const NOUNS: Record<string, string> = { ground_vehicles: 'VEHICLE', ground_units: 'GROUND UNIT', paced: 'UNIT OR BUILDING TO SPEED UP' };
+
+/** Somebody has to say where it goes, or to whom. */
+export const needsAim = (a: AbilityDef): boolean => a.targeting !== 'none' && a.targeting !== 'self' && a.targeting !== 'near';
 
 /** What an ability is for: 'ENEMY VEHICLE', 'ENEMY REFINERY, EXCHANGE OR CORE'. */
 function quarry(a: AbilityDef): string {
@@ -163,7 +166,7 @@ function quarry(a: AbilityDef): string {
 export function aimHint(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>): string {
   if (t.ability) {
     if (!t.ability.on) return `PICK A SPOT${t.kind === 'contraband' ? ' NEAR YOUR SHIP' : ''}`;
-    return t.ability.targeting === 'point' ? `PICK ${quarry(t.ability)}S` : `PICK AN ${quarry(t.ability)}`;
+    return t.ability.targeting === 'point' ? `PICK ${quarry(t.ability)}S` : `PICK A${t.ability.hostile ? 'N' : ''} ${quarry(t.ability)}`;
   }
   if (t.kind === 'sweep') return 'PICK AN EXPLORED SPOT TO REVEAL';
   if (aimFootprint(t)) return `PICK EXPLORED GROUND ${RELAUNCH.minDistFromEnemyCore}+ TILES FROM ENEMY CORES`;
@@ -177,12 +180,6 @@ export function aimHint(t: Pick<AimTarget, 'kind' | 'relic' | 'ability'>): strin
     default:
       return 'PICK A TARGET';
   }
-}
-
-/** '0:42' / '10:00' for a number of seconds (rounded up). */
-export function clock(sec: number): string {
-  const s = Math.max(0, Math.ceil(sec));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
 /** Tone of the aim strip's status line. */
@@ -212,11 +209,6 @@ export function aimStatus(a: AimState, v: AimPlayer | null = null): { text: stri
   if (!p.has) return { text: aimHint(a), tone: 'text' };
   if (p.reason) return { text: p.reason, tone: 'bad' };
   return { text: aimEffect(a, v), tone: 'good' };
-}
-
-/** What an ability does in a few words (data/types.ts `brief`). */
-export function abilityBrief(a: AbilityDef): string {
-  return (a.brief ?? a.desc ?? '').replace(/\{(\w+)\}/g, (_, k: string) => a.params[k].toLocaleString('en-US')).toUpperCase();
 }
 
 /** Field works (§9.1): which building an ability puts up, how many of it, and what one costs you. */
@@ -272,8 +264,6 @@ export function aimEffect(a: Pick<AimState, 'kind' | 'relic' | 'ability' | 'prev
 }
 
 // ------------------------------------------------------------------------------------------ availability
-const readyIn = (ticks: number) => (ticks > 0 ? `READY IN ${clock(ticks / TICK_RATE)}` : '');
-
 /** A working Comms Array of yours (Sweep needs one, §9.2): built, switched on and with some power. */
 export function hasWorkingComms(v: ViewSnapshot, me: number): boolean {
   for (const s of v.structures) {
@@ -339,12 +329,6 @@ export function relaunchBlockedView(v: ViewSnapshot, info: MatchInfo | null, eme
     if ((you.materials.steel ?? 0) < RELAUNCH.cost.materials.steel * 1000) return 'INSUFFICIENT MATERIALS';
   }
   return '';
-}
-
-/** Why nobody of yours can do this right now, however long ago they last did, or ''. */
-export function abilityBlocked(v: ViewSnapshot, a: Pick<AbilityDef, 'hostile'>): string {
-  if (!v.you.alive) return 'ELIMINATED';
-  return a.hostile && v.phase !== 'live' ? 'WEAPONS FREE FIRST' : '';
 }
 
 /** The same for your ship. */
@@ -505,7 +489,8 @@ export function cloakHits(w: AimWorld, x: number, y: number, r: number, out: num
 
 /** Is this unit or building something the ability is for? (The sim's abilitySuits, as far as the view tells.) */
 function suits(w: AimWorld, a: AbilityDef, kind: 'unit' | 'structure', id: string, owner: number): boolean {
-  if (a.hostile && w.relation(owner) !== 'enemy') return false;
+  const rel = w.relation(owner);
+  if (a.hostile ? rel !== 'enemy' : rel !== 'own' && rel !== 'ally') return false;
   if (!(kind === 'unit' ? hasUnitDef(id) : hasStructureDef(id))) return false;
   const def = kind === 'unit' ? unitDef(id) : structureDef(id);
   return !a.on || a.on.some((cls) => inClass(kind, def, cls));
@@ -555,13 +540,14 @@ export function aimedAt(w: AimWorld, a: AbilityDef, x: number, y: number, slop: 
         best = { id: u.id, x: p.x, y: p.y, far: Math.hypot(u.x / SUB_PER_PX - sx, u.y / SUB_PER_PX - sy) / PX_PER_TILE, flags: u.flags };
       }
     }
-    return best;
   }
-  for (const s of [...v.structures, ...v.ghosts]) {
-    if (s.state !== 'active' || !suits(w, a, 'structure', s.def, s.owner)) continue;
-    const cx = (s.tx + s.w / 2) * PX_PER_TILE;
-    const cy = (s.ty + s.h / 2) * PX_PER_TILE;
-    if (look(edgeGap(s, x, y), Math.hypot(cx - x, cy - y))) best = { id: s.id, x: cx, y: cy, far: edgeGap(s, sx, sy) / PX_PER_TILE, flags: 0 };
+  if (a.targeting !== 'unit') {
+    for (const s of [...v.structures, ...v.ghosts]) {
+      if (s.state !== 'active' || !suits(w, a, 'structure', s.def, s.owner)) continue;
+      const cx = (s.tx + s.w / 2) * PX_PER_TILE;
+      const cy = (s.ty + s.h / 2) * PX_PER_TILE;
+      if (look(edgeGap(s, x, y), Math.hypot(cx - x, cy - y))) best = { id: s.id, x: cx, y: cy, far: edgeGap(s, sx, sy) / PX_PER_TILE, flags: 0 };
+    }
   }
   return best;
 }
@@ -690,7 +676,7 @@ function abilityReason(w: AimWorld, t: AimTarget, slop: number, p: AimPreview): 
   p.y = Math.round(e.y);
   p.target = e.id;
   p.hits.push(e.id);
-  if (t.kind !== 'contraband') return ''; // your units go there
+  if (t.kind === 'ability') return ''; // your units go there
   if (e.far > a.range!) return 'TOO FAR FROM YOUR SHIP';
   return a.id === 'sticky_mine' && e.flags & UF.MINED ? 'IT HAS A MINE ALREADY' : '';
 }

@@ -25,7 +25,7 @@ import { atan2Int, dir16 } from '../math/trig';
 import { channelProgress } from '../sim/abilities';
 import { beams, beamTileAt } from '../sim/beams';
 import { changing } from '../sim/deploy';
-import { batteryPct } from '../sim/fields';
+import { batteryPct, fieldReach, pylonUp } from '../sim/fields';
 import { isMined } from '../sim/factions/contraband';
 import type { LobbySettings } from '../sim/settings';
 import { allGrids, mainGridPower } from '../sim/grid';
@@ -51,7 +51,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 26;
+export const VIEW_VERSION = 27;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -101,6 +101,8 @@ export const UF = {
   CHANNELING: 1 << 20,
   /** Unfolding or, together with DEPLOYED, folding again (§11.6). */
   DEPLOYING: 1 << 21,
+  /** A Coil Rover that is parked: there is a power field around it (§15.5). Seen by everyone who sees it. */
+  PYLON: 1 << 22,
 } as const;
 
 /** StructureView.flags bitmask. */
@@ -148,6 +150,11 @@ export const SF = {
   DISABLED: 1 << 25,
   /** Gets twice as much done for a while (§15.5 Overcharge). Seen by everyone who sees the building. */
   OVERCHARGED: 1 << 26,
+  /**
+   * A node, or the Core, with power on it, of somebody whose machines run on that: there is a power field around it, and
+   * its lines to other live nodes hurt their enemies (§15.5). Seen by everyone who sees the building.
+   */
+  LIVE: 1 << 27,
 } as const;
 
 /** Bit index of each status effect in UnitView.status (§11.7). */
@@ -1007,6 +1014,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
   if (!still && u.mineTile >= 0) flags |= UF.MINING;
   const beam = !still && u.buildTarget && visible.has(u.buildTarget) ? u.buildTarget : 0;
   if (beam) flags |= UF.BUILDING;
+  if (pylonUp(world, u)) flags |= UF.PYLON;
   let order: OrderKind | null = null;
   let orderX = 0;
   let orderY = 0;
@@ -1087,6 +1095,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   if (s.garrison.length) flags |= SF.MANNED;
   if (!canAct(s)) flags |= SF.DISABLED;
   if (hasStatus(s, 'overcharged')) flags |= SF.OVERCHARGED;
+  if (fieldReach(world, s)) flags |= SF.LIVE;
   let links = NO_LINKS;
   if (s.links.length) {
     links = [];

@@ -1,23 +1,26 @@
 // What abilities put up in the field, shown before it stands there (§15.6, §9.1, D-CLIENT-56): Raise Rampart and a Sapper's
-// rows, checked against the simulation itself, and your ship's own abilities (Q and E) as the controller aims them.
+// rows, checked against the simulation itself, and so is what Overcharge takes (§15.5); and your ship's own abilities (Q and E)
+// as the controller aims them.
 import '@fallpoint/shared';
-import { COMMANDER_FLARE, PX_PER_TILE, Rng, SUB_PER_PX, SUB_PER_TILE, T, TICK_RATE, factionDef, unitDef, type FactionId } from '@fallpoint/shared';
+import { COMMANDER_FLARE, PX_PER_TILE, Rng, SUB_PER_PX, SUB_PER_TILE, T, TICK_RATE, allStructureDefs, allUnitDefs, factionDef, unitDef, type FactionId } from '@fallpoint/shared';
 import { UF, buildMatchInfo, buildView, createViewerState, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { castAbility } from '@fallpoint/shared/sim/abilities';
 import { deploy } from '@fallpoint/shared/sim/deploy';
 import { placeBuilt } from '@fallpoint/shared/sim/systems/construction';
-import type { Unit, World } from '@fallpoint/shared/sim/types';
+import type { Structure, StructureState, Unit, World } from '@fallpoint/shared/sim/types';
 import { addRevealer } from '@fallpoint/shared/sim/visibility';
-import { addStructure, removeStructure } from '@fallpoint/shared/sim/world';
+import { addStructure, areEnemies, removeStructure } from '@fallpoint/shared/sim/world';
 import { PLAIN, moveCore, rich, run, see } from '@fallpoint/shared/sim/__tests__/helpers';
 import { FX, FY, dummy, sortie, unit } from '@fallpoint/shared/sim/__tests__/plunder_helpers';
 import { describe, expect, it } from 'vitest';
-import { COMMANDER, HARVESTER, setup } from '../../input/__tests__/helpers';
+import { BARRACKS, COMMANDER, HARVESTER, RIFLE_B, setup } from '../../input/__tests__/helpers';
 import { aimCheck, aimState, aimStatus, aimTitle, type AimPreview, type AimTarget, type AimWorld } from '../aim';
 import type { AbilitySlot, Intent } from '../intents';
 import { setSelection } from '../state';
 
 const Q: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: factionDef('bulwark').commander.signature };
 const E: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: COMMANDER_FLARE };
+const OVERCHARGE: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: factionDef('voltwrights').commander.signature };
 /** What a Sapper puts up: Z = walls, X = Tank Traps, C = a mine. */
 const sapper = (slot: 'Z' | 'X' | 'C', ...us: Unit[]): AimTarget => ({ kind: 'ability', slot: 0, relic: '', ability: unitDef('sapper').abilities.find((a) => a.hotkeySlot === slot)!, units: us.map((u) => u.id) });
 
@@ -26,15 +29,15 @@ const px = (dx: number) => (FX + dx) * PX_PER_TILE;
 const py = (dy: number) => (FY + dy) * PX_PER_TILE;
 const sub = (p: number) => Math.round(p * SUB_PER_PX);
 
-/** Bulwark's ship in the middle of an open field, with everything on board, and what its player's client sees. */
-function field() {
-  const { sim, w, ship } = sortie(true, { factions: ['bulwark', PLAIN] });
+/** Your ship (Bulwark's, if nothing else is said) in the middle of an open field, with everything on board, and what your client sees. */
+function field(factions: FactionId[] = ['bulwark', PLAIN]) {
+  const { sim, w, ship } = sortie(true, { factions });
   rich(w);
   const look = (): AimWorld & { view: ReturnType<typeof buildView> } => {
     const view = buildView(w, 0, createViewerState(w, 0));
     return {
       info: buildMatchInfo(w, 0), view, fog: view.fog, me: 0,
-      relation: (owner) => (owner < 0 ? 'neutral' : owner === 0 ? 'own' : 'enemy'),
+      relation: (owner) => (owner < 0 ? 'neutral' : owner === 0 ? 'own' : areEnemies(w, 0, owner) ? 'enemy' : 'ally'),
       now: () => 0,
       interpolatedPos: (id) => {
         const u = view.units.find((x) => x.id === id);
@@ -223,6 +226,76 @@ describe('the preview and the simulation agree', () => {
   });
 });
 
+describe('Overcharge: the preview and the simulation agree', () => {
+  const ability = OVERCHARGE.ability!;
+  /** Would it take that one, by what you see and by the rules? */
+  function both(f: ReturnType<typeof field>, e: Unit | Structure): [boolean, boolean] {
+    f.ship.abilityReady = {};
+    const shown = aimCheck(f.look(), OVERCHARGE, e.x / SUB_PER_PX, e.y / SUB_PER_PX);
+    return [shown.ok && shown.target === e.id, castAbility(f.w, f.ship, ability, e.x, e.y, e.id)];
+  }
+  const allied = () => {
+    const f = field(['voltwrights', 'bulwark', PLAIN]);
+    f.w.players[2].team = 0;
+    addRevealer(f.w, 0, FX * SUB_PER_TILE, FY * SUB_PER_TILE, 30, 1_000_000, true);
+    return f;
+  };
+
+  it('on every unit and building there is, yours, an ally\'s, an enemy\'s and nobody\'s', () => {
+    const f = allied();
+    const { w } = f;
+    const spots = [[0, -5, 0], [2, 5, 0], [1, 0, -5], [-1, 0, 5]] as const;
+    const taken: string[] = [];
+    for (const d of [...allUnitDefs(), ...allStructureDefs()]) {
+      const four = spots.map(([owner, dx, dy]) => ('archetype' in d ? dummy(w, d.id, dx, dy, owner) : addStructure(w, d.id, owner, FX + dx - 1, FY + dy - 1, 0, 'active')));
+      see(w);
+      const got = four.map((e) => both(f, e));
+      for (const [k, [shown, does]] of got.entries()) expect(shown, `${d.id} of ${spots[k][0]}`).toBe(does);
+      expect(got.map(([shown]) => shown).slice(2), d.id).toEqual([false, false]);
+      if (got[0][0]) taken.push(d.id);
+      for (const e of four) {
+        if (e.kind === 'unit') w.units.delete(e.id);
+        else removeStructure(w, e);
+      }
+    }
+    for (const id of ['rifleman', 'harvester', 'constructor_drone', 'linesman', 'aegis_drone', 'barracks', 'spark', 'foundry', 'wind_turbine', 'mechanical_drill', 'core']) expect(taken).toContain(id);
+    for (const id of ['commander_t1', 'skylifter', 'copper_wall', 'power_node', 'battery', 'depot']) expect(taken).not.toContain(id);
+  });
+
+  it('only on finished buildings', () => {
+    const f = allied();
+    const states: StructureState[] = ['plan', 'building', 'active', 'selling', 'packed'];
+    const got = states.map((state) => {
+      const s = addStructure(f.w, 'spark', 0, FX + 3, FY, 0, state);
+      see(f.w);
+      const is = both(f, s);
+      removeStructure(f.w, s);
+      return is;
+    });
+    expect(got).toEqual(states.map((state) => [state === 'active', state === 'active']));
+  });
+
+  it('as far as the ship reaches', () => {
+    const f = allied();
+    const { w, ship } = f;
+    const rng = new Rng(3);
+    const tank = dummy(w, 'battle_tank', -4, 0, 0);
+    const plant = addStructure(w, 'war_factory', 0, FX + 4, FY, 0, 'active');
+    see(w);
+    const seen = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      ship.x = sub(px(rng.range(-150, 150) / 10));
+      ship.y = sub(py(rng.range(-110, 110) / 10));
+      for (const e of [tank, plant]) {
+        const [shown, does] = both(f, e);
+        expect(shown, `try ${i}, ${e.def}`).toBe(does);
+        seen.add(`${e.def} ${does}`);
+      }
+    }
+    expect([...seen].sort()).toEqual(['battle_tank false', 'battle_tank true', 'war_factory false', 'war_factory true']);
+  });
+});
+
 describe('your ship\'s own abilities (Q and E)', () => {
   it('a Flare comes down as far off as it goes', () => {
     const { look } = field();
@@ -357,6 +430,36 @@ describe('controller: what your ship does (Q and E)', () => {
     // A tap anywhere is the target.
     f.emit({ t: 'AimFire', x: tpx(12), y: tpx(7) });
     expect(f.sent().at(-1)).toEqual(go('E', 12, 7));
+  });
+
+  it('Overcharge needs somebody of yours under the cursor, or it aims', () => {
+    const f = bridge({ faction: 'voltwrights' });
+    const over = (tx: number, ty: number, target: number) => ({ ...go('Q', tx, ty), target });
+    f.tap('Q', 14, 12);
+    expect([f.sent(), f.st.aim]).toEqual([[over(14, 12, HARVESTER)], null]);
+    expect(f.st.markers.at(-1)).toMatchObject({ kind: 'ping', x: tpx(14), y: tpx(12) });
+    f.tap('Q', 14, 16);
+    expect(f.sent()).toHaveLength(1);
+    expect(f.st.aim).toMatchObject({ kind: 'ship', ability: { id: 'overcharge' }, at: null, preview: { ok: false } });
+    // A click on a building uses it there. The enemy's man doesn't get it.
+    f.emit({ t: 'AimFire', x: tpx(26), y: tpx(20) });
+    expect(f.sent()).toHaveLength(1);
+    f.emit({ t: 'AimFire', x: tpx(16), y: tpx(6) });
+    expect(f.sent().at(-1)).toMatchObject({ slot: 'Q', target: BARRACKS, x: 17 * PX_PER_TILE * SUB_PER_PX, y: 5.5 * PX_PER_TILE * SUB_PER_PX });
+    expect(f.st.aim).toBeNull();
+  });
+
+  it('touch: Overcharge starts on the nearest it could take and goes with it; a tap gives it to another', () => {
+    const f = bridge({ layout: 'phone', faction: 'voltwrights' });
+    f.st.camera.x = tpx(15);
+    f.st.camera.y = tpx(12);
+    f.tap('Q');
+    expect(f.st.aim).toMatchObject({ at: { x: tpx(14), y: tpx(12) }, preview: { ok: true, target: HARVESTER } });
+    f.push((v) => (v.units.find((u) => u.id === HARVESTER)!.x = tpx(15) * SUB_PER_PX));
+    f.frame();
+    expect(f.st.aim).toMatchObject({ at: { x: tpx(15), y: tpx(12) }, preview: { ok: true, target: HARVESTER } });
+    f.emit({ t: 'AimFire', x: tpx(13), y: tpx(10) });
+    expect(f.sent()).toEqual([{ ...go('Q', 13, 10), target: RIFLE_B }]);
   });
 
   it('touch: with the ship out of the picture it starts in the middle', () => {

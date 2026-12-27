@@ -33,6 +33,7 @@ import { fencePreview } from '../game/barriers';
 import { cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage } from '../game/br';
 import { pixelFrame } from '../game/camera';
 import { isDriverDef, shownDriverLines } from '../game/drivers';
+import { abilityTiles, factionOf, nodeTiles, powerFields, showsFields } from '../game/fields';
 import { blipScale } from '../game/layout';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
@@ -42,7 +43,7 @@ import { ZoneSigns } from './brmarks';
 import { drawRing, type BlipClass, type RenderCtx } from './context';
 import { cloudDisc } from './gadgets';
 import { buildAreaEdges } from './overlays';
-import { stringImage } from './shapes';
+import { UnionCache, stringImage } from './shapes';
 import { SpriteLayer } from './sprites';
 import type { TileSource } from './tiles';
 import { veilRing } from './veil';
@@ -112,6 +113,7 @@ export class TacticalView {
   /** Smoke clouds by radius (in the map's own pixels). */
   private readonly discs = new Map<number, Texture>();
   private readonly signs = new ZoneSigns();
+  private readonly fieldEdge = new UnionCache();
   private edges: Int32Array = new Int32Array(0);
   private edgeVersion = -1;
   private ctx: RenderCtx | null = null;
@@ -299,12 +301,32 @@ export class TacticalView {
       const color = !l.link ? P.mist : l.ids.some((id) => id < 0) ? P.foam : ctx.ramp(client.me).indices[3];
       this.dots(ox + l.x0 * ppw, oy + l.y0 * ppw, ox + l.x1 * ppw, oy + l.y1 * ppw, bu, l.link ? Math.floor(now / 90) : 0, W, H, color);
     }
+    // Where your side's machines have power (§15.5).
+    if (showsFields(client, st)) {
+      const t = this.line;
+      const px = (v: number) => Math.round((v * ppw) / t);
+      const edge = this.fieldEdge.get(powerFields(client).map((f) => ({ x: px(f.x), y: px(f.y), r: px(f.r) })));
+      for (let i = 0; i < edge.length; i += 2) {
+        const x = ox + edge[i] * t - (t >> 1);
+        const y = oy + edge[i + 1] * t - (t >> 1);
+        if (x >= area.x0 && y >= area.y0 && x + t <= area.x1 && y + t <= area.y1) this.rect(x, y, t, t, P.sky);
+      }
+    }
+    // How far a building reaches: one being placed, and a Discharge of the bank that is selected or pointed at.
+    const around = (o: { tx: number; ty: number; w: number; h: number }, tiles: number, color: number) => {
+      if (tiles) this.ring(ox + (o.tx + o.w / 2) * k, oy + (o.ty + o.h / 2) * k, tiles * k, color, true);
+    };
     const next = st.placement && reachOf(st.placement);
-    if (next) {
-      const shield = hasStructureDef(next.def) && structureDef(next.def).shield;
-      const [x, y] = [ox + (next.tx + next.w / 2) * k, oy + (next.ty + next.h / 2) * k];
-      if (isDriverDef(next.def)) this.ring(x, y, MASS_DRIVER.range * k, P.mist, true);
-      if (shield) this.ring(x, y, shield.radius * k, P.skyLight, true);
+    if (next && hasStructureDef(next.def)) {
+      const d = structureDef(next.def);
+      around(next, isDriverDef(next.def) ? MASS_DRIVER.range : 0, P.mist);
+      around(next, d.shield?.radius ?? 0, P.skyLight);
+      around(next, nodeTiles(factionOf(client, client.me), d), P.sky);
+      around(next, abilityTiles(next.def), P.mist);
+    }
+    for (const id of new Set([...sel, st.hover.entityId])) {
+      const s = client.structures.get(id);
+      if (s?.state === 'active') around(s, abilityTiles(s.def), client.relation(s.owner) === 'enemy' ? P.brightRed : P.mist);
     }
     // What shields cover (§10.2).
     for (const s of view.you.shields) this.ring(ox + (s.x / SUB_PER_PX) * ppw, oy + (s.y / SUB_PER_PX) * ppw, s.r * k, P.skyLight, false);

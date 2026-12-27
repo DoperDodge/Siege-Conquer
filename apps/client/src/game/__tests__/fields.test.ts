@@ -1,0 +1,158 @@
+// Where the machines of the Voltwrights have power, which lines hurt, and how far nodes and towers reach (§15.5, §9.1): what the
+// client works out from the view is what the simulation does.
+import '@fallpoint/shared';
+import { FACTION_IDS, SUB_PER_PX, SUB_PER_TILE, TICK_RATE, allStructureDefs, structureDef, unitDef, type FactionId } from '@fallpoint/shared';
+import { buildMatchInfo, buildView } from '@fallpoint/shared/net/index';
+import { coreRadiusSub, towerRadiusSub } from '@fallpoint/shared/sim/buildarea';
+import { powerFields as simFields } from '@fallpoint/shared/sim/fields';
+import { nodeRangeOf } from '@fallpoint/shared/sim/grid';
+import { applyStatus } from '@fallpoint/shared/sim/status';
+import { link, placeBuilt } from '@fallpoint/shared/sim/systems/construction';
+import type { Structure, World } from '@fallpoint/shared/sim/types';
+import { addRevealer } from '@fallpoint/shared/sim/visibility';
+import { PLAIN, core, run, see, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
+import { FX, FY, dummy, openField, unit } from '@fallpoint/shared/sim/__tests__/plunder_helpers';
+import { describe, expect, it } from 'vitest';
+import { setup } from '../../input/__tests__/helpers';
+import { aimState } from '../aim';
+import { buildRadius, liveWire, nodeTiles, powerFields, showsFields } from '../fields';
+import { setSelection, type PlacementState } from '../state';
+
+const VOLT: FactionId = 'voltwrights';
+const T = TICK_RATE;
+const look = (w: World, pid = 0) => ({ info: buildMatchInfo(w, pid), view: buildView(w, pid), me: pid });
+
+describe('power fields', () => {
+  it('are those your side\'s machines run on: live nodes, the Core and parked Coil Rovers', () => {
+    const { sim, w } = openField([VOLT, VOLT, VOLT]);
+    w.players[2].team = 0;
+    for (const [i, def] of ['power_node', 'large_node', 'conductor_tower'].entries()) for (const pid of [0, 1, 2]) wire(w, placeBuilt(w, def, pid, FX + 5 * i, FY + 5 * pid));
+    const [dead, out] = [placeBuilt(w, 'power_node', 0, FX, FY - 40), wire(w, placeBuilt(w, 'power_node', 0, FX - 5, FY + 4))];
+    for (const pid of [0, 1, 2]) unit(w, 'coil_rover', pid, -10, 5 * pid).stance = 'hold_fire';
+    run(sim, 2 * T);
+    applyStatus(w, out, 'emp', 1, 5 * T);
+    unit(w, 'coil_rover', 0, -10, -5).lastMovedTick = w.tick; // on its way
+    see(w);
+    sim.step();
+    const shown = powerFields(look(w));
+    const px = (list: readonly { x: number; y: number; r: number }[], k: number) => list.map((f) => [f.x / k, f.y / k, Math.round((f.r / k) * 100) / 100].join()).sort();
+    expect(px(shown, 1)).toEqual(px(simFields(w, 0), SUB_PER_PX));
+    expect(shown.length).toBe(2 * 5); // three nodes, a Rover and a Core for each of the two
+    for (const s of [dead, out]) expect(shown.some((f) => f.x === s.x / SUB_PER_PX && f.y === s.y / SUB_PER_PX)).toBe(false);
+  });
+
+  it('nobody else has any', () => {
+    const { sim, w } = openField([PLAIN, VOLT]);
+    wire(w, placeBuilt(w, 'power_node', 0, FX, FY));
+    unit(w, 'coil_rover', 0, 4);
+    run(sim, 2 * T);
+    // (Somebody else's Coil Rover is a pylon all the same.)
+    expect(powerFields(look(w)).map((f) => f.r)).toEqual([8 * 16]);
+  });
+});
+
+describe('live wires', () => {
+  /** Is it live, by what you see? And does an enemy who stands on the middle of it get hurt? */
+  function both(w: World, sim: { step(): unknown }, a: Structure, b: Structure, pid: number): [boolean, boolean] {
+    see(w);
+    const { view } = look(w, pid);
+    const [va, vb] = [a, b].map((s) => view.structures.find((o) => o.id === s.id)!);
+    const foe = dummy(w, 'rifleman', 0, 0, a.owner ? 0 : 1);
+    [foe.x, foe.y] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+    const had = foe.hp;
+    sim.step();
+    w.units.delete(foe.id);
+    return [liveWire(va, vb), foe.hp < had];
+  }
+
+  it('are those between two nodes with power on them, whoever looks', () => {
+    const { sim, w } = openField([VOLT, PLAIN]);
+    weaponsFree(w);
+    addRevealer(w, 1, FX * SUB_PER_TILE, FY * SUB_PER_TILE, 40, 1_000_000, true);
+    const put = (def: string, dx: number, dy: number, pid = 0) => placeBuilt(w, def, pid, FX + dx, FY + dy);
+    const pair = (x: Structure, y: Structure): [Structure, Structure] => (link(w, x, y), [x, y]);
+    const [a, b, depot, tower] = [put('power_node', 0, 0), put('power_node', 6, 0), put('depot', 0, 6), put('conductor_tower', 6, 6)];
+    wire(w, a);
+    const lines = { nodes: pair(a, b), depot: pair(a, depot), tower: pair(b, tower), unpowered: pair(put('power_node', -8, -28), put('power_node', -8, -22)) };
+    run(sim, 2);
+    const say = () => Object.entries(lines).map(([k, [x, y]]) => [k, ...both(w, sim, x, y, 0), ...both(w, sim, x, y, 1)]);
+    expect(say()).toEqual([['nodes', true, true, true, true], ['depot', false, false, false, false], ['tower', true, true, true, true], ['unpowered', false, false, false, false]]);
+    applyStatus(w, b, 'emp', 1, 10 * T);
+    expect(say().map(([, ...v]) => v.every(Boolean))).toEqual([false, false, false, false]);
+  });
+
+  it('not the one from the Core, and not another faction\'s', () => {
+    const { sim, w } = openField([VOLT, PLAIN]);
+    weaponsFree(w);
+    const [mine, theirs] = [0, 1].map((pid) => [placeBuilt(w, 'power_node', pid, FX, FY + 8 * pid), placeBuilt(w, 'power_node', pid, FX + 6, FY + 8 * pid)] as const);
+    for (const [a, b] of [mine, theirs]) {
+      wire(w, a);
+      link(w, a, b);
+    }
+    for (const pid of [0, 1]) addRevealer(w, pid, FX * SUB_PER_TILE, FY * SUB_PER_TILE, 30, 1_000_000, true);
+    run(sim, 2);
+    expect([both(w, sim, ...mine, 1), both(w, sim, ...theirs, 0)]).toEqual([[true, true], [false, false]]);
+    const { view } = look(w);
+    const [c, n] = [core(sim), mine[0]].map((s) => view.structures.find((o) => o.id === s.id)!);
+    expect(liveWire(c, n)).toBe(false);
+  });
+});
+
+describe('how far things reach', () => {
+  it('nodes: as far as the simulation links them, for every faction', () => {
+    const nodes = allStructureDefs().filter((d) => d.node);
+    expect(nodes.length).toBeGreaterThan(2);
+    for (const faction of FACTION_IDS) {
+      const w = testSim({ factions: [faction, PLAIN] }).world;
+      for (const d of nodes) expect(nodeTiles(faction, d), `${faction} ${d.id}`).toBeCloseTo(nodeRangeOf(w, 0, d), 3);
+    }
+    expect([nodeTiles(VOLT, structureDef('power_node')), nodeTiles(PLAIN, structureDef('power_node')), nodeTiles(VOLT, structureDef('depot'))]).toEqual([11.2, 7, 0]);
+  });
+
+  it('the Core\'s Build Area and that of a tower: a Conductor Tower\'s 20% farther while the Main Grid has all the power it needs', () => {
+    for (const [faction, def, pct] of [[VOLT, 'conductor_tower', 120], ['plunder', 'claim_flag', 100], [PLAIN, 'core_tower', 100]] as const) {
+      const sim = testSim({ factions: [faction, PLAIN] });
+      const w = sim.world;
+      const tower = wire(w, placeBuilt(w, def, 0, 60, 90));
+      const says = () => {
+        sim.step();
+        const see = look(w);
+        return [buildRadius(see), buildRadius(see, structureDef(def))];
+      };
+      const does = () => [coreRadiusSub(w, 0), towerRadiusSub(w, tower)].map((r) => r / SUB_PER_TILE);
+      const fed = says();
+      for (const [i, r] of does().entries()) expect(fed[i], def).toBeCloseTo(r, 2);
+      for (let i = 0; i < 6; i++) wire(w, placeBuilt(w, 'silicon_smelter', 0, 70 + 4 * i, 90)); // more than the Core gives
+      const short = says();
+      for (const [i, r] of does().entries()) expect(short[i], def).toBeCloseTo(r, 2);
+      expect(fed[1] / short[1], def).toBeCloseTo(pct / 100, 2);
+    }
+  });
+});
+
+describe('when they are shown', () => {
+  const place = (defId: string): PlacementState => ({ defId, rot: 0, lineStart: null, confirm: false, diagonal: false, ghosts: [], preview: null, linePreview: [] });
+
+  it('with the Grid overlay, while a node is placed, and for whoever runs on a battery', () => {
+    const f = setup({ controller: true });
+    const on = (o: { grid?: boolean; place?: string; charge?: number } = {}) => {
+      const v = { ...f.client.view!, tick: f.client.view!.tick + 1 };
+      v.units = v.units.map((u) => ({ ...u, charge: u.id === 2 ? (o.charge ?? -1) : -1 }));
+      f.transport.views.emit(v);
+      f.client.beginFrame((f.clock.t += 50));
+      f.st.overlays.grid = !!o.grid;
+      f.st.placement = o.place ? place(o.place) : null;
+      return showsFields(f.client, f.st);
+    };
+    setSelection(f.st, [2, 3]);
+    expect([on(), on({ grid: true }), on({ charge: 0 }), on({ charge: 80 })]).toEqual([false, true, true, true]);
+    expect(['power_node', 'large_node', 'conductor_tower', 'depot', 'core_tower'].map((d) => on({ place: d }))).toEqual([true, true, true, false, false]);
+    setSelection(f.st, [3]);
+    expect(on({ charge: 80 })).toBe(false);
+    // And while a Linesman is told where to put one up.
+    for (const [def, slot] of [['linesman', 'Z'], ['sapper', 'Z']] as const) {
+      f.st.aim = aimState({ kind: 'ability', slot: 0, relic: '', ability: unitDef(def).abilities.find((a) => a.hotkeySlot === slot)!, units: [2] });
+      expect(on(), def).toBe(def === 'linesman');
+    }
+  });
+});

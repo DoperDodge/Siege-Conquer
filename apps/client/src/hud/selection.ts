@@ -391,6 +391,7 @@ export class SelectionPanel {
       ctx.button(p, {
         name: `sel-action-${i}`,
         label: '',
+        hotkey: '',
         tap: () => {
           const a = this.structActs()[i];
           if (a && !a.reason) ctx.emit(a.intent);
@@ -770,7 +771,8 @@ export class SelectionPanel {
       const b = this.actionButtons[i];
       b.setLabel(a.label);
       b.active = a.on;
-      b.disabled = !!a.reason;
+      b.disabled = !!a.reason && !a.cooldown;
+      b.setHotkey(a.ability?.hotkeySlot ?? '');
       b.setBadge(a.kind === 'unload' && a.count ? String(a.count) : '', INK.accent);
       row.push(b);
       key += 'a';
@@ -783,6 +785,7 @@ export class SelectionPanel {
         row.forEach((b, i) => b.setRect(rects[i]));
       }
     }
+    for (let i = 0; i < nAct; i++) this.actionButtons[i].setCooldown(acts[i].cooldown);
     for (const b of this.toggles) b.setVisible(row.includes(b));
     for (const b of this.actionButtons) b.setVisible(row.includes(b));
     this.updateDetail(detail ? this.detailLines(s, acts) : null);

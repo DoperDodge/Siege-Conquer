@@ -6,9 +6,9 @@
 import { COMMANDER_FLARE, PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
 import { FOG_SHROUD, SF, UF, previewPlacement, sideOf, type PlacementPreview, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
-import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
+import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, selectionActions, targetingModes } from './actions';
 import { abilityReady, buttonAbility, selectedUnits, staysPut, unitAbilities } from './abilities';
-import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, shipBlocked, signatureOf, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
+import { AIM_SLOP_CSS, aimBlocked, aimCheck, aimState, aimedAt, emptyPreview, needsAim, shipBlocked, signatureOf, signatureRefusal, type AimPreview, type AimState, type AimTarget } from './aim';
 import { pixelFrame, screenFrame, viewRight, type WorldRect } from './camera';
 import { spcPowers } from './powers';
 import type { GameClient } from './client';
@@ -747,6 +747,9 @@ export class GameController {
         return;
       case 'Unload':
         return this.unload(i.ids ?? [...st.selection]);
+      case 'StructAbility':
+        for (const id of i.ids) c.send({ t: 'struct_ability', id });
+        return;
       case 'Config': {
         // Structure settings (D-CLIENT-30, D-CLIENT-31) on the eligible structures only.
         const eligible = i.key === 'coolant' || i.key === 'targeting' ? canCoolant : i.key === 'waterBoost' ? canWaterBoost : isCrafter;
@@ -1540,14 +1543,18 @@ export class GameController {
       if (!at) return;
     }
     if (slot === 'Q' || slot === 'E' || slot === 'T') return this.shipAbility(v, slot, at, i.target, hold);
-    // A button is for one ability, a key for everybody's.
     const units = this.selectedUnits();
+    if (!units.length) {
+      for (const a of selectionActions(c, this.st.selection)) if (a.ability?.hotkeySlot === slot && !a.reason) c.intents.emit(a.intent);
+      return;
+    }
+    // A button is for one ability, a key for everybody's.
     const one = at ? undefined : buttonAbility(v, units, slot);
     const toAim: AimTarget[] = [];
     let used = false;
     for (const g of at ? unitAbilities(units, slot) : one ? [one] : []) {
       if (!abilityReady(v, g.def, g.units).ready) continue;
-      if (g.def.targeting !== 'none' && g.def.targeting !== 'self') toAim.push({ kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units });
+      if (needsAim(g.def)) toAim.push({ kind: 'ability', slot: 0, relic: '', ability: g.def, units: g.units });
       else if (hold !== false) {
         if (g.def.id === 'deploy') this.deploy(g.units, !!i.queue || this.st.queueToggle);
         else c.send({ t: 'ability', units: g.units, ability: g.def.id });
@@ -1577,7 +1584,7 @@ export class GameController {
     const a = slot === 'Q' ? signatureOf(c.info, c.me) : slot === 'E' ? COMMANDER_FLARE : null;
     const why = slot === 'Q' ? signatureRefusal(c) : a ? shipBlocked(v, a) : '';
     if (why) pushAlert(this.st, { kind: why, x: 0, y: 0, tick: v.tick, time: c.now() });
-    if (a && (a.targeting === 'point' || a.targeting === 'unit' || a.targeting === 'structure')) {
+    if (a && needsAim(a)) {
       const t: AimTarget = { kind: 'ship', slot: 0, relic: '', ability: a };
       if (!aimBlocked(c, t)) this.useAt(slot, [t], at, hold);
     } else {

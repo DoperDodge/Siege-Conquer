@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, reachOutline, ringImage, stringImage } from '../shapes';
+import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, reachOutline, ringImage, stringImage, unionOutline } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -176,6 +176,58 @@ describe('reachOutline', () => {
       expect(n).toBe(circleOutline(r).length / 2 + 2 * (w - 1) + 2 * (h - 1));
     }
     expect([...reachOutline(1, 1, 7)]).toEqual([...circleOutline(7)]);
+  });
+});
+
+describe('unionOutline', () => {
+  type Disc = { x: number; y: number; r: number };
+  const points = (...discs: Disc[]) => {
+    const o = unionOutline(discs);
+    const s = new Set<string>();
+    for (let i = 0; i < o.length; i += 2) s.add(`${o[i]},${o[i + 1]}`);
+    expect(s.size).toBe(o.length / 2); // nothing twice
+    return s;
+  };
+  const circle = (d: Disc) => {
+    const o = circleOutline(d.r);
+    const s = new Set<string>();
+    for (let i = 0; i < o.length; i += 2) s.add(`${d.x + o[i]},${d.y + o[i + 1]}`);
+    return s;
+  };
+
+  it('of one disc is its circle, of two far apart both of them', () => {
+    const [a, b] = [{ x: 5, y: -3, r: 9 }, { x: 60, y: 8, r: 14 }];
+    expect(points(a)).toEqual(circle(a));
+    expect(points(a, b)).toEqual(new Set([...circle(a), ...circle(b)]));
+    expect(points()).toEqual(new Set());
+  });
+
+  it('runs around the two together where they overlap, without a gap and with nothing inside', () => {
+    const [a, b] = [{ x: 0, y: 0, r: 30 }, { x: 34, y: 11, r: 21 }];
+    const p = points(a, b);
+    for (const k of p) {
+      const [x, y] = k.split(',').map(Number);
+      for (const d of [a, b]) expect(Math.hypot(x - d.x, y - d.y), k).toBeGreaterThan(d.r - 1);
+    }
+    // Filling from outside doesn't get in.
+    const seen = new Set<string>();
+    const todo: [number, number][] = [[-40, -40]];
+    while (todo.length) {
+      const [x, y] = todo.pop()!;
+      const k = `${x},${y}`;
+      if (x < -40 || y < -40 || x > 70 || y > 45 || seen.has(k) || p.has(k)) continue;
+      seen.add(k);
+      todo.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    for (const d of [a, b]) expect(seen.has(`${d.x},${d.y}`)).toBe(false);
+    expect(seen.has('17,5')).toBe(false); // the ground they share
+  });
+
+  it('is the big one\'s when a small one lies in it, and one circle for two in the same place', () => {
+    const a = { x: 0, y: 0, r: 30 };
+    expect(points(a, { x: 4, y: 3, r: 11 })).toEqual(circle(a));
+    expect(points({ x: 4, y: 3, r: 11 }, a)).toEqual(circle(a));
+    expect(points(a, { ...a })).toEqual(circle(a));
   });
 });
 
