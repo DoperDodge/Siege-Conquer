@@ -6,12 +6,13 @@
 // Adapters only emit intents (§17.0) and write the input-owned ClientState fields (hover, dragBox,
 // joystick, infoCard, placement.lineStart while dragging); gameplay stays in game/controller.ts.
 import { PX_PER_TILE, hasStructureDef, structureDef } from '@fallpoint/shared';
-import { FOG_SHROUD, UF, footprintOf } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, UF, footprintOf, sideOf } from '@fallpoint/shared/net/index';
 import type { GameClient, Relation } from '../game/client';
 import type { Hud, Renderer } from '../game/contracts';
 import { pickEntityAt } from '../game/hittest';
 import type { Intent } from '../game/intents';
 import { blipScale, effectiveScale } from '../game/layout';
+import { canGetIn } from '../game/orders';
 import { mapStill, type ClientState, type InputMode } from '../game/state';
 
 export type PointerKind = 'mouse' | 'touch' | 'pen';
@@ -110,6 +111,15 @@ export function pickAt(ctx: InputContext, wx: number, wy: number, slopCss: numbe
 }
 
 /**
+ * What an order at a world point is meant for (0 = the ground there). Never your own ship: it hovers over whatever you
+ * look at (on touch screens it follows the camera), and no order is about it but Guard (D-CLIENT-59).
+ */
+export function targetAt(ctx: InputContext, wx: number, wy: number, slopCss: number): number {
+  const id = pickAt(ctx, wx, wy, slopCss);
+  return id && id === ctx.client.view?.you.commanderId && ctx.st.mode !== 'guard' ? 0 : id;
+}
+
+/**
  * A drag went (dx, dy) screen px on: the map stays under the finger or the cursor. A whole map that stands still
  * (D-CLIENT-46) can't be moved; there the camera's frame goes along instead.
  */
@@ -119,12 +129,12 @@ export function dragPan(ctx: InputContext, dx: number, dy: number): void {
   ctx.emit({ t: 'Pan', dx: dx / s, dy: dy / s });
 }
 
-/** Owner relation of a unit/structure id (null = unknown id). */
+/** On whose side a unit or building is (null = unknown id). One that is nobody's is on the side of whoever is in it. */
 export function relationOf(client: GameClient, id: number): Relation | null {
   const u = client.units.get(id);
   if (u) return client.relation(u.owner);
   const s = client.structures.get(id);
-  return s ? client.relation(s.owner) : null;
+  return s ? client.relation(sideOf(s)) : null;
 }
 
 /** An own unit the viewer can select. */
@@ -144,6 +154,17 @@ export function isHostile(client: GameClient, id: number): boolean {
 /** The selection holds own selectable units (tap = smart command, §17.3). */
 export function hasUnitSelection(client: GameClient): boolean {
   for (const id of client.state.selection) if (isOwnUnit(client, id)) return true;
+  return false;
+}
+
+/** A tap on this sends somebody who is selected into it, a transport or a building with room (§11.9). */
+export function takesSelected(client: GameClient, id: number): boolean {
+  const { selection } = client.state;
+  if (selection.has(id)) return false;
+  for (const s of selection) {
+    const u = client.units.get(s);
+    if (u && u.flags & UF.SELECTABLE && canGetIn(client, u, id)) return true;
+  }
   return false;
 }
 

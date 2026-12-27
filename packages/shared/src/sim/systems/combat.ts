@@ -27,7 +27,7 @@ import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, 
 import { modifyStat } from '../traits';
 import type { Entity, Projectile, Structure, Unit, World } from '../types';
 import { rankDamagePct } from '../veterancy';
-import { areEnemies, emit, getEntity, newId, pvpAllowed, teamOf, vox } from '../world';
+import { areEnemies, emit, getEntity, newId, pvpAllowed, removeStructure, teamOf, vox } from '../world';
 import { bundleDown, landBundle } from './massdriver';
 
 const PPM = 1_000_000;
@@ -626,12 +626,19 @@ function menderTick(world: World, s: Structure): void {
 /** Landmine: hostile ground units within 0.75 tiles detonate it (300 explosive, 1-tile splash), consuming it. */
 function mineTick(world: World, s: Structure): void {
   if (s.owner < 0 || s.derelict || world.tick < (s.fx.liveTick ?? 0)) return;
-  const trig = { hit: false };
+  const found: Unit[] = [];
   forUnitsInRadius(world, s.x, s.y, Math.round(COMBAT.landmineTriggerTiles * SUB_PER_TILE), (u) => {
-    if (trig.hit || u.hp <= 0 || u.inside || u.burrowed || isAirborne(u)) return;
-    if (areEnemies(world, s.owner, u.owner) && pvpAllowed(world, s.owner, u.owner)) trig.hit = true;
+    if (u.hp <= 0 || u.inside || u.burrowed || isAirborne(u)) return;
+    if (areEnemies(world, s.owner, u.owner) && pvpAllowed(world, s.owner, u.owner)) found.push(u);
   });
-  if (!trig.hit) return;
+  if (!found.length) return;
+  // An Engineer takes it up, whoever else steps on it (§11.3).
+  const engineer = found.find((u) => unitDef(u.def).flags?.includes('defusesMines'));
+  if (engineer) {
+    emit(world, { t: 'fx', id: 'defuse', x: s.x, y: s.y, owner: engineer.owner });
+    removeStructure(world, s);
+    return;
+  }
   const r = Math.round(COMBAT.landmineSplashTiles * SUB_PER_TILE);
   damageArea(world, s.x, s.y, r, DEFENSES.landmineDamage, { type: 'explosive', attackerId: s.id, attackerOwner: s.owner, excludeId: s.id });
   s.fx.detonated = true;

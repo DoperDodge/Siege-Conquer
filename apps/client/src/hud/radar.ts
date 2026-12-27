@@ -12,7 +12,7 @@
 // palette-cycled static noise; when it comes online a short scanline boot-up plays.
 import { CORE_SIZE, PX_PER_TILE, ORE_COLOR, SUB_PER_PX, TERRAIN, structureRole } from '@fallpoint/shared';
 import { FOG_LUT, P, PALETTE_RGBA32, type RampDef } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_SHROUD, SF, UF, type StructureView } from '@fallpoint/shared/net/index';
+import { FOG_EXPLORED, FOG_SHROUD, SF, UF, sideOf, type StructureView } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Graphics, Sprite, Texture } from 'pixi.js';
 import { rampOf } from '../assets/art';
 import { ZONE_GLYPHS, cacheInbound, coreReveal, pingBright, pingIsThreat, surgeStage, zoneColor } from '../game/br';
@@ -249,12 +249,13 @@ export class Radar {
       this.fill(Math.floor(g.tx / k), Math.floor(g.ty / k), Math.floor((g.tx + g.w - 1) / k), Math.floor((g.ty + g.h - 1) / k), r.indices[1], true);
       if (g.def === 'core' && !c.structures.has(g.id) && coreReveal(v, g.owner, false) === 'wanted') this.revealFrame(g.tx, g.ty, g.w, g.h, P.yellow, blink);
     }
-    // Structures: footprint in the owner's colour (own a shade lighter). Revealed Cores get a blinking frame; a Core
+    // Structures: footprint in the colour of their side (own a shade lighter). Revealed Cores get a blinking frame; a Core
     // about to relaunch blinks orange (§13.8).
     for (const s of v.structures) {
       if (s.state === 'packed') continue; // off the ground: a Core in flight
-      const r = ramp(s.owner);
-      const idx = blink && (s.flags & SF.THRUSTERS) !== 0 ? P.orange : s.owner < 0 ? P.lavGrey : s.owner === c.me ? r.indices[3] : r.indices[2];
+      const side = sideOf(s);
+      const r = ramp(side);
+      const idx = blink && (s.flags & SF.THRUSTERS) !== 0 ? P.orange : side < 0 ? P.lavGrey : side === c.me ? r.indices[3] : r.indices[2];
       this.fill(Math.floor(s.tx / k), Math.floor(s.ty / k), Math.floor((s.tx + s.w - 1) / k), Math.floor((s.ty + s.h - 1) / k), idx, s.state === 'plan');
       if (s.def !== 'core') continue;
       const why = coreReveal(v, s.owner, c.relation(s.owner) === 'enemy');

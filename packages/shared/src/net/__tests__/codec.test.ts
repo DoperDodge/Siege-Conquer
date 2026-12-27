@@ -251,6 +251,23 @@ describe('snapshot codec', () => {
     console.log(`snapshot bandwidth (${w.units.size} units, ${w.structures.size} structures):\n  ${report.join('\n  ')}`);
   });
 
+  it('brings every field of a unit and of a building across, whole and as a change', () => {
+    const sim = botMatch(7);
+    const w = sim.world;
+    sim.step();
+    sim.step();
+    const view = buildView(w, 0, createViewerState(w, 0));
+    /** Another value of the same kind. */
+    const other = (x: unknown): unknown => (typeof x === 'number' ? x + 7 : typeof x === 'string' ? `${x}x` : x === null ? 'x' : Array.isArray(x) ? [...x, 7] : { ...(x as object), x: 7 });
+    const changed = <T extends { id: number }>(o: T): T => Object.fromEntries(Object.entries(o).map(([k, x]) => [k, k === 'id' ? x : other(x)])) as unknown as T;
+    const [enc, dec] = [new SnapshotEncoder(), new SnapshotDecoder()];
+    for (const v of [{ ...view, units: view.units.map(changed), structures: view.structures.map(changed) }, view]) {
+      const got = dec.decode(enc.encode(v, 0).bytes).view;
+      expect(canon([got.units, got.structures])).toEqual(canon([v.units, v.structures]));
+    }
+    expect([view.units.length > 0, view.structures.length > 0]).toEqual([true, true]);
+  });
+
   it('decodes a FULL_SYNC mid-stream on a fresh decoder (a reconnecting client)', () => {
     const sim = botMatch(99);
     const w = sim.world;

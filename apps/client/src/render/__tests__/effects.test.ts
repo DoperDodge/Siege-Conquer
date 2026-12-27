@@ -221,3 +221,26 @@ describe('battle-royale waves', () => {
     }
   });
 });
+
+describe('an Engineer takes a mine up (§11.3)', () => {
+  it('a little dust and a glint, no explosion, and not the flare of something nobody knows', () => {
+    const lib = artFor([], true);
+    const after = (id: string) => {
+      const f = renderSetup(lib);
+      const e = new EffectsLayer();
+      f.push((v) => void (v.events = [fx(id, 20, 20, 0)]));
+      e.draw(f.rc, [], 0);
+      f.frame(100);
+      e.draw(f.rc, [], 0);
+      const p = paint(e.layer.container);
+      e.destroy();
+      return p;
+    };
+    const p = after('defuse');
+    expect(p.within(300, 300, 340, 340, [P.tan, P.sand, P.sandDark])).toBeGreaterThan(2);
+    expect(p.within(300, 300, 340, 340, [P.brightGreen, P.leaf, P.paleLime])).toBeGreaterThan(1);
+    expect(p.region(312, 312, 328, 328)).not.toBe(after('something_new').region(312, 312, 328, 328));
+    expect(p.count()).toBeLessThan(after('mine').count());
+    lib.destroy();
+  });
+});

@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { placementOrigin } from '../../game/placement';
 import { MouseAdapter } from '../mouse';
-import { BARRACKS, CORE, RIFLE_A, SCREEN_W, openMap, setup, types, type FixtureOptions } from './helpers';
+import { BARRACKS, COMMANDER, CORE, RIFLE_A, SCREEN_W, openMap, setup, types, type FixtureOptions } from './helpers';
 import type { PointerIn } from '../context';
 
 const BIT = [1, 4, 2];
@@ -136,6 +136,26 @@ describe('RMB', () => {
       { ...base, forceMove: true },
       { ...base, queue: true },
     ]);
+  });
+
+  it('goes through your own ship to the ground under it; only Guard, a rally point and a click mean the ship itself (D-CLIENT-59)', () => {
+    const t = mouse();
+    const s = t.tile(10, 10);
+    const at = t.world(s.x, s.y);
+    const order = { t: 'Command', ...at, target: undefined, queue: false };
+    const on = (sel: number[], mode: 'normal' | 'force_fire' | 'guard', button: 0 | 2, mods: Partial<PointerIn> = {}) => {
+      t.st.selection = new Set(sel);
+      t.st.mode = mode;
+      t.clock.t += 1000;
+      t.click(s.x, s.y, button, mods);
+      return t.take();
+    };
+    expect(on([RIFLE_A], 'normal', 2)).toEqual([{ ...order, attackMove: false, forceFire: false, forceMove: false }]);
+    expect(on([RIFLE_A], 'normal', 2, { ctrl: true })).toEqual([{ ...order, attackMove: true, forceFire: false, forceMove: false }]);
+    expect(on([RIFLE_A], 'force_fire', 0)).toEqual([order]);
+    expect(on([RIFLE_A], 'guard', 0)).toEqual([{ ...order, target: COMMANDER }]);
+    expect(on([BARRACKS], 'normal', 2)).toEqual([{ t: 'Rally', ...at, target: COMMANDER }]);
+    expect(on([], 'normal', 0)).toEqual([{ t: 'Select', id: COMMANDER, add: false }]);
   });
 
   it('with only factories selected RMB sets the rally point', () => {

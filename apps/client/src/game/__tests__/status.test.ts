@@ -13,7 +13,7 @@ const TILE = 16;
 const T0 = 20_000;
 
 function struct(id: number, def: string, tx: number, ty: number, w: number, h: number): StructureView {
-  return { id, owner: -1, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: SF.NEUTRAL, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 0, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' };
+  return { id, owner: -1, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: SF.NEUTRAL, target: 0, shield: 0, capture: 0, site: null, holder: -1, men: 0, links: [], gridId: 0, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' };
 }
 
 const SITES = [

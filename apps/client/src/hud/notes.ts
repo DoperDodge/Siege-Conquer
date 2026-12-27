@@ -1,12 +1,13 @@
 // What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
 // Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and what a Derrick pays during a surge, whoever has
-// it (docs/IDEAS.md #1). Short for the selection panel, in full for the info card.
+// it (docs/IDEAS.md #1). Short for the selection panel, in full for the info card. And how full a building or a transport is.
 import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE } from '@fallpoint/shared';
-import type { StructureView } from '@fallpoint/shared/net/index';
+import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { barrierTrouble } from '../game/barriers';
 import { surgeStage } from '../game/br';
 import type { GameClient } from '../game/client';
 import { driverState, holdings } from '../game/drivers';
+import { holds } from '../game/orders';
 import { fmtClock, fmtInt } from './model';
 import { INK } from './panel';
 import { textWidth } from './text';
@@ -64,6 +65,14 @@ function surgeNote(client: GameClient, s: StructureView): Note | null {
 /** What is worth knowing about `s`, or null. */
 export function buildingNote(client: GameClient, s: StructureView): Note | null {
   return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s);
+}
+
+/** How full a building or a transport is (§11.9); of an enemy's only that somebody is in it. */
+export function menNote(client: GameClient, x: StructureView | UnitView): Omit<Note, 'full'> | null {
+  const h = holds(client, x.id);
+  const building = 'men' in x;
+  if (h) return { text: `${building ? 'GARRISON' : 'ABOARD'} ${h.used}/${h.cap}`, color: INK.text };
+  return building && x.flags & SF.MANNED ? { text: 'MANNED', color: INK.warn } : null;
 }
 
 /** "HOLDS 120 IRON, 30 COPPER" for a building on an isolated Grid of yours, else ''. Within `w` px: the rest is counted. */

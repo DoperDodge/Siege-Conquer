@@ -10,6 +10,7 @@ import { ArtLibrary } from '../../assets/art';
 import type { GameClient } from '../../game/client';
 import type { ClientState } from '../../game/state';
 import { CoreBlasts, FxClock } from '../blast';
+import { Garrisons } from '../garrison';
 import { ArtKeys, MarkList, RingCache, type RenderCtx } from '../context';
 import { EntityLayers } from '../entities';
 import { DitherCache, FrameCache, SortedDraw, SpriteLayer, Swatches, ditherMask } from '../sprites';
@@ -54,6 +55,7 @@ function makeCtx(units: UnitView[], structures: StructureView[]): RenderCtx {
     now: 1000,
     fx: new FxClock(),
     blasts: new CoreBlasts(),
+    garrisons: new Garrisons(),
     ramp: () => PLAYER_RAMPS[1],
   };
 }
@@ -115,7 +117,7 @@ describe('EntityLayers', () => {
   it('draws culled, y-sorted units (turret right after its hull) and records marks', () => {
     const units = [unit(1, 'rifleman', 100, 120, UF.MOVING), unit(2, 'battle_tank', 150, 60), unit(3, 'rifleman', 900, 900)];
     const structures: StructureView[] = [
-      { id: 10, owner: 0, def: 'barracks', tx: 2, ty: 2, w: 2, h: 3, rot: 0, state: 'active', progress: 1000, hp: 1200, maxHp: 1200, flags: 0, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 0, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' },
+      { id: 10, owner: 0, def: 'barracks', tx: 2, ty: 2, w: 2, h: 3, rot: 0, state: 'active', progress: 1000, hp: 1200, maxHp: 1200, flags: 0, target: 0, shield: 0, capture: 0, site: null, holder: -1, men: 0, links: [], gridId: 0, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' },
     ];
     const ctx = makeCtx(units, structures);
     ctx.marks.begin();

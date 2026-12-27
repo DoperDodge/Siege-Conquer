@@ -1,13 +1,13 @@
 // The buttons for what your ship and your units can do (§15.1, §18.7; D-CLIENT-51): contraband, the signature, Z / X / C
 // on the selection panel and on the phone's command card.
-import { TICK_RATE, allUnitDefs, registerFaction, unitDef } from '@fallpoint/shared';
+import { FACTION_IDS, TICK_RATE, allUnitDefs, factionDef, registerFaction, unitDef } from '@fallpoint/shared';
 import { UF, type PrivateState, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { setSelection } from '../../game/state';
 import { contains, overlaps, type DesktopLayout, type PhoneLayout } from '../layout';
 import { alertText } from '../model';
 import { INK } from '../panel';
-import { WIPE_STEPS, abilityIcon } from '../textures';
+import { WIPE_STEPS, abilityIcon, sharedIcon } from '../textures';
 import { SCREENS, b, button, hold, press, region, says, setup, struct, texts, tip, unit, view, type Setup } from './helpers';
 
 // Somebody with two things to do, and with three: nobody has yet.
@@ -271,6 +271,22 @@ describe('Raise Rampart on Q, the Flare on E (§15.6, §7.2; D-CLIENT-56)', () =
       s.frame();
       expect([s.state.aim, button(s, 'cmdr-e').active]).toEqual([null, false]);
       expect(s.t.sent.filter((c) => c.t === 'cmdr_ability')).toMatchObject([{ slot: 'E' }]);
+    }
+  });
+
+  it('has a picture of its own for every faction that has troops of its own, on every screen', () => {
+    for (const [layout, w, h, scale] of SCREENS) {
+      const s = setup(layout, w, h, 1, scale);
+      const shown = FACTION_IDS.map((id) => {
+        s.client.info!.players[0].faction = id;
+        s.frame();
+        const icon = button(s, 'cmdr-q')['icon']!;
+        return icon.visible ? icon.texture : null;
+      });
+      const star = sharedIcon('signature');
+      expect(FACTION_IDS.filter((_, i) => shown[i] !== star)).toEqual(FACTION_IDS.filter((id) => factionDef(id).roster.length));
+      const own = shown.filter((t) => t !== star);
+      expect([own.includes(null), new Set(own).size]).toEqual([false, own.length]);
     }
   });
 

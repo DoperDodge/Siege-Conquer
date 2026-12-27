@@ -64,7 +64,7 @@ function unit(id: number, owner: number, def: string, tx: number, ty: number, fl
 }
 
 function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, state: StructureView['state'] = 'active'): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state, progress: 1000, hp: 1, maxHp: 1, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' };
+  return { id, owner, def, tx, ty, w, h, rot: 0, state, progress: 1000, hp: 1, maxHp: 1, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, holder: -1, men: 0, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest' };
 }
 
 function view(tick: number): ViewSnapshot {
@@ -350,6 +350,36 @@ describe('hit testing', () => {
     expect(pickEntityAt(client, 60 * 16, 60 * 16)).toBe(0);
   });
 
+  it('the ships of your side hide nothing that is under them: they are hit where there is nothing else', () => {
+    const { t, client, wait } = setup();
+    client.info!.players.push({ ...client.info!.players[1], id: 2, team: 0 });
+    /** Somebody's ship over a tile, and what is hit there. */
+    const over = (owner: number, tx: number, ty: number, dx = 0) => {
+      const v = view(client.view!.tick + 1);
+      v.units[0] = unit(1, owner, 'commander_t1', tx, ty, UF.COMMANDER | UF.AIR);
+      t.views.emit(v);
+      wait(500);
+      return pickEntityAt(client, tx * 16 + 8 + dx, ty * 16 + 8);
+    };
+    for (const owner of [0, 2]) {
+      expect(over(owner, 5, 5), 'a building of yours').toBe(50);
+      expect(over(owner, 41, 41), 'an enemy building').toBe(60);
+      expect(over(owner, 12, 10), 'a unit of yours').toBe(2);
+      expect(over(owner, 30, 30), 'an enemy').toBe(9);
+      expect(over(owner, 20, 40), 'open ground').toBe(1);
+      expect(over(owner, 20, 40, 30), 'beside it').toBe(0);
+    }
+    // An enemy's ship is a target of its own.
+    expect([over(1, 41, 41), over(1, 5, 5), over(1, 20, 40)]).toEqual([1, 1, 1]);
+    // Of two the closer one.
+    const v = view(client.view!.tick + 1);
+    v.units[0] = unit(1, 0, 'commander_t1', 20, 40, UF.COMMANDER | UF.AIR);
+    v.units.push(unit(7, 2, 'commander_t1', 20.25, 40, UF.COMMANDER | UF.AIR));
+    t.views.emit(v);
+    wait(500);
+    expect([328, 332].map((x) => pickEntityAt(client, x, 648))).toEqual([1, 7]);
+  });
+
   it('looks through a Core in flight: it has left the ground', () => {
     const { client } = setup();
     client.view!.structures.find((s) => s.id === 50)!.state = 'packed';
@@ -413,6 +443,25 @@ describe('GameController', () => {
     expect(state.selection.size).toBe(3);
     client.intents.emit({ t: 'SelectSpecial', what: 'idle_builders' });
     expect(state.selection.size).toBe(0); // no builders in this view
+  });
+
+  it('your ship selected by itself goes for what you click on, as with nothing selected', () => {
+    for (const preset of ['commander', 'classic'] as const) {
+      const { t, client, state } = setup();
+      state.preset = preset;
+      const at = (tx: number, ty: number) => ({ x: tx * 16 + 8, y: ty * 16 + 8 });
+      client.info!.ore[40 * W + 20] = 1;
+      client.info!.oreAmount[40 * W + 20] = 100;
+      setSelection(state, [1]);
+      client.intents.emit({ t: 'Command', ...at(30, 30), target: 9 });
+      expect(t.sent.at(-1), preset).toMatchObject({ t: 'cmdr', priority: 9 });
+      client.intents.emit({ t: 'Command', ...at(20, 40) });
+      expect(t.sent.at(-1), preset).toMatchObject({ t: 'cmdr', mineTile: 40 * W + 20 });
+      // Among others it stays out of their orders.
+      setSelection(state, [1, 2]);
+      client.intents.emit({ t: 'Command', ...at(30, 30), target: 9 });
+      expect(t.sent.at(-1), preset).toEqual({ t: 'attack', units: [2], target: 9, queue: false });
+    }
   });
 
   it('with nothing selected, RMB on an enemy sets the commander priority target', () => {

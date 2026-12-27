@@ -14,8 +14,11 @@
 // Deconstruct (sell) / repair mode: tap structures, or long-press + drag a rectangle.
 // Command mode (units button): tap own units to toggle them in the selection, double-tap = all of that
 // type on screen, long-press + drag = rectangle, tap ground = move, tap an enemy = attack (Command;
-// the controller adds the Queue toggle). One-finger drag still pans.
-import { isHostile, isOreAt, isOwnProducer, isOwnUnit, isTargetingMode, pickAt, relationOf, shiftHeld, type Mods } from './context';
+// the controller adds the Queue toggle), tap an own transport or garrison with room = the selected get
+// in. One-finger drag still pans.
+// Taps go through your own ship: it follows the camera, so it hovers over whatever you look at. A finger
+// held on it opens its info card.
+import { isHostile, isOreAt, isOwnProducer, isOwnUnit, isTargetingMode, relationOf, shiftHeld, takesSelected, targetAt, type Mods } from './context';
 import { TouchScheme } from './scheme';
 
 export class PhoneScheme extends TouchScheme {
@@ -35,14 +38,14 @@ export class PhoneScheme extends TouchScheme {
     if (this.aimTap(wx, wy)) return;
     if (this.rallyTap(wx, wy)) return;
     if (st.placement) return this.placeTap(wx, wy);
-    const id = pickAt(this.ctx, wx, wy, this.slop);
+    const id = targetAt(this.ctx, wx, wy, this.slop);
     const queue = shiftHeld(st, mods.shift);
     if (isTargetingMode(st.mode)) return emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue });
     if (st.mode === 'sell' || st.mode === 'repair') return emit({ t: 'Select', id: id || null });
     if (st.mode === 'command') {
       if (id && isOwnUnit(client, id)) {
         if (count === 2) return emit({ t: 'SelectType', id, scope: 'screen', add: true });
-        return emit({ t: 'Select', id, add: true });
+        if (!takesSelected(client, id)) return emit({ t: 'Select', id, add: true });
       }
       return emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue });
     }

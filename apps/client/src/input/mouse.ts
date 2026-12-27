@@ -15,7 +15,7 @@
 import { DEFAULT_SETTINGS } from '../game/settings';
 import { lookOnly } from '../game/state';
 import { BoxDrag, LineDrag } from './drags';
-import { PICK_SLOP_CSS, dragPan, goThere, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, type InputContext, type PointerAdapter, type PointerIn } from './context';
+import { PICK_SLOP_CSS, dragPan, goThere, hasProducerSelection, hasUnitSelection, isOwnUnit, isTargetingMode, pickAt, shiftHeld, targetAt, type InputContext, type PointerAdapter, type PointerIn } from './context';
 import { TapCounter, WheelAccumulator, exceeds, gestureConfig, wheelPixels } from './gestures';
 
 type PressKind = 'select' | 'place' | 'aim' | 'command' | 'pan' | 'none';
@@ -197,18 +197,20 @@ export class MouseAdapter implements PointerAdapter {
     const { st, client } = this.ctx;
     const count = this.clicks.tap(p.x, p.y, this.t0, p.t, this.cfg);
     if (p.alt) return this.ctx.emit({ t: 'Ping', x: wx, y: wy });
+    if (isTargetingMode(st.mode)) return this.ctx.emit({ t: 'Command', x: wx, y: wy, target: targetAt(this.ctx, wx, wy, PICK_SLOP_CSS.mouse) || undefined, queue: shift });
     const id = pickAt(this.ctx, wx, wy, PICK_SLOP_CSS.mouse);
-    if (isTargetingMode(st.mode)) return this.ctx.emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue: shift });
     if (id && (p.ctrl || count === 2) && isOwnUnit(client, id)) return this.ctx.emit({ t: 'SelectType', id, scope: 'screen', add: shift });
     this.ctx.emit({ t: 'Select', id: id || null, add: shift });
   }
 
   private command(p: PointerIn, wx: number, wy: number, shift: boolean): void {
-    const id = pickAt(this.ctx, wx, wy, PICK_SLOP_CSS.mouse);
     const { ctrl, alt } = p;
     const { client } = this.ctx;
-    // Factories selected (no units): RMB sets their rally point, as in C&C.
-    if (!ctrl && !alt && !hasUnitSelection(client) && hasProducerSelection(client)) return this.ctx.emit({ t: 'Rally', x: wx, y: wy, target: id || undefined });
+    // Factories selected (no units): RMB sets their rally point, as in C&C. On a unit it goes along (§9.6), your ship too.
+    if (!ctrl && !alt && !hasUnitSelection(client) && hasProducerSelection(client)) {
+      return this.ctx.emit({ t: 'Rally', x: wx, y: wy, target: pickAt(this.ctx, wx, wy, PICK_SLOP_CSS.mouse) || undefined });
+    }
+    const id = targetAt(this.ctx, wx, wy, PICK_SLOP_CSS.mouse);
     this.ctx.emit({
       t: 'Command',
       x: wx,

@@ -2,9 +2,11 @@
 import '@fallpoint/shared';
 import { P } from '@fallpoint/shared/data/palette';
 import { allStructureDefs, allUnitDefs } from '@fallpoint/shared';
-import { SF } from '@fallpoint/shared/net/index';
+import { SF, UF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { PlacementState } from '../../game/state';
+import { CORE, RIFLE_A } from '../../input/__tests__/helpers';
+import { EntityLayers } from '../entities';
 import { OverlayLayer, bracketColor, bracketLen, buildAreaEdges, weaponRangePx } from '../overlays';
 import { artFor, paint, renderSetup } from './helpers';
 
@@ -105,5 +107,54 @@ describe('selection marks', () => {
     const t = allStructureDefs().find((d) => d.turret)!;
     expect(weaponRangePx(t.id, true).max).toBe(Math.round(t.turret!.range * 16));
     expect(weaponRangePx('no_such_def', false)).toEqual({ max: 0, min: 0 });
+  });
+});
+
+describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
+  const lib = artFor(['keep', 'skylifter', 'rifleman'], true);
+  const ID = 80;
+  /** The row of pips over the thing with this id, from left to right: '#' = taken, '.' = free; '' = there is none. */
+  function pips(o: { keep?: Partial<StructureView>; lifter?: number; men?: string[]; pointed?: boolean }): string {
+    const f = renderSetup(lib);
+    f.client.info!.players.push({ ...f.client.info!.players[1], id: 2, team: f.client.info!.players[0].team });
+    f.push((v) => {
+      const man = v.units.find((u) => u.id === RIFLE_A)!;
+      if (o.keep) v.structures.push({ ...v.structures.find((s) => s.id === CORE)!, id: ID, def: 'keep', owner: 0, tx: 30, ty: 30, w: 3, h: 3, holder: -1, men: 0, ...o.keep });
+      else v.units.push({ ...man, id: ID, def: 'skylifter', owner: o.lifter!, x: 31.5 * 4096, y: 31.5 * 4096 });
+      v.units.push(...(o.men ?? []).map((def, i): UnitView => ({ ...man, id: 90 + i, def, inside: ID, flags: UF.OWN | UF.INSIDE })));
+    }, 20);
+    f.push(undefined, 2);
+    if (o.pointed) f.st.hover.entityId = ID;
+    else if (o.pointed === undefined) f.st.selection.add(ID);
+    const [e, layer] = [new EntityLayers(), new OverlayLayer()];
+    e.draw(f.rc);
+    layer.draw(f.rc);
+    const m = f.rc.marks.items.slice(0, f.rc.marks.n).find((x) => x.id === ID)!;
+    const p = paint(layer.layer.container);
+    layer.destroy();
+    e.destroy();
+    // The row sits on the health bar, two px high, framed in ink.
+    const row = (y: number) => Array.from({ length: 64 }, (_, i) => p.at(Math.round(m.cx) - 32 + i, Math.round(m.y0) + y)).map((c) => (c === P.white ? '#' : c === P.slate ? '.' : c === P.ink ? '|' : ' ')).join('').trim();
+    expect(row(-5)).toBe(row(-6));
+    if (row(-6)) expect([row(-7), row(-4).length >= row(-6).length]).toEqual(['|'.repeat(row(-6).length), true]);
+    return row(-6).replaceAll('##', '#').replaceAll('..', '.').replaceAll('|', '');
+  }
+
+  it('one pip for everybody there is room for, filled for each who is in it', () => {
+    expect(pips({ keep: { men: 3 } })).toBe('###.......');
+    expect(pips({ keep: { men: 0 } })).toBe('..........');
+    expect(pips({ keep: { men: 10 } })).toBe('##########');
+    expect(pips({ lifter: 0, men: ['rifleman', 'rifleman'] })).toBe('##......');
+  });
+
+  it('only when it is selected or pointed at, and only of your side or nobody\'s', () => {
+    expect(pips({ keep: { men: 3 }, pointed: true })).toBe('###.......');
+    // One that is damaged has its bar, no more.
+    for (const hp of [2000, 1000]) expect(pips({ keep: { men: 3, hp, maxHp: 2000 }, pointed: false })).toBe('');
+    expect(pips({ keep: { men: 2, owner: 2 } })).toBe('##........');
+    expect(pips({ keep: { owner: -1 } })).toBe('..........');
+    expect(pips({ keep: { owner: 1, flags: SF.MANNED } })).toBe('');
+    expect(pips({ keep: { owner: -1, holder: 1, flags: SF.MANNED } })).toBe('');
+    expect(pips({ lifter: 2 })).toBe('');
   });
 });

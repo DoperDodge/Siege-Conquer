@@ -50,6 +50,8 @@ const pos = { x: 0, y: 0 };
 /**
  * Topmost entity id at a world point, or 0. Units win over structures (they're drawn above); among
  * units the closest centre wins; aircraft/commanders win over ground units at equal distance.
+ * The ships of your own side come last: they hover over what they see to, yours on touch screens over
+ * whatever you look at, and must not hide it (D-CLIENT-59).
  */
 export function pickEntityAt(client: GameClient, wx: number, wy: number, opts: PickOptions = {}): number {
   const filter = opts.filter ?? 'any';
@@ -57,19 +59,29 @@ export function pickEntityAt(client: GameClient, wx: number, wy: number, opts: P
   const now = opts.now ?? client.now();
   const view = client.view;
   if (!view) return 0;
+  let ship = 0;
+  let shipD = Infinity;
   if (opts.units !== false) {
     let best = 0;
     let bestD = Infinity;
     for (const u of view.units) {
       if (u.flags & UF.INSIDE) continue;
       if (filter === 'selectable' && !(u.flags & UF.SELECTABLE)) continue;
-      if (!relationOk(client.relation(u.owner), filter)) continue;
+      const rel = client.relation(u.owner);
+      if (!relationOk(rel, filter)) continue;
       if (!client.interpolatedPos(u.id, now, pos)) continue;
       const r = unitPickRadius(u.def) + slop;
       let d = (pos.x - wx) ** 2 + (pos.y - wy) ** 2;
       // The arms of a wall count a little less than its middle: whoever stands on one is hit there.
       for (const [tx, ty] of rampartOf(u)) d = Math.min(d, ((tx + 0.5) * PX_PER_TILE - wx) ** 2 + ((ty + 0.5) * PX_PER_TILE - wy) ** 2 + 0.5);
       if (d > r * r) continue;
+      if (u.flags & UF.COMMANDER && (rel === 'own' || rel === 'ally')) {
+        if (d < shipD) {
+          shipD = d;
+          ship = u.id;
+        }
+        continue;
+      }
       const score = u.flags & (UF.AIR | UF.COMMANDER) ? d - 0.5 : d;
       if (score < bestD) {
         bestD = score;
@@ -93,7 +105,7 @@ export function pickEntityAt(client: GameClient, wx: number, wy: number, opts: P
       if (tx >= g.tx && tx < g.tx + g.w && ty >= g.ty && ty < g.ty + g.h) return g.id;
     }
   }
-  return 0;
+  return ship;
 }
 
 export interface RectOptions {

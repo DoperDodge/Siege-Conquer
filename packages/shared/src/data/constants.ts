@@ -304,6 +304,10 @@ export const BEHAVIOR = {
   sideTurn: 6,
   /** Armed neutral units within this many tiles of a site block an Engineer capture ("clear any guards first", §13.1). */
   captureGuardTiles: 8,
+  /** Never captured: Cores, Locators, Superweapons (§11.3), and sites that are taken another way (relic, derelict Core, dig). */
+  captureNever: ['core', 'locator_array', 'superweapon', 'relic_site', 'derelict_core', 'dig_site'] as readonly string[],
+  /** An enemy's building can be captured below this much of its HP (§11.3). */
+  captureBelowPct: 50,
   /** Capture channel by structure (Ancient Spire 20 s, §16); every other capture is instant (C&C). */
   captureSec: { ancient_spire: 20 } as Record<string, number>,
   /** Guardians re-check their tether this often; clamped move orders stop this far from a powered structure (tiles). */

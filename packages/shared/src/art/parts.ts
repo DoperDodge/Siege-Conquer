@@ -240,6 +240,14 @@ export function glyphDeco(b: Build, text: string, color: number): void {
 
 // ================================================================================================== factions
 
+/** Where the infantry in a building stands (§11.9), one place for each it has room for. The first ones are taken first. */
+export interface Posts {
+  /** Their feet, px from the footprint's top left as drawn (the building's height taken off), and where they look: 0–7, 0 = east, clockwise. */
+  at: readonly (readonly [x: number, y: number, dir: number])[];
+  /** How many of a figure's lowest rows the parapet in front of it hides. */
+  hidden: number;
+}
+
 /** What sets a faction's own units and buildings apart from the common ones, by def id. */
 export interface FactionLooks {
   /** Infantry: how the figure differs from the common one. */
@@ -247,4 +255,5 @@ export interface FactionLooks {
   /** Everything else: a body of its own. */
   models?: Record<string, (def: UnitDef) => UnitModel>;
   buildings?: Record<string, Builder>;
+  posts?: Record<string, Posts>;
 }

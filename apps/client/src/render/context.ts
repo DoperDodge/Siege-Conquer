@@ -10,6 +10,7 @@ import { indexedTexture, rampOf, type ArtLibrary } from '../assets/art';
 import type { GameClient } from '../game/client';
 import type { ClientState } from '../game/state';
 import type { CoreBlasts, FxClock } from './blast';
+import type { Garrisons } from './garrison';
 import { circleOutline, ringImage } from './shapes';
 import type { DitherCache, FrameCache, SpriteLayer, Swatches } from './sprites';
 import type { ViewGeom } from './view';
@@ -38,6 +39,8 @@ export interface RenderCtx {
   /** The effects' clock, and the Cores going up (blast.ts). */
   fx: FxClock;
   blasts: CoreBlasts;
+  /** Who stands on which building (garrison.ts). */
+  garrisons: Garrisons;
   /** Team ramp of an owner id (neutral for −1 / unknown). */
   ramp(owner: number): RampDef;
 }

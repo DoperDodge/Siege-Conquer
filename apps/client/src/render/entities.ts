@@ -3,7 +3,8 @@
 //
 //  - Structures: body `s/<def>[@rot]` in the owner's team ramp; construction shows the 3 build stages by progress,
 //    selling plays them backwards, ≤ 50% HP shows the damaged frames; turrets add the 16-direction barrel layer
-//    facing their target (last facing kept when idle). Plans are dithered (and blink while stalled, §7.4).
+//    facing their target (last facing kept when idle). Plans are dithered (and blink while stalled, §7.4). Infantry that
+//    holds a building stands on it (§11.9, garrison.ts), and gives one that is nobody's the colours of its side.
 //    A Core unfolds where it comes down (§4.4 landing, §13.8 Relaunch touchdown, §13.5 reboot); one in flight is off
 //    the ground and not drawn here (landing.ts draws its pod). One going up (§13.4) stands as a wreck until its
 //    fireball has it (blast.ts).
@@ -22,7 +23,7 @@
 import { CORE_SIZE, DROP_RESOLVE_SEC, POD_DESCENT_TICKS, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, TICK_RATE, secToTicks, unitDef } from '@fallpoint/shared';
 import { findFrame, silhouette } from '@fallpoint/shared/art/index';
 import { P } from '@fallpoint/shared/data/palette';
-import { SF, UF, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { SF, UF, sideOf, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { cacheInbound } from '../game/br';
@@ -226,7 +227,7 @@ export class EntityLayers {
   }
 
   private drawStructures(ctx: RenderCtx): void {
-    const { client, now, cull, frames, dither, art, marks } = ctx;
+    const { client, now, cull, frames, dither, art, marks, garrisons } = ctx;
     const ch = this.choice;
     // Landing (§4.4): Cores play their 6-frame unfold from impact to touchdown (yours on its exact impact tick).
     const v = client.view!;
@@ -240,7 +241,7 @@ export class EntityLayers {
       const h = s.h * PX_PER_TILE;
       if (x + w < cull.x0 || x > cull.x1 || y + h < cull.y0 || y - 16 > cull.y1) continue;
       const a = art.struct(s.def);
-      const ramp = ctx.ramp(s.owner);
+      const ramp = ctx.ramp(sideOf(s));
       const plan = s.state === 'plan';
       const blinkOff = (s.flags & SF.STALLED) !== 0 && Math.floor(now / 250) % 2 === 1;
       const rot = s.rot & 3;
@@ -275,6 +276,7 @@ export class EntityLayers {
           const bf = frames.get(a.barrel, shoot ? 'shoot' : 'idle', dir, 0, ramp);
           if (bf) this.groundList.frame(bf, x, y, sortY);
         }
+        garrisons.draw(ctx, this.groundList, s, sortY);
       } else if (!a) {
         // Unknown def (no sheet): a team-coloured footprint so it's still visible and selectable.
         this.groundList.add(ctx.swatch.get(ramp.indices[plan ? 0 : 2]), x + 1, y + 1, w - 2, h - 2, y + h - 1);
@@ -282,7 +284,7 @@ export class EntityLayers {
       const m = marks.add();
       m.id = s.id;
       m.structure = true;
-      m.owner = s.owner;
+      m.owner = sideOf(s);
       m.def = s.def;
       m.x0 = x;
       m.y0 = y - (a ? a.overhang[rot] : 0);

@@ -39,6 +39,7 @@ import { EffectsLayer } from './effects';
 import { EntityLayers } from './entities';
 import { FogLayer } from './fog';
 import { Gadgets } from './gadgets';
+import { Garrisons } from './garrison';
 import { LandingFx, coreVision, landingFog } from './landing';
 import { OrbitView } from './orbit';
 import { OverlayLayer } from './overlays';
@@ -108,6 +109,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     now: 0,
     fx: new FxClock(),
     blasts: new CoreBlasts(),
+    garrisons: new Garrisons(),
     ramp: (owner) => rampForOwner(client, owner),
   };
 
@@ -266,6 +268,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         effects.reset();
         ctx.fx.reset();
         ctx.blasts.reset();
+        ctx.garrisons.reset();
         terrainVersion = -1;
       }
       if (client.terrainVersion !== terrainVersion) {
@@ -278,6 +281,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       visibleWorldRect(geom, CULL_MARGIN, ctx.cull);
       ctx.fx.tick(now, st.finale);
       ctx.blasts.track(ctx);
+      ctx.garrisons.track(ctx);
       entities.track(ctx);
       landing.track(ctx);
       let drawn: number;

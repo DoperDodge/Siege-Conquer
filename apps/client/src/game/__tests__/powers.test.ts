@@ -14,7 +14,7 @@ import { setup as inputSetup } from '../../input/__tests__/helpers';
 import { isPowerId, spcPowers, type PowerItem, type PowerWorld } from '../powers';
 
 function struct(id: number, def: string, o: Partial<StructureView> = {}): StructureView {
-  return { id, owner: 0, def, tx: 10, ty: 10, w: 2, h: 2, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: SF.OWN, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o };
+  return { id, owner: 0, def, tx: 10, ty: 10, w: 2, h: 2, rot: 0, state: 'active', progress: 1000, hp: 500, maxHp: 500, flags: SF.OWN, target: 0, shield: 0, capture: 0, site: null, holder: -1, men: 0, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o };
 }
 
 const CORE = 50;

@@ -8,6 +8,7 @@ import { ArtLibrary } from '../../assets/art';
 import { setup as inputSetup, type Fixture, type FixtureOptions } from '../../input/__tests__/helpers';
 import { CoreBlasts, FxClock } from '../blast';
 import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from '../context';
+import { Garrisons } from '../garrison';
 import { DitherCache, FrameCache, Swatches } from '../sprites';
 import { createViewGeom } from '../view';
 
@@ -42,6 +43,7 @@ export function renderSetup(lib: ArtLibrary, o: FixtureOptions = {}): RenderFixt
     now: f.clock.t,
     fx: new FxClock(),
     blasts: new CoreBlasts(),
+    garrisons: new Garrisons(),
     ramp: (owner) => rampForOwner(client, owner),
   };
   const frame = (ms = 0) => {
@@ -51,6 +53,7 @@ export function renderSetup(lib: ArtLibrary, o: FixtureOptions = {}): RenderFixt
     rc.marks.begin();
     rc.fx.tick(rc.now, f.st.finale);
     rc.blasts.track(rc);
+    rc.garrisons.track(rc);
   };
   frame();
   return {

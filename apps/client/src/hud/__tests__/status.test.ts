@@ -2,9 +2,11 @@
 // what makes room for them, what a tap does; plus the radar's landing frame and the SPC tab light.
 import '@fallpoint/shared';
 import { EXILE, MATERIALS, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
+import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, PALETTE_RGBA32, TRANSPARENT } from '@fallpoint/shared/data/palette';
-import { FOG_SHROUD, SF, type OutpostView, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, SF, UF, type OutpostView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
+import { getArt } from '../../assets/art';
 import { hudScaleFor } from '../../game/layout';
 import type { Layout } from '../../game/settings';
 import type { HudImpl } from '../index';
@@ -15,7 +17,7 @@ import { entitySpec } from '../popups';
 import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
 import { FONT_METRICS, textWidth } from '../text';
 import { arrowImage } from '../textures';
-import { setup, struct, view } from './helpers';
+import { setup, struct, unit, view } from './helpers';
 
 type Fx = ReturnType<typeof setup>;
 
@@ -619,6 +621,106 @@ describe('the Derrick of an Overcharge Surge (D-CLIENT-45)', () => {
       expect(says(91, owner, 0)).toEqual(['HP 2,000/2,000', '']);
     }
     expect(alertText('surge')).toBe('POWER SURGE');
+  });
+});
+
+describe('who is in a building or aboard (§11.9, D-CLIENT-58)', () => {
+  const inside = (id: number, owner: number, def: string, host: number) => ({ ...unit(id, owner, def, 30, 30, UF.OWN | UF.INSIDE), inside: host });
+  /** The panel's two lines, and what the info card says about it before its description. */
+  function says(edit: (v: ViewSnapshot) => void) {
+    const f = open('desktop', 1280, 720, 1);
+    f.client.info!.players.push({ ...f.client.info!.players[1], id: 2, name: 'Pal', team: 0 });
+    push(f, edit);
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.frame();
+    const p = f.hud['desktop']!.selection;
+    const x = f.client.structures.get(80) ?? f.client.units.get(80)!;
+    const card = entitySpec(f.hud.ctx, x, f.client.units.has(80)).lines!.map((l) => l.text);
+    return [p['name'].text, p['info'].text.replace(/^HP [\d,/]+ */, ''), card[0], ...card.slice(2).filter((l) => /GARRISON|MANNED|ABOARD/.test(l) && l === l.toUpperCase())];
+  }
+  const keep = (owner: number, o: Partial<StructureView> = {}, ...men: UnitView[]) => (v: ViewSnapshot) => {
+    v.structures.push(struct(80, owner, 'keep', 30, 30, 3, 3, o));
+    v.units.push(...men);
+  };
+
+  it('of your side how many, and how much room there is', () => {
+    expect(says(keep(0))).toEqual(['KEEP', 'GARRISON 0/10', 'YOURS', 'GARRISON 0/10']);
+    expect(says(keep(0, { men: 3, flags: SF.MANNED }))).toEqual(['KEEP', 'GARRISON 3/10', 'YOURS', 'GARRISON 3/10']);
+    expect(says(keep(2, { men: 2, flags: SF.MANNED }))).toEqual(['ALLY KEEP', 'GARRISON 2/10', 'ALLY PAL', 'GARRISON 2/10']);
+    expect(says(keep(0, { state: 'building', progress: 500 }))).toEqual(['KEEP', 'BUILDING 50%', 'YOURS']);
+    expect(says((v) => v.structures.push(struct(80, 0, 'barracks', 30, 30, 2, 3)))).toEqual(['BARRACKS', '', 'YOURS']);
+  });
+
+  it('of an enemy\'s that somebody is', () => {
+    expect(says(keep(1, { flags: SF.MANNED }))).toEqual(['ENEMY KEEP', 'MANNED', 'ENEMY FOE', 'MANNED']);
+    expect(says(keep(1))).toEqual(['ENEMY KEEP', '', 'ENEMY FOE']);
+  });
+
+  it('one that is nobody\'s: who holds it, or that there is room', () => {
+    expect(says(keep(-1))).toEqual(['KEEP', 'GARRISON 0/10', 'NEUTRAL', 'GARRISON 0/10']);
+    expect(says(keep(-1, { men: 1, holder: 0, flags: SF.MANNED }))).toEqual(['KEEP', 'GARRISON 1/10', 'HELD BY YOU', 'GARRISON 1/10']);
+    expect(says(keep(-1, { men: 4, holder: 2, flags: SF.MANNED }))).toEqual(['ALLY KEEP', 'GARRISON 4/10', 'HELD BY ALLY PAL', 'GARRISON 4/10']);
+    expect(says(keep(-1, { holder: 1, flags: SF.MANNED }))).toEqual(['ENEMY KEEP', 'MANNED', 'HELD BY ENEMY FOE', 'MANNED']);
+  });
+
+  it('aboard a transport of yours: the slots they take', () => {
+    const lifter = (owner: number, ...men: UnitView[]) => (v: ViewSnapshot) => void v.units.push(unit(80, owner, 'skylifter', 30, 30, UF.SELECTABLE), ...men);
+    expect(says(lifter(0))).toEqual(['SKYLIFTER', 'ABOARD 0/8', 'YOURS', 'ABOARD 0/8']);
+    expect(says(lifter(0, inside(81, 0, 'rifleman', 80), inside(82, 0, 'rifleman', 80)))[1]).toBe('ABOARD 2/8');
+    // A vehicle fills it.
+    expect(says(lifter(0, inside(81, 0, 'gun_buggy', 80)))[1]).toBe('ABOARD 8/8');
+    // Only its owner knows.
+    expect([says(lifter(2)).slice(1), says(lifter(1)).slice(1)]).toEqual([['', 'ALLY PAL'], ['', 'ENEMY FOE']]);
+    expect(says((v) => void v.units.push(unit(80, 0, 'rifleman', 30, 30, UF.SELECTABLE)))).toEqual(['RIFLEMAN', '', 'YOURS']);
+    // The same bit means something else on a unit.
+    expect(says((v) => void v.units.push(unit(80, 1, 'rifleman', 30, 30, SF.MANNED)))).toEqual(['ENEMY RIFLEMAN', '', 'ENEMY FOE']);
+  });
+
+  it('one that is nobody\'s has the colours of whoever holds it, and changes with them', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const { player, ctx } = { player: f.client.info!.players[1], ctx: f.hud.ctx };
+    f.client.info!.players.push({ ...player, id: 2, name: 'Pal', team: 0, color: 2 }, { ...player, id: 3, name: 'Third', team: 3, color: 3 });
+    const p = f.hud['desktop']!.selection;
+    const look = (holder: number, men = 0) => {
+      push(f, keep(-1, { holder, men, flags: holder < 0 ? 0 : SF.MANNED }));
+      f.client.intents.emit({ t: 'Select', id: 80 });
+      f.frame();
+      const card = entitySpec(ctx, f.client.structures.get(80)!, false).lines![0];
+      const picture = [-1, 0, 1, 2, 3].find((pid) => getArt().frame(cameoKey('keep'), 'idle', 0, 0, ctx.rampOf(pid))!.texture === p['portrait'].texture);
+      return [picture, p['name'].text, p['name']['color'], card.text, card.color];
+    };
+    expect(look(-1)).toEqual([-1, 'KEEP', ctx.teamInk(-1), 'NEUTRAL', INK.dim]);
+    expect(look(1)).toEqual([1, 'ENEMY KEEP', ctx.teamInk(1), 'HELD BY ENEMY FOE', ctx.teamInk(1)]);
+    // The same words but for the name.
+    expect(look(3)).toEqual([3, 'ENEMY KEEP', ctx.teamInk(3), 'HELD BY ENEMY THIRD', ctx.teamInk(3)]);
+    expect(look(2, 4)).toEqual([2, 'ALLY KEEP', ctx.teamInk(2), 'HELD BY ALLY PAL', ctx.teamInk(2)]);
+    expect(look(0, 4)).toEqual([0, 'KEEP', ctx.teamInk(0), 'HELD BY YOU', INK.good]);
+    expect(new Set([-1, 0, 1, 2, 3].map((pid) => ctx.teamInk(pid))).size).toBe(5);
+  });
+
+  it('the line changes with every one who gets in or out', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const line = (men: number) => {
+      push(f, keep(0, { men, flags: men ? SF.MANNED : 0 }));
+      return f.hud['desktop']!.selection['info'].text.replace(/^HP [\d,/]+ */, '');
+    };
+    line(0);
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    expect([1, 2, 0].map(line)).toEqual(['GARRISON 1/10', 'GARRISON 2/10', 'GARRISON 0/10']);
+  });
+
+  it('on the radar one that is nobody\'s has the colour of whoever holds it', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const radar = f.hud['desktop']!.sidebar['radar'];
+    radar.forceOnline = true;
+    for (let i = 0; i < 30; i++) f.frame(50); // the boot-up scan
+    const ink = (holder: number) => {
+      push(f, keep(-1, { holder }));
+      for (let i = 0; i < 6; i++) f.frame(50);
+      const g = radar['geom'];
+      return PALETTE_RGBA32.indexOf(radar['buf32'][Math.floor(31 / g.k) * g.tw + Math.floor(31 / g.k)]);
+    };
+    expect([ink(-1), ink(0), ink(1)]).toEqual([P.lavGrey, f.hud.ctx.rampOf(0).indices[3], f.hud.ctx.rampOf(1).indices[2]]);
   });
 });
 

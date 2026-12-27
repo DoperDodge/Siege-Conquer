@@ -4,7 +4,7 @@
 //
 // Commands carry sub-unit positions (world px × 256) and tile indices; intents carry world px.
 import { COMMANDER_FLARE, PX_PER_TILE, SUB_PER_PX, contrabandDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef, type Command, type MaterialId, type PlanSpec } from '@fallpoint/shared';
-import { FOG_SHROUD, SF, UF, previewPlacement, type PlacementPreview, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, SF, UF, previewPlacement, sideOf, type PlacementPreview, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { mapView, orbitArea, orbitFit, viewFocus, type MapView } from '../hud/layout';
 import { canCoolant, canWaterBoost, insideCounts, isCrafter, nextPriority, nextTargeting, targetingModes } from './actions';
 import { abilityReady, buttonAbility, selectedUnits, staysPut, unitAbilities } from './abilities';
@@ -19,6 +19,7 @@ import { entitiesInRect } from './hittest';
 import type { AbilitySlot, Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
+import { canGetIn, captureRefusal, capturers, isKindFor } from './orders';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, pushAlert, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
@@ -613,7 +614,7 @@ export class GameController {
   }
 
   // ------------------------------------------------------------------------------------------ helpers
-  /** Own selectable units in the selection (commander included only in the Classic preset or if alone). */
+  /** Own selectable units in the selection, your ship too if it is among them. */
   selectedUnits(): UnitView[] {
     return selectedUnits(this.client);
   }
@@ -1123,13 +1124,21 @@ export class GameController {
     const target = i.target ?? 0;
     const tu = target ? c.units.get(target) : undefined;
     const ts = target ? c.structures.get(target) : undefined;
-    const rel = tu ? c.relation(tu.owner) : ts ? c.relation(ts.owner) : null;
+    const rel = tu ? c.relation(tu.owner) : ts ? c.relation(sideOf(ts)) : null;
     const hostile = rel === 'enemy' || (rel === 'neutral' && !(ts && ts.site));
-    const units = this.selectedUnits().filter((u) => st.preset === 'classic' || !(u.flags & UF.COMMANDER) || st.selection.size === 1);
-    const ids = units.map((u) => u.id);
+    // The ship takes no orders for units (D-BEHAV-1): by itself it is driven as with nothing selected.
+    let units = this.selectedUnits().filter((u) => !(u.flags & UF.COMMANDER));
+    let ids = units.map((u) => u.id);
     // Whoever has set up goes nowhere before it has packed up (§15.6, D-BEHAV-16); it can shoot from there.
     const stay = units.every((u) => this.staysPut(u));
-    const refuse = () => pushAlert(st, { kind: 'PACK UP FIRST', x: 0, y: 0, tick: c.view!.tick, time: c.now() });
+    const refuse = (why = 'PACK UP FIRST') => pushAlert(st, { kind: why, x: 0, y: 0, tick: c.view!.tick, time: c.now() });
+    /** Some have their order; true when nobody is left for the next one. */
+    const sent = (done: readonly UnitView[]): boolean => {
+      units = units.filter((u) => !done.includes(u) && u.id !== target);
+      ids = units.map((u) => u.id);
+      if (!units.length) this.marker('move', i.x, i.y);
+      return !units.length;
+    };
 
     // Targeting modes (G / P / A-move / force fire, then click).
     if (st.mode === 'attack_move' || st.mode === 'force_fire' || st.mode === 'patrol' || st.mode === 'guard') {
@@ -1176,29 +1185,45 @@ export class GameController {
       this.marker('attack', i.x, i.y);
       return;
     }
-    if (target && hostile && !i.forceMove) {
+    // Engineers take over a building of an enemy's or of nobody's (§11.3); the others do what they would do without them.
+    let taken = false;
+    if (ts && !i.forceMove && (rel === 'enemy' || ts.owner < 0)) {
+      const engineers = capturers(units);
+      const why = engineers.length ? captureRefusal(c, ts) : '';
+      if (engineers.length && !why) {
+        c.send({ t: 'capture', units: engineers.map((u) => u.id), target, queue });
+        if (sent(engineers)) return;
+        taken = true;
+      } else if (why && engineers.length === units.length && !this.pickupAt(i.x, i.y)) return refuse(why);
+    }
+    // Into a building go all of them: whoever finds no room mans another one near by, or comes along (D-BEHAV-15). Into a
+    // transport goes what it has room for (§11.9).
+    const board = i.forceMove ? [] : units.filter((u) => isKindFor(c, u, target));
+    if (board.length && ts) {
+      c.send({ t: 'enter', units: ids, target });
+      this.marker('move', i.x, i.y);
+      return;
+    }
+    if (board.length) {
+      const fit = board.filter((u) => canGetIn(c, u, target));
+      if (!fit.length && board.length === units.length) return refuse('NO ROOM ABOARD');
+      if (fit.length) {
+        c.send({ t: 'enter', units: fit.map((u) => u.id), target });
+        if (sent(fit)) return;
+      }
+    }
+    // Without a weapon among them they go there: the simulation gives nobody an order to attack who can't.
+    const armed = units.some((u) => hasUnitDef(u.def) && unitDef(u.def).weapons.length > 0);
+    if (target && hostile && armed && !i.forceMove && !(taken && rel === 'neutral')) {
       c.send({ t: 'attack', units: ids, target, queue });
       this.marker('attack', i.x, i.y);
       return;
     }
     if (stay) return refuse();
-    if (ts && ts.site && ts.owner < 0) {
-      const capturers = units.filter((u) => hasUnitDef(u.def) && unitDef(u.def).flags?.includes('canCapture')).map((u) => u.id);
-      if (capturers.length) {
-        c.send({ t: 'capture', units: capturers, target, queue });
-        this.marker('move', i.x, i.y);
-        return;
-      }
-    }
-    if ((tu && rel === 'own' && hasUnitDef(tu.def) && unitDef(tu.def).transport) || (ts && rel === 'own' && hasStructureDef(ts.def) && structureDef(ts.def).garrison)) {
-      c.send({ t: 'enter', units: ids.filter((id) => id !== target), target });
-      this.marker('move', i.x, i.y);
-      return;
-    }
     // A Repair Depot (or, for aircraft, an Airpad): the hurt ones go there and stay until they are whole (§9.2).
     const mend = ts && (rel === 'own' || rel === 'ally') && ts.state === 'active' && hasStructureDef(ts.def) ? structureDef(ts.def).repair : undefined;
     if (mend) {
-      const hurt = units.filter((u) => u.hp < u.maxHp && !(u.flags & UF.COMMANDER) && (!mend.airOnly || u.flags & UF.AIR)).map((u) => u.id);
+      const hurt = units.filter((u) => u.hp < u.maxHp && (!mend.airOnly || u.flags & UF.AIR)).map((u) => u.id);
       if (hurt.length) {
         c.send({ t: 'repair', units: hurt, target, queue });
         this.marker('guard', i.x, i.y);

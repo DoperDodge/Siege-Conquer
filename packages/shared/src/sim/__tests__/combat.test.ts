@@ -330,6 +330,27 @@ describe('combat: turrets & defenses (§10.2)', () => {
     expect(w.structures.has(other.id)).toBe(false);
     expect(w.players[0].stats.structuresLost).toBe(1);
   });
+
+  it('an Engineer takes an enemy mine up before it goes off (§11.3)', () => {
+    const { sim, w } = setup();
+    const [mine, own] = [placeBuilt(w, 'landmine', 0, FX, FY), placeBuilt(w, 'landmine', 1, FX, FY + 4)];
+    const men = [unitAt(w, 'battle_tank', 1, FX, FY), unitAt(w, 'engineer', 1, FX, FY), unitAt(w, 'engineer', 1, FX, FY + 4)];
+    w.phase = 'grace';
+    w.graceEndTick = w.tick + 3;
+    run(sim, 2);
+    expect(w.structures.has(mine.id)).toBe(true);
+    w.phase = 'live';
+    w.graceEndTick = w.tick;
+    const fx = sim.step().filter((e) => e.t === 'fx');
+    expect([w.structures.has(mine.id), w.structures.has(own.id)]).toEqual([false, true]);
+    expect(men.map((u) => u.hp)).toEqual(men.map((u) => u.maxHp));
+    expect(fx).toEqual([{ t: 'fx', id: 'defuse', x: mine.x, y: mine.y, owner: 1 }]);
+    // Other infantry sets one off.
+    const next = placeBuilt(w, 'landmine', 0, FX + 6, FY);
+    const man = unitAt(w, 'rifleman', 1, FX + 6, FY);
+    run(sim, 1);
+    expect([w.structures.has(next.id), man.hp]).toEqual([false, 0]);
+  });
 });
 
 describe('status effects (§11.7)', () => {

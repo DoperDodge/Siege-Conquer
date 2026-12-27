@@ -5,7 +5,7 @@
 // All drawn in HUD px with bitmap fonts and 9-slice panels (§19.1). Text is rebuilt at most a few times
 // a second (tooltips / info card at 4 Hz, scoreboard at 2 Hz), never per frame.
 import { factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDef } from '@fallpoint/shared';
-import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { SF, sideOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { cutOff } from '../game/drivers';
 import { isPowerId, spcPowers } from '../game/powers';
@@ -14,7 +14,7 @@ import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
 import { toHud, type Rect } from './layout';
 import { fmtInt } from './model';
-import { buildingNote, holdingsText } from './notes';
+import { buildingNote, holdingsText, menNote } from './notes';
 import { INK, STYLE, drawPanel } from './panel';
 import { Z_POPUP, type Region, type TooltipSpec } from './regions';
 import { FONT_METRICS, PixelText, fitWidth, wrapWidth } from './text';
@@ -219,9 +219,13 @@ export function entitySpec(ctx: HudCtx, x: UnitView | StructureView, isUnit: boo
   const c = ctx.client;
   const own = x.owner === c.me;
   const lines: { text: string; color?: number }[] = [];
-  const rel = own ? 'YOURS' : x.owner < 0 ? 'NEUTRAL' : c.relation(x.owner) === 'ally' ? `ALLY ${ctx.nameOf(x.owner)}` : `ENEMY ${ctx.nameOf(x.owner)}`;
-  lines.push({ text: rel, color: own ? INK.good : x.owner < 0 ? INK.dim : ctx.teamInk(x.owner) });
+  // One that is nobody's belongs to whoever is in it, as long as they are (§11.9).
+  const side = isUnit ? x.owner : sideOf(x as StructureView);
+  const rel = side < 0 ? 'NEUTRAL' : own ? 'YOURS' : side === c.me ? 'YOU' : `${c.relation(side) === 'ally' ? 'ALLY' : 'ENEMY'} ${ctx.nameOf(side)}`;
+  lines.push({ text: side === x.owner ? rel : `HELD BY ${rel}`, color: side < 0 ? INK.dim : side === c.me ? INK.good : ctx.teamInk(side) });
   lines.push({ text: `HP ${fmtInt(Math.ceil(x.hp))}/${fmtInt(x.maxHp)}`, color: INK.text });
+  const men = menNote(c, x);
+  if (men) lines.push(men);
   if (isUnit) {
     const u = x as UnitView;
     if (u.rank > 0) lines.push({ text: `VETERAN RANK ${u.rank}`, color: INK.accent });

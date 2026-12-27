@@ -17,7 +17,7 @@
 import { COMMANDER_FLARE, CONTRABAND, TICK_RATE, hasStructureDef, relicDef, structureDef, type AbilityDef, type Stance } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, type RampDef } from '@fallpoint/shared/data/palette';
-import { SF, STATUS_BITS, UF, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { SF, STATUS_BITS, UF, sideOf, type QueueItemView, type QueueView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { getArt } from '../assets/art';
 import { heldContraband, selectedUnits, type HeldItem } from '../game/abilities';
@@ -30,11 +30,11 @@ import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
 import { cooldownFrac, fmtInt, orderSelection, wipeStep, type SelectionEntry } from './model';
-import { buildingNote, holdingsText } from './notes';
+import { buildingNote, holdingsText, menNote } from './notes';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type TooltipSpec } from './regions';
 import { PixelText, fitSegments, fitWidth, textWidth, type TextSegment } from './text';
-import { STATUS_CHIPS, WIPE_STEPS, abilityIcon, hudIcon, miniCameo, sharedIcon, wipeTexture } from './textures';
+import { STATUS_CHIPS, WIPE_STEPS, abilityIcon, hudIcon, miniCameo, sharedIcon, signatureIcon, wipeTexture } from './textures';
 import { PanelBox, type Button } from './widgets';
 
 const STANCES: { id: Stance; icon: string; title: string }[] = [
@@ -315,9 +315,9 @@ export class SelectionPanel {
   private does: AbilityItem[] = [];
   private doesShown: { does: AbilityItem[]; aimed: AbilityDef | undefined; on: boolean } | null = null;
   private doesKey = '';
-  private readonly infoKey = new Float64Array(8).fill(NaN);
-  private readonly infoNext = new Float64Array(8);
-  private infoNote = '';
+  private readonly infoKey = new Float64Array(7).fill(NaN);
+  private readonly infoNext = new Float64Array(7);
+  private infoNotes = '';
   private groupKey = -1;
   private hoverI = -1;
   private readonly fillGroup: CellFill;
@@ -604,34 +604,37 @@ export class SelectionPanel {
     this.hp.setColor(hpColor(frac));
     if (isUnit) this.status.set((x as UnitView).status, (x as UnitView).rank);
     const note = isUnit ? null : buildingNote(c, x as StructureView);
-    // Numbers behind the text (and a building's note); the rest of it is built only when one of them changes.
+    const men = menNote(c, x);
+    const notes = `${note?.text ?? ''}|${men?.text ?? ''}`;
+    // One that is nobody's is on the side of whoever is in it (§11.9).
+    const side = isUnit ? x.owner : sideOf(x as StructureView);
+    // Numbers behind the text (and the notes); the rest of it is built only when one of them changes.
     const k = this.infoNext;
     k[0] = x.id;
     k[1] = Math.ceil(x.hp);
     k[2] = x.maxHp;
-    k[3] = x.owner;
+    k[3] = side;
     if (isUnit) {
       const u = x as UnitView;
       k[4] = u.cargo && (u.cargo.gold > 0 || Object.keys(u.cargo.materials).length > 0) ? 1 : 0;
       k[5] = u.flags & (UF.DEPLOYED | UF.DEPLOYING);
-      k[6] = k[7] = 0;
+      k[6] = 0;
     } else {
       const st = x as StructureView;
       k[4] = STATES.indexOf(st.state);
       k[5] = Math.floor(st.progress / 10);
       k[6] = st.flags & (SF.OFF | SF.LOW_POWER | SF.ISOLATED | SF.STALLED | SF.PRIMARY);
-      k[7] = 0;
     }
-    let same = (note?.text ?? '') === this.infoNote;
+    let same = notes === this.infoNotes;
     for (let i = 0; i < k.length; i++) if (k[i] !== this.infoKey[i]) same = false;
     if (same) return;
     this.infoKey.set(k);
-    this.infoNote = note?.text ?? '';
-    const ramp = this.ctx.rampOf(x.owner);
+    this.infoNotes = notes;
+    const ramp = this.ctx.rampOf(side);
     const f = getArt().frame(cameoKey(x.def), 'idle', 0, 0, ramp);
     if (f) this.portrait.texture = f.texture;
     this.portrait.visible = !!f;
-    const rel = own ? '' : c.relation(x.owner) === 'ally' ? 'ALLY ' : x.owner < 0 ? '' : 'ENEMY ';
+    const rel = side === c.me || side < 0 ? '' : c.relation(side) === 'ally' ? 'ALLY ' : 'ENEMY ';
     // The HP, then what else there is to say, each in its colour.
     const hp: TextSegment = { text: `HP ${fmtInt(Math.ceil(x.hp))}/${fmtInt(x.maxHp)}`, color: INK.text };
     let info = [hp];
@@ -653,7 +656,8 @@ export class SelectionPanel {
       if (own && flags & SF.STALLED) add('STALLED', INK.bad);
       if (own && flags & SF.PRIMARY) add('PRIMARY');
     }
-    this.name.setText(fitWidth(`${rel}${defName(x.def).toUpperCase()}`, s.name.w), own ? INK.white : this.ctx.teamInk(x.owner));
+    if (men) add(men.text, men.color);
+    this.name.setText(fitWidth(`${rel}${defName(x.def).toUpperCase()}`, s.name.w), own ? INK.white : this.ctx.teamInk(side));
     const fits = fitSegments(info, 236 - s.info.x - 3);
     this.info.setSegments(fits, fits.map((l) => `${l.color}:${l.text}`).join('|'));
     this.portraitName.setText(f ? '' : fitWidth(defName(x.def).toUpperCase(), s.portrait.w - 4));
@@ -903,7 +907,7 @@ export class CommanderBar {
     const s = opts.iconScale;
     this.q = ctx.button(parent, {
       name: 'cmdr-q',
-      icon: sharedIcon('signature'),
+      icon: signatureIcon(undefined),
       iconScale: s,
       hotkey: 'Q',
       tap: () => ctx.emit({ t: 'Ability', slot: 'Q' }),
@@ -982,6 +986,7 @@ export class CommanderBar {
     const sig = this.sig;
     const dead = you.commanderRespawnTick >= 0 || !you.alive;
     const respawn = you.commanderRespawnTick >= 0 ? Math.max(0, Math.ceil((you.commanderRespawnTick - v.tick) / TICK_RATE)) : 0;
+    this.q.setIcon(signatureIcon(sig?.id));
     this.q.disabled = dead || (!!sig && shipBlocked(v, sig) !== '');
     this.e.disabled = dead;
     // Lit while it is aimed or goes on, and while pressing it would take something: what that is, it picks itself.

@@ -25,7 +25,7 @@
 import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
 import { bundleCargo } from '@fallpoint/shared/art/index';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
-import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF, rampartOf } from '@fallpoint/shared/net/index';
+import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF, rampartOf, sideOf } from '@fallpoint/shared/net/index';
 import { BufferImageSource, Container, Sprite, Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
 import { aimFootprint, aimRadius, rowsToCome } from '../game/aim';
@@ -251,7 +251,7 @@ export class TacticalView {
       const w = s.w * k;
       const h = s.h * k;
       if (x + w < 0 || y + h < 0 || x > W || y > H) continue;
-      const ramp = ctx.ramp(s.owner);
+      const ramp = ctx.ramp(sideOf(s));
       const hot = blink && (s.flags & SF.THRUSTERS) !== 0;
       const c = hot ? P.orange : sel.has(s.id) ? P.white : s.state === 'plan' ? ramp.indices[1] : ramp.indices[3];
       this.outline(x, y, w, h, c);

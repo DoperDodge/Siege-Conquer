@@ -100,6 +100,9 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   lockon: { t: '..aaaa..|.a....a.|.a....a.|aaaaaaaa|abbbbbba|abbaabba|abbbbbba|aaaaaaaa', a: P.yellow, b: P.amber },
   patrol: { t: '..a.....|.aaaaaa.|..a...a.|......a.|.a......|.a...a..|.aaaaaa.|.....a..', a: P.sky },
   unload: { t: '...aa...|...aa...|.aaaaaa.|..aaaa..|...aa...|b......b|b......b|bbbbbbbb', a: P.yellow, b: P.mist },
+  // What the ship does on Q (§15), by the signature's id (signatureIcon).
+  smash_and_grab: { t: '...bb...|...bb...|.bbbbbb.|bb....bb|b..aa..b|b.aaaa.b|.baaaab.|...aa...', a: P.yellow, b: P.mist },
+  raise_rampart: { t: '...aa...|..aaaa..|.aaaaaa.|...aa...|...aa...|b.b..b.b|bbbbbbbb|bbbbbbbb', a: P.yellow, b: P.orange },
   // What units do on Z / X / C and what the ship can throw (§15), by the ability's id (abilityIcon).
   ability: { t: '...a....|...a....|..aba...|aabbbaa.|..aba...|...a....|...a....|........', a: P.yellow, b: P.white },
   harpoon: { t: '...aaaaa|......aa|.....a.a|....a..a|...a...a|..a.....|bb......|bb......', a: P.mist, b: P.copper },
@@ -138,6 +141,11 @@ export function hudIcon(name: HudIcon): Texture {
 /** The icon of an ability or a piece of contraband (a Flare's is the ship's); one star for all that have none of their own. */
 export function abilityIcon(id: string): Texture {
   return id in ICONS ? hudIcon(id) : (sharedIcon(id) ?? hudIcon('ability'));
+}
+
+/** The icon of a faction's signature; a star for all that have none of their own yet. */
+export function signatureIcon(id: string | undefined): Texture | null {
+  return id !== undefined && id in ICONS ? hudIcon(id) : sharedIcon('signature');
 }
 
 export function hudIconNames(): HudIcon[] {

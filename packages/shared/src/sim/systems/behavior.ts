@@ -511,9 +511,6 @@ function approach(world: World, u: Unit, x: number, y: number, dist2Now: number,
 }
 
 // ------------------------------------------------------------------------------------------ capture (§11.3, §13.1)
-/** Never capturable: Cores, Locators, Superweapons (§11.3) and sites taken another way (relic, derelict core, dig). */
-const NO_CAPTURE = new Set(['core', 'locator_array', 'superweapon', 'relic_site', 'derelict_core', 'dig_site']);
-
 function guarded(world: World, s: Structure): boolean {
   let g = false;
   forUnitsInRadius(world, s.x, s.y, tiles(BEHAVIOR.captureGuardTiles), (u) => {
@@ -524,9 +521,9 @@ function guarded(world: World, s: Structure): boolean {
 
 /** Can player `pid`'s Engineers capture this structure right now? */
 export function canCaptureStructure(world: World, pid: number, s: Structure): boolean {
-  if (s.hp <= 0 || s.state !== 'active' || NO_CAPTURE.has(s.def) || NO_CAPTURE.has(structureRole(s.def))) return false;
+  if (s.hp <= 0 || s.state !== 'active' || BEHAVIOR.captureNever.includes(structureRole(s.def))) return false;
   const holder = holderOf(world, s);
-  if (holder >= 0 && areEnemies(world, pid, holder)) return pvpAllowed(world, pid, holder) && s.hp * 2 < s.maxHp;
+  if (holder >= 0 && areEnemies(world, pid, holder)) return pvpAllowed(world, pid, holder) && s.hp * 100 < s.maxHp * BEHAVIOR.captureBelowPct;
   return s.owner < 0 && !s.site?.cracked && !guarded(world, s);
 }
 

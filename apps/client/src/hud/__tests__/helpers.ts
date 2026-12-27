@@ -128,7 +128,7 @@ export function unit(id: number, owner: number, def: string, tx: number, ty: num
 }
 
 export function struct(id: number, owner: number, def: string, tx: number, ty: number, w: number, h: number, o: Partial<StructureView> = {}): StructureView {
-  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o } as StructureView;
+  return { id, owner, def, tx, ty, w, h, rot: 0, state: 'active', progress: 1000, hp: 900, maxHp: 1000, flags: owner === 0 ? SF.OWN : SF.HOSTILE, target: 0, shield: 0, capture: 0, site: null, holder: -1, men: 0, links: [], gridId: 1, satisfaction: 1000, rallyX: 0, rallyY: 0, rallyTarget: 0, priority: 1, targeting: 'nearest', ...o } as StructureView;
 }
 
 export function b(id: string, kind: 'unit' | 'structure', tab: string, o: Partial<BuildableView> = {}): BuildableView {

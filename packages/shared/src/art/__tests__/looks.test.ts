@@ -3,8 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import '../../index';
 import { FACTION_CONTENT } from '../../data/factions/content';
-import { allUnitDefs, structureDef } from '../../data/registry';
+import { allStructureDefs, allUnitDefs, structureDef } from '../../data/registry';
 import type { StructureDef, UnitDef } from '../../data/types';
+import { buildingPosts } from '../factions';
 import { countWhere } from '../image';
 import { structureSheets } from '../structures';
 import type { SpriteSheet } from '../types';
@@ -79,5 +80,30 @@ describe('looks', () => {
     const { img } = sheets[0].frames[0];
     const all = countWhere(img, (c) => c !== 255);
     expect(countWhere(img, (c) => c >= 64 && c < 68) / all).toBeGreaterThan(0.08);
+  });
+});
+
+describe('infantry on buildings (§11.9)', () => {
+  const room = allStructureDefs().filter((d) => d.garrison);
+
+  it('every building has a place for each it has room for, and no other building has any', () => {
+    expect(room.length).toBeGreaterThan(3);
+    for (const d of allStructureDefs()) expect(buildingPosts(d.id)?.at.length, d.id).toBe(d.garrison);
+  });
+
+  it('they stand on it, apart from each other', () => {
+    for (const d of room) {
+      const posts = buildingPosts(d.id)!;
+      const sheet = structureSheets(d)[0];
+      const { img } = sheet.frames[0];
+      posts.at.forEach(([x, y, dir], i) => {
+        expect([x >= 3 && x <= 16 * d.size[0] - 3, y >= 0 && y <= 16 * d.size[1]], `${d.id} #${i}`).toEqual([true, true]);
+        // The first row below what shows of them is the building's: the floor, or the parapet in front of them.
+        const floor = img.px[(y + 1 - posts.hidden + sheet.anchor.y) * img.w + x];
+        expect(floor === undefined || floor === 255, `${d.id} #${i}`).toBe(false);
+        expect([dir, y - 10 + sheet.anchor.y >= -2], `${d.id} #${i}`).toEqual([dir & 7, true]);
+        for (const [qx, qy] of posts.at.slice(i + 1)) expect(Math.max(Math.abs(x - qx), Math.abs(y - qy)), `${d.id} #${i}`).toBeGreaterThanOrEqual(6);
+      });
+    }
   });
 });

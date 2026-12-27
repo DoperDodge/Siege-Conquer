@@ -16,7 +16,7 @@
 // pressing on the reticle and dragging moves it, other drags pan; the aim strip's USE fires (D-CLIENT-29).
 import { PX_PER_TILE } from '@fallpoint/shared';
 import { BoxDrag, LineDrag } from './drags';
-import { PICK_SLOP_CSS, cssPx, ownPlanAt, pendingGhostAt, pickAt, type InputContext, type Mods } from './context';
+import { PICK_SLOP_CSS, cssPx, ownPlanAt, pendingGhostAt, pickAt, targetAt, type InputContext, type Mods } from './context';
 import type { HoverTracker } from './hover';
 
 /** §17.4 step 4: a line needs a drag of at least 3 tiles. */
@@ -285,7 +285,7 @@ export abstract class TouchScheme {
     this.rallyFor = 0;
     const { st, client } = this.ctx;
     if (st.placement || st.mode !== 'normal' || !client.structures.has(factory)) return false;
-    const id = pickAt(this.ctx, wx, wy, this.slop);
+    const id = targetAt(this.ctx, wx, wy, this.slop);
     this.ctx.emit({ t: 'Rally', x: wx, y: wy, target: id || undefined, ids: [factory] });
     return true;
   }

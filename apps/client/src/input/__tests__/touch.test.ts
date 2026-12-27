@@ -1,6 +1,7 @@
 // Touch adapters with synthetic pointer sequences and a fake clock: tablet (§17.3), phone (§17.4),
 // the floating joystick and the Pencil. The real GameController runs on the intents so placement
 // ghosts, selection and camera changes can be checked end to end.
+import { UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { ZOOM_STAY_MS } from '../../game/controller';
 import type { Intent } from '../../game/intents';
@@ -8,7 +9,7 @@ import { ZOOM_TACTICAL } from '../../game/layout';
 import { HoverTracker } from '../hover';
 import { PencilAdapter } from '../pencil';
 import { TouchAdapter } from '../touch';
-import { BARRACKS, ENEMY, HARVESTER, PLAN, RIFLE_A, RIFLE_B, openMap, setup, types, type FixtureOptions } from './helpers';
+import { BARRACKS, COMMANDER, ENEMY, HARVESTER, PLAN, RIFLE_A, RIFLE_B, openMap, setup, types, type FixtureOptions } from './helpers';
 import type { PointerKind } from '../context';
 
 function rig(o: FixtureOptions = {}, kind: PointerKind = 'touch') {
@@ -655,4 +656,150 @@ describe('aim mode (relics, Sweep, Relaunch: D-CLIENT-29)', () => {
       expect(t.transport.sent.filter((c) => c.t === 'relic_use')).toEqual([]);
     });
   }
+});
+
+describe('your own ship is in nobody’s way: it follows the camera, so it hovers over whatever you look at (D-CLIENT-59)', () => {
+  /** The ship over a tile; `on(sel, mode)` = a tap on it: what goes out, and what is sent. */
+  function ship(layout: 'tablet' | 'phone', [x, y]: readonly [number, number]) {
+    const t = rig({ layout });
+    const last = t.client.view!;
+    t.transport.views.emit({ ...last, tick: last.tick + 1, units: last.units.map((u) => (u.id === COMMANDER ? { ...u, x: (x * 16 + 8) * 256, y: (y * 16 + 8) * 256 } : u)) });
+    t.wait(500);
+    const p = t.tile(x, y);
+    const on = (sel: number[], mode: 'normal' | 'command' | 'guard' | 'force_fire' | 'attack_move' | 'patrol') => {
+      t.client.intents.emit({ t: 'SetMode', mode });
+      t.st.selection = new Set(sel);
+      t.take();
+      t.transport.sent.length = 0;
+      t.tap(p.x, p.y);
+      t.wait(500);
+      return { out: t.take().map((i) => (i.t === 'Select' ? [i.t, i.id] : i.t === 'Command' || i.t === 'Rally' ? [i.t, i.target] : [i.t])), sent: t.transport.sent };
+    };
+    return { ...t, p, on };
+  }
+  const [GROUND, GOLD] = [[19, 20], [21, 15]] as const;
+
+  it('on a tablet the selected are sent to the ground there; with nobody selected a tap picks it', () => {
+    const t = ship('tablet', GROUND);
+    expect(t.on([RIFLE_A], 'normal')).toMatchObject({ out: [['Command', undefined]], sent: [{ t: 'move', units: [RIFLE_A] }] });
+    expect(t.on([RIFLE_A, COMMANDER], 'normal').out).toEqual([['Command', undefined]]);
+    expect(t.on([], 'normal').out).toEqual([['Select', COMMANDER]]);
+    expect(t.on([BARRACKS], 'normal')).toMatchObject({ out: [['Rally', undefined]], sent: [{ t: 'rally', ids: [BARRACKS] }] });
+  });
+
+  it('on a phone it is never what a tap means: units go there, and it mines the ore it hovers over', () => {
+    const t = ship('phone', GROUND);
+    expect(t.on([RIFLE_A], 'command')).toMatchObject({ out: [['Command', undefined]], sent: [{ t: 'move', units: [RIFLE_A] }] });
+    expect(t.on([RIFLE_A], 'normal').out).toEqual([['Select', null]]);
+    expect(ship('phone', GOLD).on([], 'normal')).toMatchObject({ out: [['Command', undefined]], sent: [{ t: 'cmdr', mineTile: 15 * 64 + 21 }] });
+  });
+
+  for (const layout of ['tablet', 'phone'] as const) {
+    it(`${layout}: nobody fires on it because it hovers there; Guard can mean it`, () => {
+      const t = ship(layout, GROUND);
+      expect(t.on([RIFLE_A], 'force_fire')).toMatchObject({ out: [['Command', undefined]], sent: [{ t: 'attack_ground', units: [RIFLE_A] }] });
+      expect(t.on([RIFLE_A], 'attack_move').out).toEqual([['Command', undefined]]);
+      expect(t.on([RIFLE_A], 'guard')).toMatchObject({ out: [['Command', COMMANDER]], sent: [{ t: 'guard', units: [RIFLE_A], target: COMMANDER }] });
+    });
+
+    it(`${layout}: a rally point is set on the ground there, not on the ship`, () => {
+      const t = ship(layout, GROUND);
+      const b = t.tile(16, 5);
+      t.down(1, b.x, b.y);
+      t.wait(360);
+      t.up(1, b.x, b.y);
+      t.wait(500);
+      t.take();
+      t.tap(t.p.x, t.p.y);
+      expect(t.take()).toEqual([{ t: 'Rally', ...t.world(t.p.x, t.p.y), target: undefined, ids: [BARRACKS] }]);
+    });
+  }
+});
+
+describe('a tap on something of your own sends the selected in, if there is room (§11.9, D-CLIENT-58)', () => {
+  const [KEEP, LIFTER, TANK, MAN] = [70, 20, 21, 30];
+  const [AT_KEEP, AT_LIFTER, AT_TANK] = [[21, 20], [10, 16], [24, 8]] as const;
+
+  /** A Keep with `men` in it and a Skylifter with `aboard` in it, both yours unless said otherwise. */
+  function base(layout: 'tablet' | 'phone', o: { men?: number; aboard?: number; owner?: number; holder?: number } = {}) {
+    const t = rig({ layout });
+    const last = t.client.view!;
+    const [rifle, barracks] = [t.client.units.get(RIFLE_A)!, t.client.structures.get(BARRACKS)!];
+    const at = ([x, y]: readonly [number, number]) => ({ x: (x * 16 + 8) * 256, y: (y * 16 + 8) * 256 });
+    const { owner = 0, holder = -1, men = 0, aboard = 0 } = o;
+    t.transport.views.emit({
+      ...last,
+      tick: last.tick + 1,
+      units: [
+        ...last.units,
+        { ...rifle, id: LIFTER, def: 'skylifter', ...at(AT_LIFTER), flags: rifle.flags | UF.AIR },
+        { ...rifle, id: TANK, def: 'battle_tank', ...at(AT_TANK) },
+        ...Array.from({ length: aboard }, (_, i) => ({ ...rifle, id: MAN + i, ...at(AT_LIFTER), inside: LIFTER, flags: UF.OWN | UF.INSIDE })),
+      ],
+      structures: [...last.structures, { ...barracks, id: KEEP, def: 'keep', tx: 20, ty: 19, w: 3, h: 3, owner, holder, men }],
+    });
+    t.wait(500);
+    if (layout === 'phone') t.client.intents.emit({ t: 'SetMode', mode: 'command' });
+    /** Taps there with these selected: what goes out, and what is sent. */
+    const on = (sel: number[], [x, y]: readonly [number, number], twice = false) => {
+      t.st.selection = new Set(sel);
+      t.take();
+      t.transport.sent.length = 0;
+      const p = t.tile(x, y);
+      for (let n = twice ? 2 : 1; n; n--) t.tap(p.x, p.y);
+      const out = t.take().map((i) => (i.t === 'Select' ? [i.t, i.id, i.add] : i.t === 'Command' ? [i.t, i.target] : [i.t]));
+      t.wait(500);
+      return { out, sent: t.transport.sent.map((c) => c.t) };
+    };
+    return { ...t, on };
+  }
+
+  it('on a tablet', () => {
+    const t = base('tablet');
+    for (const [where, id] of [[AT_KEEP, KEEP], [AT_LIFTER, LIFTER]] as const) {
+      expect(t.on([RIFLE_A, RIFLE_B], where)).toEqual({ out: [['Command', id]], sent: ['enter'] });
+      expect(t.on([RIFLE_A, TANK], where).out).toEqual([['Command', id]]);
+      // Nobody selected who could get in, or nobody at all: it is selected, as before.
+      for (const sel of [[], [TANK], [BARRACKS], [COMMANDER], [ENEMY], [id]]) expect(t.on(sel, where)).toEqual({ out: [['Select', id, false]], sent: [] });
+    }
+    // The second tap of a double tap still asks for all of them on screen.
+    expect(t.on([RIFLE_A], AT_LIFTER, true).out).toEqual([['Command', LIFTER], ['SelectType']]);
+    // No room: a look at it is all that is left.
+    const full = base('tablet', { men: 10, aboard: 8 });
+    expect([full.on([RIFLE_A], AT_KEEP).out, full.on([RIFLE_A], AT_LIFTER).out]).toEqual([[['Select', KEEP, false]], [['Select', LIFTER, false]]]);
+    const nearly = base('tablet', { men: 9, aboard: 7 });
+    expect([nearly.on([RIFLE_A], AT_KEEP).sent, nearly.on([RIFLE_A], AT_LIFTER).sent]).toEqual([['enter'], ['enter']]);
+  });
+
+  it('with Shift on its keyboard a tap adds to the selection', () => {
+    const t = base('tablet');
+    t.st.selection = new Set([RIFLE_A]);
+    t.take();
+    const p = t.tile(...AT_LIFTER);
+    t.a.down({ ...t.ev(1, p.x, p.y), shift: true });
+    t.wait(40);
+    t.a.up({ ...t.ev(1, p.x, p.y), shift: true });
+    expect(t.take()).toEqual([{ t: 'Select', id: LIFTER, add: true }]);
+  });
+
+  it('on a phone commanding units', () => {
+    const t = base('phone');
+    expect(t.on([RIFLE_A], AT_LIFTER)).toEqual({ out: [['Command', LIFTER]], sent: ['enter'] });
+    expect(t.on([RIFLE_A], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['enter'] });
+    for (const sel of [[], [TANK], [RIFLE_A, LIFTER]]) expect(t.on(sel, AT_LIFTER)).toEqual({ out: [['Select', LIFTER, true]], sent: [] });
+    expect(base('phone', { aboard: 8 }).on([RIFLE_A], AT_LIFTER).out).toEqual([['Select', LIFTER, true]]);
+  });
+
+  it('one that is nobody’s is yours as long as your men are in it, and a target while an enemy’s are', () => {
+    expect(base('tablet', { owner: -1, holder: 0, men: 2 }).on([], AT_KEEP).out).toEqual([['Select', KEEP, false]]);
+    expect(base('tablet', { owner: -1, holder: 0, men: 2 }).on([TANK], AT_KEEP).out).toEqual([['Select', KEEP, false]]);
+    expect(base('tablet', { owner: -1, holder: 1 }).on([RIFLE_A], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['attack'] });
+    expect(base('tablet', { owner: -1 }).on([RIFLE_A], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['enter'] });
+    // Your ship on a phone goes for the enemy's, and leaves yours alone.
+    for (const [holder, out] of [[0, 'Select'], [1, 'Command']] as const) {
+      const t = base('phone', { owner: -1, holder });
+      t.client.intents.emit({ t: 'SetMode', mode: 'normal' });
+      expect(t.on([], AT_KEEP).out[0][0]).toBe(out);
+    }
+  });
 });

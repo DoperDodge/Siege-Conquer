@@ -2,7 +2,7 @@
 import type { UnitDef } from '../../data/types';
 import { P } from '../../data/palette';
 import { fillRect, line, setPx, type IndexedImage } from '../image';
-import { GLOW_HOT, T1, T2, T3, lights, pad, treads, type Builder, type FactionLooks, type FigureFrame, type UnitModel } from '../parts';
+import { GLOW_HOT, T1, T2, T3, lights, pad, treads, type Builder, type FactionLooks, type FigureFrame, type Posts, type UnitModel } from '../parts';
 import { mat, vbox, vcyl, voxels, vset, type Voxels } from '../stack';
 
 const BLUE = P.indigo;
@@ -381,6 +381,9 @@ const keep: Builder = (b) => {
   });
 };
 
+/** On the platform of a Large Wall. */
+const ON_WALL: Posts = { at: [[10, 15, 3], [22, 15, 1]], hidden: 0 };
+
 export const BULWARK_LOOKS: FactionLooks = {
   figures: {
     shieldwall: { helmet: P.steel, pack: BLUE, gun: P.slate, tip: P.ink, wear: shieldbearer },
@@ -398,5 +401,13 @@ export const BULWARK_LOOKS: FactionLooks = {
     keep_tower: keepTower,
     gatehouse,
     keep,
+  },
+  posts: {
+    bastion_large_copper_wall: ON_WALL,
+    bastion_large_steel_wall: ON_WALL,
+    // At the top, then on the corners below.
+    keep_tower: { at: [[11, 6, 3], [21, 6, 1], [4, 19, 3], [28, 19, 1]], hidden: 4 },
+    // The upper balcony, the lower one, the towers in front, the towers behind.
+    keep: { at: [[17, 12, 3], [31, 12, 1], [24, 33, 2], [7, 27, 3], [42, 27, 1], [24, 12, 2], [18, 33, 2], [30, 33, 2], [7, 3, 5], [42, 3, 7]], hidden: 4 },
   },
 };

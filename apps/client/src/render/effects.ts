@@ -632,7 +632,8 @@ export class EffectsLayer {
       if (!this.inView(ctx, x, y, x2, y2)) continue;
       const w = weaponById(ev.id);
       if (w) {
-        this.onFire(ctx, w, x, y, x2, y2, ev.cut);
+        const gun = ctx.garrisons.shots.get(ev);
+        this.onFire(ctx, w, gun?.x ?? x, gun?.y ?? y, x2, y2, ev.cut);
         continue;
       }
       // Of a line that goes on in the fog, no hit is seen.
@@ -730,6 +731,11 @@ export class EffectsLayer {
           break;
         case 'capture':
           this.burst(x, y, 10, ctx.ramp(ev.owner ?? -1).indices, 30, 600, -10, 10);
+          break;
+        case 'defuse':
+          // An Engineer has taken a mine up (§11.3).
+          this.burst(x, y, 6, DUST, 18, 400, 30);
+          this.burst(x, y - 3, 4, HEAL, 14, 500, -15, 12);
           break;
         case 'board':
         case 'unload':

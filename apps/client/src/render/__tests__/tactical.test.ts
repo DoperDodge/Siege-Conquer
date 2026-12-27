@@ -118,6 +118,18 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     expect(darker).not.toBe(inSight);
   });
 
+  it('one that is nobody\'s has the colours of whoever holds it (§11.9)', () => {
+    const f = open();
+    const inks = (holder: number) => {
+      f.push((v) => Object.assign(v.structures.find((s) => s.id === ENEMY_BARRACKS)!, { owner: -1, holder }));
+      const { k, marks, px, py } = f.look();
+      const { tx, ty } = f.client.structures.get(ENEMY_BARRACKS)!;
+      return [marks.at(px(tx), py(ty)), marks.at(px(tx + 1), py(ty + 1) + (k >> 1))];
+    };
+    const of = (owner: number) => [f.rc.ramp(owner).indices[3], f.rc.ramp(owner).indices[1]];
+    expect([inks(-1), inks(1), inks(0)]).toEqual([of(-1), of(1), of(0)]);
+  });
+
   it('a Core stands out by its bright heart', () => {
     const f = open();
     const { k, marks, px, py } = f.look();

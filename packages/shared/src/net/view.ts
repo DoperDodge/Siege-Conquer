@@ -41,13 +41,14 @@ import { relaunchStageTicks } from '../sim/royale/relaunch';
 import type { WatchOption } from '../sim/royale/spectate';
 import { matchSummary, type MatchSummary } from '../sim/royale/stats';
 import { voteTally } from '../sim/royale/vote';
+import { holderOf } from '../sim/garrison';
 import { matchSec, queueCategoryFor } from '../sim/world';
 import { tradePrices, type TradePrices } from '../sim/exchange';
 import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 23;
+export const VIEW_VERSION = 24;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -270,6 +271,10 @@ export interface StructureView {
   capture: number;
   /** Neutral site type (derrick, relic_site...), or null. */
   site: string | null;
+  /** Whose infantry is in a building that is nobody's: it is on their side (§11.9, D-COMBAT-14). −1 = nobody's, or it has an owner. */
+  holder: number;
+  /** How many are in it. Only their side is told; for everybody else it is 0, and `SF.MANNED` says that somebody is (D-NET-33). */
+  men: number;
   /** Power-node links to structures the viewer can see. */
   links: number[];
   // ---- own structures only ----
@@ -284,6 +289,11 @@ export interface StructureView {
   priority: number;
   /** Own turrets: what they shoot first (§10.2); 'nearest' when not yours. */
   targeting: TargetPriority;
+}
+
+/** On whose side a building is: its owner's, or that of whoever is in one that is nobody's (−1 = nobody's). */
+export function sideOf(s: Pick<StructureView, 'owner' | 'holder'>): number {
+  return s.owner < 0 ? s.holder : s.owner;
 }
 
 /** Last-known enemy structure in fog (§12.4). Never sent for Fog Disciple structures (the sim forgets them). */
@@ -1046,6 +1056,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   if (s.fx.flying) flags |= SF.FLYING;
   if (s.fx.cloakUntil !== undefined && s.fx.cloakUntil > tick) flags |= SF.CLOAKED;
   if (s.fx.sentinels) flags |= SF.ARMED;
+  const holder = holderOf(world, s);
   if (s.garrison.length) flags |= SF.MANNED;
   let links = NO_LINKS;
   if (s.links.length) {
@@ -1093,6 +1104,8 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
     shield: s.shieldHp,
     capture: s.capture && s.capture.total > 0 ? Math.floor((s.capture.progress * 1000) / s.capture.total) : 0,
     site: s.site ? s.site.type : null,
+    holder: s.owner < 0 ? holder : -1,
+    men: revealed(world) || (holder >= 0 && world.players[holder].team === team) ? s.garrison.length : 0,
     links,
     gridId,
     satisfaction,

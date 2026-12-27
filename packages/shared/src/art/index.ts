@@ -9,6 +9,8 @@ export * from './stack';
 export * from './sheet';
 export * from './units';
 export * from './structures';
+export { buildingPosts } from './factions';
+export type { Posts } from './parts';
 export * from './effects';
 export * from './terrain';
 export * from './ui';

@@ -524,6 +524,43 @@ describe('buildView', () => {
     expect([manned(0), manned(1)]).toEqual([false, false]);
   });
 
+  it('how many are in a building only their side is told; whose men are in one that is nobody’s, everybody (D-NET-33)', () => {
+    const sim = testSim({ factions: [PLAIN, PLAIN, PLAIN] });
+    const w = sim.world;
+    weaponsFree(w);
+    w.players[2].team = 0; // an ally of the first
+    for (const p of w.players) benchCommander(w, p.id);
+    const men = (n: number, pid: number, tx: number) =>
+      Array.from({ length: n }, (_, i) => {
+        const u = spawnUnit(w, 'rifleman', pid, 0, 0);
+        placeUnit(u, tx, 120 + i);
+        u.stance = 'hold_fire';
+        return u.id;
+      });
+    const [ruin, keep] = [addStructure(w, 'keep', -1, 120, 120, 0, 'active'), placeBuilt(w, 'keep', 2, 125, 120)];
+    const eye = spawnUnit(w, 'scout_bike', 1, 0, 0);
+    placeUnit(eye, 123, 125);
+    eye.fx.scripted = true;
+    const seen = (id: number) =>
+      [0, 1, 2].map((pid) => {
+        const s = buildView(w, pid, createViewerState(w, pid)).structures.find((x) => x.id === id)!;
+        return [s.owner, s.holder, s.men, !!(s.flags & SF.MANNED)];
+      });
+    see(w);
+    expect(seen(ruin.id)).toEqual([[-1, -1, 0, false], [-1, -1, 0, false], [-1, -1, 0, false]]);
+    sim.command(0, { t: 'enter', units: men(2, 0, 119), target: ruin.id });
+    sim.command(0, { t: 'enter', units: men(1, 0, 124), target: keep.id });
+    run(sim, 40);
+    sim.command(2, { t: 'enter', units: men(1, 2, 119), target: ruin.id });
+    run(sim, 40);
+    expect([ruin.garrison.length, keep.garrison.length]).toEqual([3, 1]);
+    expect(seen(ruin.id)).toEqual([[-1, 0, 3, true], [-1, 0, 0, true], [-1, 0, 3, true]]);
+    // One with an owner is on the owner's side, whoever stands on it.
+    expect(seen(keep.id)).toEqual([[2, -1, 1, true], [2, -1, 0, true], [2, -1, 1, true]]);
+    w.phase = 'ended';
+    expect(seen(ruin.id)[1]).toEqual([-1, 0, 3, true]);
+  });
+
   describe('drop phase (§4.1, §4.3, §14.2 Drop Intel)', () => {
     function dropSim(dropIntel: 'hidden' | 'flares' | 'full') {
       // P0 and P1 are a squad; P2 and P3 are enemies.

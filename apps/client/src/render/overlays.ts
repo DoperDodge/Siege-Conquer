@@ -12,7 +12,8 @@
 //  4. Weapon range rings (dotted) for the selection when the ranges overlay is on, and for the hovered entity.
 //  5. Rally lines + flags of selected own producers.
 //  6. Selection brackets (relation colors) and 1-px health bars only when selected, hovered or damaged (§19.3);
-//     construction shows a progress bar instead.
+//     construction shows a progress bar instead. Over the bar of a building or a transport, when it is selected or
+//     hovered: a pip for everybody it has room for, filled for each who is in it (§11.9, D-CLIENT-58).
 //  7. Move / attack markers (instant feedback, §21.7), pings (local and Locator), the box-select rectangle.
 import { CORE_RADIUS_TIER_MULT, MASS_DRIVER, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { BARRIER_BEAM, barrierBeamFrame } from '@fallpoint/shared/art/index';
@@ -23,6 +24,7 @@ import { indexedTexture } from '../assets/art';
 import { rowsToCome } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cutOff, isDriverDef, shownDriverLines } from '../game/drivers';
+import { holds } from '../game/orders';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { drawGhosts } from './aim';
@@ -239,6 +241,15 @@ export class OverlayLayer {
     const y = Math.round(m.y0) - 4;
     this.rect(x - 1, y, w + 2, 3, P.ink);
     this.rect(x, y + 1, fill, 1, color);
+  }
+
+  /** A row of pips on top of the bar (sharing its frame), `used` of them filled. */
+  private pips(m: Mark, used: number, cap: number): void {
+    const w = cap * 3 + 1;
+    const x = Math.round(m.cx - w / 2);
+    const y = Math.round(m.y0) - 7;
+    this.rect(x, y, w, 4, P.ink);
+    for (let i = 0; i < cap; i++) this.rect(x + 1 + i * 3, y + 1, 2, 2, i < used ? P.white : P.slate);
   }
 
   // ---------------------------------------------------------------------------------------- passes
@@ -510,6 +521,8 @@ export class OverlayLayer {
       }
       if (!(sel || hov || (m.hp > 0 && m.hp < m.maxHp))) continue;
       const w = m.structure ? Math.max(6, Math.min(48, m.x1 - m.x0 - 4)) : Math.max(6, Math.min(16, m.x1 - m.x0));
+      const men = sel || hov ? holds(client, m.id) : null;
+      if (men) this.pips(m, men.used, men.cap);
       this.bar(m, w, healthFill(m.hp, m.maxHp, w), healthColor(m.hp, m.maxHp));
     }
   }
