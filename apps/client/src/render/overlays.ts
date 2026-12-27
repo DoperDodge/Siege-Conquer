@@ -440,6 +440,7 @@ export class OverlayLayer {
         this.ring(x + w / 2, y + h / 2, coreR * d.buildArea.radiusMult, P.aquaLight, true);
       }
       if (isDriverDef(far.def)) this.ring(x + w / 2, y + h / 2, MASS_DRIVER.range * PX_PER_TILE, P.mist, true);
+      if (d.shield) this.ring(x + w / 2, y + h / 2, d.shield.radius * PX_PER_TILE, P.skyLight, true);
     }
     // Energy Barrier emitters: the beams they would hold, or how far from a lone one a second may stand (§10.1).
     for (const l of fencePreview(client, pl)) {
@@ -461,6 +462,9 @@ export class OverlayLayer {
     for (let i = 0; i < marks.n; i++) {
       const m = marks.items[i];
       if (!(all && st.selection.has(m.id)) && m.id !== hover) continue;
+      // What a shield would cover: while it is up its bubble shows that (shield.ts).
+      const shield = m.structure && hasStructureDef(m.def) ? structureDef(m.def).shield : undefined;
+      if (shield && !((client.structures.get(m.id)?.flags ?? 0) & SF.SHIELD)) this.ring(m.cx, m.cy, shield.radius * PX_PER_TILE, P.skyLight, true);
       const r = weaponRangePx(m.def, m.structure);
       if (!r.max) continue;
       const enemy = client.relation(m.owner) === 'enemy';

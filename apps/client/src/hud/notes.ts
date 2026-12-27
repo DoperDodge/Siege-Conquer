@@ -1,7 +1,8 @@
 // What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
-// Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and what a Derrick pays during a surge, whoever has
-// it (docs/IDEAS.md #1). Short for the selection panel, in full for the info card. And how full a building or a transport is.
-import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE } from '@fallpoint/shared';
+// Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and, whoever has it, how strong a Shield Projector's
+// shield is (§10.2) and what a Derrick pays during a surge (docs/IDEAS.md #1). Short for the selection panel, in full for the
+// info card. And how full a building or a transport is.
+import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE, hasStructureDef, structureDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { barrierTrouble } from '../game/barriers';
 import { surgeStage } from '../game/br';
@@ -18,6 +19,8 @@ export interface Note {
   /** For the info card. */
   full: string;
   color: number;
+  /** Matters more than a weak Grid: it takes the place of LOW POWER in the panel. */
+  first?: boolean;
 }
 
 const REACH = `UP TO ${MASS_DRIVER.range} TILES AWAY`;
@@ -62,9 +65,19 @@ function surgeNote(client: GameClient, s: StructureView): Note | null {
   return { text: `${pay}: ${left(g.until)}`, full: `POWER SURGE: ${pay} FOR ANOTHER ${left(g.until)}`, color: INK.surge };
 }
 
+function shieldNote(client: GameClient, s: StructureView): Note | null {
+  const shield = hasStructureDef(s.def) ? structureDef(s.def).shield : undefined;
+  if (!shield || s.state !== 'active' || !client.view) return null;
+  const note = (text: string, full: string, color: number): Note => ({ text, full, color, first: true });
+  if (s.flags & SF.SHIELD) return note(`SHIELD ${fmtInt(s.shield)}`, `SHIELD ${fmtInt(s.shield)}/${fmtInt(shield.hp)}: TAKES ENEMY FIRE WITHIN ${shield.radius} TILES`, INK.info);
+  if (s.shield >= 0) return note('SHIELD DOWN', 'SHIELD DOWN: NO POWER', INK.warn);
+  const left = fmtClock(Math.ceil((-s.shield - client.view.tick) / TICK_RATE));
+  return note(`SHIELD BACK ${left}`, `SHIELD BROKEN: BACK IN ${left}`, INK.warn);
+}
+
 /** What is worth knowing about `s`, or null. */
 export function buildingNote(client: GameClient, s: StructureView): Note | null {
-  return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s);
+  return surgeNote(client, s) ?? barrierNote(client, s) ?? driverNote(client, s) ?? shieldNote(client, s);
 }
 
 /** How full a building or a transport is (§11.9); of an enemy's only that somebody is in it. */

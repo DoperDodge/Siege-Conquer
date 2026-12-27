@@ -77,6 +77,20 @@ describe('buildView', () => {
     expect(v2.you.buildableVersion).toBe(v1.you.buildableVersion);
   });
 
+  it('leaves no trace in the world: after a restart nobody looks at what is replayed, and it has to end up the same', () => {
+    const sim = testSim({ factions: ['voltwrights', 'bulwark'] });
+    const w = sim.world;
+    for (const [pid, x, y] of [[0, 66, 60], [1, 196, 190]] as const) {
+      rich(w, pid);
+      for (const [i, def] of ['shield_projector', 'power_node', 'energy_barrier', 'mass_driver', 'battery'].entries()) wire(w, placeBuilt(w, def, pid, x, y + 4 * i));
+      spawnUnit(w, 'aegis_drone', pid, (x + 4) * SUB_PER_TILE, y * SUB_PER_TILE);
+    }
+    run(sim, 5);
+    const had = { ...w.cache };
+    for (const p of w.players) expect(buildView(w, p.id, createViewerState(w, p.id)).you.shields).toHaveLength(2);
+    expect(Object.keys(w.cache).filter((k) => w.cache[k] !== had[k])).toEqual([]);
+  });
+
   it('never leaks the other player’s hidden entities or private state', () => {
     const sim = makeSim();
     const w = sim.world;

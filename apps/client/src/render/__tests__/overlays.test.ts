@@ -62,9 +62,9 @@ describe('the Grid overlay', () => {
 });
 
 describe('how far a building being placed will reach', () => {
-  const lib = artFor(['spark', 'core_tower'], true);
-  const size = (def: string) => (def === 'core_tower' ? 2 : 1);
-  /** Pixels in `color` left of the building at (30, 30), on the row of its middle, `r` tiles from its edge or middle. */
+  const lib = artFor(['spark', 'core_tower', 'shield_projector'], true);
+  const size = (def: string) => ({ core_tower: 2, shield_projector: 3 })[def] ?? 1;
+  /** Pixels in `color` left of the building at (30, 30), on the row of its middle, `r` tiles from its edge (a turret) or its middle. */
   function ring(def: string, r: number, color: number, how: 'preview' | 'plans') {
     const f = renderSetup(lib);
     f.push(() => {});
@@ -77,7 +77,7 @@ describe('how far a building being placed will reach', () => {
     const o = new OverlayLayer();
     o.draw(f.rc);
     const p = paint(o.layer.container);
-    const x = Math.round((def === 'core_tower' ? 31 : 30) * 16 - r * 16);
+    const x = Math.round((def === 'spark' ? 30 : 30 + w / 2) * 16 - r * 16);
     return p.within(x - 1, 30 * 16, x + 1, 30 * 16 + w * 16, [color]);
   }
   const coreR = () => renderSetup(lib).client.info!.coreRadius;
@@ -86,7 +86,26 @@ describe('how far a building being placed will reach', () => {
     for (const how of ['preview', 'plans'] as const) {
       expect(ring('spark', 5, P.mist, how), how).toBeGreaterThan(5);
       expect(ring('core_tower', coreR() * 0.8, P.aquaLight, how), how).toBeGreaterThan(5);
+      expect(ring('shield_projector', 7, P.skyLight, how), how).toBeGreaterThan(5);
     }
+  });
+
+  it('a Shield Projector\'s also when it is pointed at, unless its bubble is up and shows it (D-CLIENT-61)', () => {
+    const shown = (o: Partial<StructureView>, pointed = true) => {
+      const f = renderSetup(lib);
+      f.push((v) => void v.structures.push({ ...v.structures.find((s) => s.id === CORE)!, id: 80, def: 'shield_projector', tx: 30, ty: 30, w: 3, h: 3, ...o }));
+      if (pointed) f.st.hover.entityId = 80;
+      const [e, layer] = [new EntityLayers(), new OverlayLayer()];
+      e.draw(f.rc);
+      layer.draw(f.rc);
+      const p = paint(layer.layer.container);
+      layer.destroy();
+      e.destroy();
+      const x = 31.5 * 16 - 7 * 16;
+      return p.within(x - 1, 31 * 16, x + 1, 32 * 16, [P.skyLight]) > 5;
+    };
+    expect([shown({ shield: -500 }), shown({ shield: 2500 }), shown({ shield: -500, owner: 1 })]).toEqual([true, true, true]);
+    expect([shown({ shield: 2500, flags: SF.SHIELD }), shown({ shield: -500 }, false)]).toEqual([false, false]);
   });
 });
 

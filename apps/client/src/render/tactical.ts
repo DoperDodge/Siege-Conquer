@@ -22,7 +22,7 @@
 // Geometry comes from view.ts (originX/Y, k), the same numbers screenToWorld / worldToScreen use, so box-select
 // and commands keep working (§18.6 "fully playable"). Blips and lines grow with the tiles; blips are never smaller than
 // the device pixel ratio makes them, so they keep their CSS size on phones (layout.blipScale).
-import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN } from '@fallpoint/shared';
+import { CORE_SIZE, MASS_DRIVER, ORE_COLOR, PX_PER_TILE, SUB_PER_PX, TERRAIN, hasStructureDef, structureDef } from '@fallpoint/shared';
 import { bundleCargo } from '@fallpoint/shared/art/index';
 import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, type RampDef } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_VISIBLE, PLACE_BLOCKED, PLACE_NO_GRID, SF, UF, rampartOf, sideOf } from '@fallpoint/shared/net/index';
@@ -300,7 +300,14 @@ export class TacticalView {
       this.dots(ox + l.x0 * ppw, oy + l.y0 * ppw, ox + l.x1 * ppw, oy + l.y1 * ppw, bu, l.link ? Math.floor(now / 90) : 0, W, H, color);
     }
     const next = st.placement && reachOf(st.placement);
-    if (next && isDriverDef(next.def)) this.ring(ox + (next.tx + next.w / 2) * k, oy + (next.ty + next.h / 2) * k, MASS_DRIVER.range * k, P.mist, true);
+    if (next) {
+      const shield = hasStructureDef(next.def) && structureDef(next.def).shield;
+      const [x, y] = [ox + (next.tx + next.w / 2) * k, oy + (next.ty + next.h / 2) * k];
+      if (isDriverDef(next.def)) this.ring(x, y, MASS_DRIVER.range * k, P.mist, true);
+      if (shield) this.ring(x, y, shield.radius * k, P.skyLight, true);
+    }
+    // What shields cover (§10.2).
+    for (const s of view.you.shields) this.ring(ox + (s.x / SUB_PER_PX) * ppw, oy + (s.y / SUB_PER_PX) * ppw, s.r * k, P.skyLight, false);
     for (const pr of view.projectiles) {
       if (!bundleCargo(pr.weapon) || !client.interpolatedProjectilePos(pr.id, now, this.pos)) continue;
       const x = ox + Math.floor(this.pos.x * ppw) - bu;

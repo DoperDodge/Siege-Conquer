@@ -11,7 +11,7 @@ import { defenseRole, type DefenseRole } from '../../data/classes';
 import { COMBAT, DEFENSES } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
-import { HALF_TILE, MILLI, clamp, isqrt, SUB_PER_TILE } from '../../math/fixed';
+import { HALF_TILE, MILLI, clamp, dist2, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { ANGLE_UNITS, angleDiff, atan2Int, polar } from '../../math/trig';
 import { beamCrossing } from '../beams';
 import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
@@ -20,6 +20,7 @@ import { stickyMineTick } from '../factions/contraband';
 import { postOf } from '../garrison';
 import { mainGridPower, mainSatisfaction, satisfactionOf, workRate } from '../grid';
 import { healBase, mendTick, repairPct } from '../repair';
+import { isAegis, shieldsOver, strikeAt } from '../shields';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, firePct, statusTick, workPct } from '../status';
 import { storeOf } from '../store';
@@ -27,7 +28,7 @@ import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, 
 import { modifyStat } from '../traits';
 import type { Entity, Projectile, Structure, Unit, World } from '../types';
 import { rankDamagePct } from '../veterancy';
-import { areEnemies, emit, getEntity, newId, pvpAllowed, removeStructure, teamOf, vox } from '../world';
+import { areEnemies, emit, getEntity, newId, pvpAllowed, removeStructure, vox } from '../world';
 import { bundleDown, landBundle } from './massdriver';
 
 const PPM = 1_000_000;
@@ -80,6 +81,8 @@ interface Hit {
   fx: string;
   /** Where the shot was fired; a shell that falls from above has no such place, it hits from where it bursts. */
   from?: { x: number; y: number };
+  /** Where it strikes the shield over its target, if that isn't at the target itself: it is seen to burst there. */
+  at?: { x: number; y: number };
 }
 
 function hitOf(src: number, owner: number, w: WeaponDef, multPct: number, forced: boolean, from: { x: number; y: number }): Hit {
@@ -145,20 +148,24 @@ function impact(world: World, h: Hit, target: Entity | null, x: number, y: numbe
       airOnly: h.air && !h.ground,
       friendly: h.forced,
       from: h.from,
+      at: h.at,
       onHit: h.onHit ? (e) => applyOnHit(world, h, e) : undefined,
     });
-    emit(world, { t: 'fx', id: 'boom', x, y, r: h.splash, owner: h.owner });
+    emit(world, { t: 'fx', id: 'boom', x: h.at?.x ?? x, y: h.at?.y ?? y, r: h.splash, owner: h.owner });
     return;
   }
   let t = target;
   if (!t && h.forced) t = structureAt(world, x, y) ?? null;
   if (!t || t.hp <= 0) return;
-  const dealt = damageEntity(world, t, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: h.from });
+  const dealt = damageEntity(world, t, h.damage, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: h.from, at: h.at });
   if (dealt > 0) applyOnHit(world, h, t);
   if (h.chain && t.kind === 'unit') chainFrom(world, h, t);
 }
 
-/** Arc Coil style chains: each bounce jumps to the nearest new enemy within chainRangeTiles, with falloff. */
+/**
+ * Arc Coil style chains: each bounce jumps to the nearest new enemy within chainRangeTiles, with falloff. Under a shield
+ * that has just stopped it, it isn't seen to jump on.
+ */
 function chainFrom(world: World, h: Hit, first: Unit): void {
   const c = h.chain!;
   const hit: number[] = [first.id];
@@ -181,8 +188,11 @@ function chainFrom(world: World, h: Hit, first: Unit): void {
     });
     const next = best.u;
     if (!next) return;
-    emit(world, { t: 'fx', id: 'chain', x: cur.x, y: cur.y, x2: next.x, y2: next.y, owner: h.owner });
-    const dealt = damageEntity(world, next, dmg, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: { x: cur.x, y: cur.y } });
+    const [shield] = shieldsOver(world, h.owner, next);
+    const at = strikeAt(world, h.owner, cur, next);
+    const end = at ?? next;
+    if (!shield || shield !== shieldsOver(world, h.owner, cur)[0]) emit(world, { t: 'fx', id: 'chain', x: cur.x, y: cur.y, x2: end.x, y2: end.y, owner: h.owner });
+    const dealt = damageEntity(world, next, dmg, { type: h.type, attackerId: h.src, attackerOwner: h.owner, multPct: h.multPct, from: { x: cur.x, y: cur.y }, at: end });
     if (dealt > 0) applyOnHit(world, h, next);
     hit.push(next.id);
     cur = next;
@@ -246,15 +256,19 @@ function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: 
       if (u.hp > 0 && weaponCanHit(w, u) && areEnemies(world, shooter.owner, u.owner) && pvpAllowed(world, shooter.owner, u.owner)) hit.push(u);
     });
     for (const u of hit) {
-      emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: u.x, y2: u.y, owner: shooter.owner });
-      impact(world, h, u, u.x, u.y);
+      const at = strikeAt(world, shooter.owner, from, u) ?? u;
+      emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: at.x, y2: at.y, owner: shooter.owner });
+      impact(world, { ...h, at }, u, u.x, u.y);
     }
     return;
   }
   const over = overBarriers(shooter, w, target);
   // (An aimed shot has a clear line: inWeaponRange. One at the ground may end in a beam.)
   const stop = w.pierce || w.projectile || over ? null : beamCrossing(world, shooter.owner, from.x, from.y, px, py);
-  emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: stop ? stop.x : px, y2: stop ? stop.y : py, owner: shooter.owner });
+  // What hits at once ends at the shield over its target.
+  const at = stop || w.pierce || w.projectile || !target ? null : strikeAt(world, shooter.owner, from, target);
+  const end = stop ?? at ?? { x: px, y: py };
+  emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: end.x, y2: end.y, owner: shooter.owner });
   if (w.pierce) {
     pierceBeam(world, h, from.x, from.y, px, py, weaponRangeSub(world, shooter, w));
     return;
@@ -264,7 +278,7 @@ function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: 
     return;
   }
   if (stop) swallowed(world, stop);
-  else impact(world, h, target, px, py);
+  else impact(world, at ? { ...h, at } : h, target, px, py);
 }
 
 function spawnProjectile(world: World, h: Hit, w: WeaponDef, key: string, x: number, y: number, target: Entity | null, tx: number, ty: number, high: boolean): void {
@@ -664,54 +678,9 @@ function mineTick(world: World, s: Structure): void {
 }
 
 // ------------------------------------------------------------------------------------------ shields (absorb hook)
-interface Bubble {
-  e: Entity;
-  team: number;
-  r2: number;
-}
-
-function isAegis(u: Unit): boolean {
-  const f = unitDef(u.def).flags;
-  return !!f && f.includes('aegis');
-}
-
-/** Active shield bubbles this tick (rebuilt once per tick; live fields are re-checked on absorb). */
-function bubbles(world: World): Bubble[] {
-  const c = world.cache.bubbles as { tick: number; list: Bubble[] } | undefined;
-  if (c && c.tick === world.tick) return c.list;
-  const list: Bubble[] = [];
-  for (const s of world.structures.values()) {
-    if (s.owner < 0 || s.derelict || s.state !== 'active' || roleOf(s.def) !== 'shield') continue;
-    const r = structureDef(s.def).shield!.radius * SUB_PER_TILE;
-    list.push({ e: s, team: teamOf(world, s.owner), r2: r * r });
-  }
-  const ar = COMBAT.aegisRadius * SUB_PER_TILE;
-  for (const u of world.units.values()) {
-    if (u.owner < 0 || !isAegis(u)) continue;
-    list.push({ e: u, team: teamOf(world, u.owner), r2: ar * ar });
-  }
-  world.cache.bubbles = { tick: world.tick, list };
-  return list;
-}
-
-function bubbleUp(world: World, b: Bubble): boolean {
-  const e = b.e;
-  if (e.hp <= 0 || !canAct(e)) return false;
-  if (e.kind === 'structure') return e.shieldHp > 0 && world.tick >= e.shieldRebootTick && satisfactionOf(world, e) > 0;
-  return !e.inside && (e.fx.aegisHp ?? 0) > 0 && world.tick >= (e.fx.aegisReboot ?? 0);
-}
-
 onBeforeDamage((world, target, dmg, o) => {
-  if (o.environment || target.owner < 0) return dmg;
-  if (o.attackerOwner >= 0 && !areEnemies(world, o.attackerOwner, target.owner)) return dmg; // friendly fire isn't absorbed
-  const list = bubbles(world);
-  if (!list.length) return dmg;
-  const team = teamOf(world, target.owner);
-  for (const b of list) {
-    if (b.team !== team) continue;
-    const e = b.e;
-    const d2 = target.kind === 'unit' ? (target.x - e.x) * (target.x - e.x) + (target.y - e.y) * (target.y - e.y) : dist2ToRect(e.x, e.y, target);
-    if (d2 > b.r2 || !bubbleUp(world, b)) continue;
+  if (o.environment) return dmg;
+  for (const { e, r } of shieldsOver(world, o.attackerOwner, target)) {
     if (e.kind === 'structure') {
       const take = Math.min(e.shieldHp, dmg);
       e.shieldHp -= take;
@@ -721,7 +690,7 @@ onBeforeDamage((world, target, dmg, o) => {
         e.shieldRebootTick = world.tick + DEFENSES.shieldRebootSec * 20;
         e.fx.shAcc = 0;
         vox(world, e.owner, 'Shield down.', 5);
-        emit(world, { t: 'fx', id: 'shield_break', x: e.x, y: e.y, r: Math.round(isqrt(b.r2)), owner: e.owner });
+        emit(world, { t: 'fx', id: 'shield_break', x: e.x, y: e.y, r: r * SUB_PER_TILE, owner: e.owner });
       }
     } else {
       const take = Math.min(e.fx.aegisHp as number, dmg);
@@ -730,12 +699,13 @@ onBeforeDamage((world, target, dmg, o) => {
       if (e.fx.aegisHp <= 0) {
         e.fx.aegisReboot = world.tick + COMBAT.aegisRebootSec * 20;
         e.fx.aegisAcc = 0;
-        emit(world, { t: 'fx', id: 'shield_break', x: e.x, y: e.y, r: Math.round(isqrt(b.r2)), owner: e.owner });
+        emit(world, { t: 'fx', id: 'shield_break', x: e.x, y: e.y, r: r * SUB_PER_TILE, owner: e.owner });
       }
     }
     if ((e.fx.shieldFxTick ?? -1) !== world.tick) {
       e.fx.shieldFxTick = world.tick;
-      emit(world, { t: 'fx', id: 'shield_hit', x: target.x, y: target.y, owner: e.owner });
+      const at = o.at ?? target;
+      emit(world, { t: 'fx', id: 'shield_hit', x: at.x, y: at.y, owner: e.owner });
     }
     if (dmg <= 0) return 0;
   }
@@ -777,9 +747,11 @@ function advance(world: World, pr: Projectile): boolean {
     pr.y = pr.sy + Math.trunc(((pr.ty - pr.sy) * done) / pr.totalTicks);
     return false;
   }
+  let after: Entity | null = null;
   if (pr.target) {
     const t = getEntity(world, pr.target);
     if (t && t.hp > 0 && isDamageable(t)) {
+      after = t;
       if (t.kind === 'unit') {
         pr.tx = t.x;
         pr.ty = t.y;
@@ -789,9 +761,12 @@ function advance(world: World, pr: Projectile): boolean {
   const dx = pr.tx - pr.x;
   const dy = pr.ty - pr.y;
   const d = isqrt(dx * dx + dy * dy);
-  const lands = d <= pr.speed || pr.ttl <= 0;
-  const nx = lands ? pr.tx : pr.x + Math.trunc((dx * pr.speed) / d);
-  const ny = lands ? pr.ty : pr.y + Math.trunc((dy * pr.speed) / d);
+  // The shield over what it is after is in its way.
+  const glass = after && strikeAt(world, pr.owner, pr, after);
+  const at = glass && dist2(pr.x, pr.y, glass.x, glass.y) <= pr.speed * pr.speed ? glass : null;
+  const lands = !!at || d <= pr.speed || pr.ttl <= 0;
+  const nx = at ? at.x : lands ? pr.tx : pr.x + Math.trunc((dx * pr.speed) / d);
+  const ny = at ? at.y : lands ? pr.ty : pr.y + Math.trunc((dy * pr.speed) / d);
   const stop = pr.high ? null : beamCrossing(world, pr.owner, pr.x, pr.y, nx, ny, !lands);
   if (stop) {
     swallowed(world, stop);
@@ -799,12 +774,14 @@ function advance(world: World, pr: Projectile): boolean {
   }
   pr.x = nx;
   pr.y = ny;
-  if (lands) land(world, pr);
+  if (lands) land(world, pr, at);
   return lands;
 }
 
-function land(world: World, pr: Projectile): void {
+/** It bursts: at the point it was aimed at, or `at` a shield on the way there. */
+function land(world: World, pr: Projectile, at: { x: number; y: number } | null = null): void {
   const h = hitOfProjectile(pr);
+  if (at) h.at = at;
   let target: Entity | null = null;
   if (pr.target) {
     const t = getEntity(world, pr.target);
@@ -817,12 +794,11 @@ function land(world: World, pr: Projectile): void {
     }
   }
   impact(world, h, target, pr.tx, pr.ty);
-  if (!h.splash) emit(world, { t: 'fx', id: 'impact', x: pr.tx, y: pr.ty, owner: pr.owner });
+  if (!h.splash) emit(world, { t: 'fx', id: 'impact', x: at?.x ?? pr.tx, y: at?.y ?? pr.ty, owner: pr.owner });
 }
 
 // ------------------------------------------------------------------------------------------ system
 export function combat(world: World): void {
-  world.cache.bubbles = undefined;
   statusTick(world);
   for (const s of world.structures.values()) {
     if (s.state !== 'active' || s.hp <= 0) continue;

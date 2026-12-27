@@ -749,6 +749,35 @@ describe('a selected Energy Barrier emitter (D-CLIENT-42)', () => {
   });
 });
 
+describe('a selected Shield Projector (D-CLIENT-61)', () => {
+  it('says how strong its shield is, when a broken one is back, or that it has no power', () => {
+    const f = open('desktop', 1280, 720, 1);
+    const says = (o: Partial<StructureView>) => {
+      let tick = 0;
+      push(f, (v) => {
+        tick = v.tick;
+        v.structures.push(struct(80, 0, 'shield_projector', 30, 30, 3, 3, { hp: 2250, maxHp: 2250, ...o, ...(o.shield! < 0 ? { shield: o.shield! - v.tick } : null) }));
+      });
+      expect(tick).toBeGreaterThan(0);
+      f.client.intents.emit({ t: 'Select', id: 80 });
+      f.frame();
+      const info = f.hud['desktop']!.selection['info'];
+      return [info.text.replace(/^HP [\d,/]+ */, ''), info['segs']!.at(-1)!.color, entitySpec(f.hud.ctx, f.client.structures.get(80)!, false).lines!.map((l) => l.text).filter((t) => t.includes('SHIELD')).join()];
+    };
+    const mine = SF.OWN;
+    expect(says({ shield: 2310, flags: mine | SF.SHIELD })).toEqual(['SHIELD 2,310', INK.info, 'SHIELD 2,310/2,500: TAKES ENEMY FIRE WITHIN 7 TILES']);
+    expect(says({ shield: -159, flags: mine })).toEqual(['SHIELD BACK 0:08', INK.warn, 'SHIELD BROKEN: BACK IN 0:08']);
+    for (const shield of [2500, 0]) expect(says({ shield, flags: mine })).toEqual(['SHIELD DOWN', INK.warn, 'SHIELD DOWN: NO POWER']);
+    expect(says({ shield: 2500, flags: mine, state: 'building', progress: 400 })).toEqual(['BUILDING 40%', INK.info, '']);
+    expect(says({ shield: 0, def: 'spark', flags: mine })).toEqual(['HP 2,250/2,250', INK.text, ''].map((x, i) => (i ? x : '')));
+    // Of an enemy's as well, and before anything else: a weak Grid mends it more slowly, but it holds.
+    expect(says({ shield: 40, owner: 1, flags: SF.HOSTILE | SF.SHIELD })[0]).toBe('SHIELD 40');
+    expect(says({ shield: 1200, flags: mine | SF.SHIELD | SF.LOW_POWER })[0]).toBe('SHIELD 1,200');
+    expect(says({ shield: 1200, flags: mine | SF.LOW_POWER | SF.ISOLATED })[0]).toBe('SHIELD DOWN');
+    expect(says({ shield: 0, def: 'spark', flags: mine | SF.LOW_POWER })[0]).toBe('LOW POWER');
+  });
+});
+
 describe('Mass Drivers and outposts (D-CLIENT-43)', () => {
   const driver = (id: number, tx: number, o: Partial<StructureView> = {}) => struct(id, 0, 'mass_driver', tx, 20, 3, 3, { hp: 900, maxHp: 900, ...o });
   const away = { gridId: 80, flags: SF.OWN | SF.ISOLATED };

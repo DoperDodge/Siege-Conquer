@@ -650,7 +650,7 @@ export class SelectionPanel {
       else if (st.state === 'selling') info = [{ text: 'SELLING', color: INK.warn }];
       else if (st.state === 'packed') add(flags & SF.FLYING ? 'IN FLIGHT' : 'PACKED', INK.info);
       else if (own && flags & SF.OFF) add('OFF', INK.dim);
-      else if (own && flags & SF.LOW_POWER) add('LOW POWER', INK.warn);
+      else if (own && flags & SF.LOW_POWER && !note?.first) add('LOW POWER', INK.warn);
       else if (note) add(note.text, note.color);
       else if (own && cutOff(st)) add('ISOLATED', INK.warn);
       if (own && flags & SF.STALLED) add('STALLED', INK.bad);

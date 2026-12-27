@@ -32,6 +32,8 @@ export interface DamageOpts {
   environment?: boolean;
   /** Where it comes from: a front shield covers one side only. Without it, from nowhere a shield would be in the way. */
   from?: { x: number; y: number };
+  /** Where a shield that takes it is struck (default: at the target). */
+  at?: { x: number; y: number };
 }
 
 export type DamageHook = (world: World, target: Entity, amount: number, o: DamageOpts) => number;
@@ -170,7 +172,7 @@ export function damageArea(world: World, x: number, y: number, radius: number, a
   let total = 0;
   const r2 = radius * radius;
   const edge = o.edgePct ?? 100;
-  const opts: DamageOpts = { type: o.type, attackerId: o.attackerId, attackerOwner: o.attackerOwner, multPct: o.multPct, splash: true, trueDamage: o.trueDamage, environment: o.environment };
+  const opts: DamageOpts = { type: o.type, attackerId: o.attackerId, attackerOwner: o.attackerOwner, multPct: o.multPct, splash: true, trueDamage: o.trueDamage, environment: o.environment, at: o.at };
   const center = { x, y };
   const hit = (e: Entity, d2: number) => {
     if (e.id === o.excludeId || e.hp <= 0) return;

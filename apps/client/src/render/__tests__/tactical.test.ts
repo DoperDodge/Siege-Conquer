@@ -201,6 +201,28 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     expect(marks.at(cx, cy)).toBe(f.rc.ramp(0).indices[2]);
   });
 
+  it('a ring of light round what a shield covers, and a dotted one where one being placed will reach (D-CLIENT-61)', () => {
+    const f = open();
+    /** The pixels of a ring of 7 tiles round (31.5, 31.5): it is all there is in this colour. */
+    const ring = () => {
+      const { k, marks, px, py } = f.look();
+      const n = marks.count(P.skyLight);
+      if (!n) return 0;
+      const b = marks.box(P.skyLight)!;
+      for (const [is, at] of [[b.x0, px(24.5)], [b.x1, px(38.5)], [b.y0, py(24.5)], [b.y1, py(38.5)]]) expect(Math.abs(is - at)).toBeLessThanOrEqual(k / 4);
+      expect(marks.within(px(27), py(27), px(36), py(36), [P.skyLight])).toBe(0);
+      return n;
+    };
+    expect(ring()).toBe(0);
+    f.push((v) => (v.you.shields = [{ id: 80, owner: 1, x: 31.5 * 4096, y: 31.5 * 4096, r: 7, left: 60 }]));
+    const full = ring();
+    expect(full).toBeGreaterThan(100);
+    f.push((v) => (v.you.shields = []));
+    f.st.placement = { defId: 'shield_projector', rot: 0, lineStart: null, confirm: false, diagonal: false, ghosts: [], linePreview: [], preview: { def: 'shield_projector', tx: 30, ty: 30, w: 3, h: 3, rot: 0, tiles: new Uint8Array(9), ok: true, grid: true, reason: null } };
+    expect(ring() / full).toBeGreaterThan(0.4);
+    expect(ring() / full).toBeLessThan(0.6);
+  });
+
   it('rings are as thick as the outlines: a fresh Locator ping is solid, an old one dotted', () => {
     const f = open();
     const ping = (age: number) =>

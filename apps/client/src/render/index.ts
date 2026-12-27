@@ -5,7 +5,7 @@
 //      (viewX, viewY), the camera rounded to whole native pixels (§19.1 rule 3);
 //   2. the world container (offset by −viewX, −viewY) is rendered into the world target: chunked tile layer
 //      (chunks.ts), decals, y-sorted ground entities, aircraft shadows, aircraft / commanders (entities.ts, plus
-//      the benchmark scene), ropes and mines (gadgets.ts), effects (effects.ts);
+//      the benchmark scene), shield bubbles (shield.ts), ropes and mines (gadgets.ts), effects (effects.ts);
 //   3. the fog pass (fog.ts) copies it into the final target through the dithered fog / palette-LUT shader;
 //   4. smoke clouds (gadgets.ts), whatever flies over them and the overlays (overlays.ts) are drawn on top of the final
 //      target, unaffected by fog;
@@ -43,6 +43,7 @@ import { Garrisons } from './garrison';
 import { LandingFx, coreVision, landingFog } from './landing';
 import { OrbitView } from './orbit';
 import { OverlayLayer } from './overlays';
+import { Shields } from './shield';
 import { DitherCache, FrameCache, Swatches } from './sprites';
 import { TacticalView } from './tactical';
 import { computeView, createViewGeom, nativeSizeOf, screenToWorld, visibleWorldRect, worldToScreen, type ViewGeom } from './view';
@@ -116,6 +117,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
   const chunks = new ChunkLayer(pixi, frames, dither);
   const entities = new EntityLayers();
   const effects = new EffectsLayer(st.layout !== 'desktop' || st.settings.batterySaver);
+  const shields = new Shields();
   const gadgets = new Gadgets();
   const overlays = new OverlayLayer();
   const tactical = new TacticalView();
@@ -129,7 +131,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
 
   // Offscreen roots (never on the stage): world → world target, fog → final target, overlays → final target.
   const worldRoot = new Container();
-  worldRoot.addChild(chunks.layer.container, effects.decals.container, entities.ground.container, entities.shadows.container, entities.air.container, gadgets.layer.container, effects.layer.container);
+  worldRoot.addChild(chunks.layer.container, effects.decals.container, entities.ground.container, entities.shadows.container, entities.air.container, shields.layer.container, gadgets.layer.container, effects.layer.container);
   const fogRoot = new Container();
   fogRoot.addChild(fog.mesh);
   const overlayRoot = new Container();
@@ -206,6 +208,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
     worldRoot.position.set(-geom.viewX, -geom.viewY);
     chunks.draw(info, geom.viewX, geom.viewY, geom.viewX + geom.rtW, geom.viewY + geom.rtH);
     entities.draw(ctx, st.bench > 0 ? bench : null);
+    shields.draw(ctx);
     gadgets.draw(ctx);
     effects.draw(ctx, entities.beams, entities.beamCount);
     // The benchmark scene is a renderer stress test: its sprites orbit the whole view, so the fog pass runs (same
@@ -264,6 +267,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         veils.reset();
         brmarks.reset();
         aim.reset();
+        shields.reset();
         gadgets.reset();
         effects.reset();
         ctx.fx.reset();
@@ -302,7 +306,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
         drawPixelZoom();
         drawn = entities.drawn;
       }
-      stats.sprites = orbitView ? orbit.count : geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + gadgets.count + effects.spriteCount + overlays.count + veils.count + brmarks.count + aim.count + landing.count + 1;
+      stats.sprites = orbitView ? orbit.count : geom.tactical ? tactical.count : chunks.layer.count + entities.spriteCount + shields.count + gadgets.count + effects.spriteCount + overlays.count + veils.count + brmarks.count + aim.count + landing.count + 1;
       stats.chunksBuilt = chunks.built;
       stats.chunksCached = chunks.cached;
       stats.drawnEntities = drawn;
@@ -333,6 +337,7 @@ export function createRenderer(app: Application, client: GameClient): Renderer {
       stageRoot.removeFromParent();
       chunks.destroy();
       entities.destroy();
+      shields.destroy();
       gadgets.destroy();
       effects.destroy();
       overlays.destroy();

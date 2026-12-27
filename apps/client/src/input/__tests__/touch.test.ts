@@ -790,6 +790,21 @@ describe('a tap on something of your own sends the selected in, if there is room
     expect(base('phone', { aboard: 8 }).on([RIFLE_A], AT_LIFTER).out).toEqual([['Select', LIFTER, true]]);
   });
 
+  it('on a phone that isn’t: whoever a tap has selected goes in as well', () => {
+    const at = (o: Parameters<typeof base>[1] = {}) => {
+      const t = base('phone', o);
+      t.client.intents.emit({ t: 'SetMode', mode: 'normal' });
+      return t;
+    };
+    const t = at();
+    expect(t.on([RIFLE_A], AT_LIFTER)).toEqual({ out: [['Command', LIFTER]], sent: ['enter'] });
+    expect(t.on([RIFLE_A, TANK], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['enter'] });
+    for (const sel of [[], [TANK], [COMMANDER], [LIFTER]]) expect(t.on(sel, AT_LIFTER)).toEqual({ out: [['Select', LIFTER, undefined]], sent: [] });
+    expect(at({ aboard: 8 }).on([RIFLE_A], AT_LIFTER).out).toEqual([['Select', LIFTER, undefined]]);
+    // An ally's too, and one that is nobody's.
+    expect(at({ owner: -1 }).on([RIFLE_A], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['enter'] });
+  });
+
   it('one that is nobody’s is yours as long as your men are in it, and a target while an enemy’s are', () => {
     expect(base('tablet', { owner: -1, holder: 0, men: 2 }).on([], AT_KEEP).out).toEqual([['Select', KEEP, false]]);
     expect(base('tablet', { owner: -1, holder: 0, men: 2 }).on([TANK], AT_KEEP).out).toEqual([['Select', KEEP, false]]);

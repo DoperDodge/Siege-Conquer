@@ -150,7 +150,7 @@ export function view(tick: number): ViewSnapshot {
     power: { gen: 100_000, demand: 50_000, stored: 0, cap: 0, satisfaction: 1000 }, supply: { used: 4, cap: 20 }, harvesters: 0,
     coreTier: 1, coreId: 50, coreUpgrade: null, commanderId: 1, commanderRespawnTick: -1, commanderDeaths: 0,
     abilities: { boost: 0, flare: 100, signature: 0, payload: 0 }, signature: 'x', cmdr: { assist: true, priority: 0, mineTile: -1 },
-    abilityReady: {}, contraband: [], clouds: [], channel: null,
+    abilityReady: {}, contraband: [], clouds: [], shields: [], channel: null,
     queues: [{ cat: 'infantry', paused: false, items: [], producers: [60], primary: 0, maintain: null }],
     buildables: [b('barracks', 'structure', 'CMD'), b('refinery', 'structure', 'CMD', { enabled: false, reason: 'Requires Core' }), b('rifleman', 'unit', 'INF')],
     buildableVersion: 1, buildable: new Uint8Array(n).fill(1), severed: null, upgrades: [], rebuildGhosts: [], controlGroups: [], primary: {},

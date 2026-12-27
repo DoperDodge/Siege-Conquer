@@ -30,13 +30,14 @@ import { isMined } from '../sim/factions/contraband';
 import type { LobbySettings } from '../sim/settings';
 import { allGrids, mainGridPower } from '../sim/grid';
 import { canAct, hasStatus } from '../sim/status';
+import { bubbleLeft, bubbles, bubbleUp } from '../sim/shields';
 import { missingRequirement } from '../sim/tech';
 import type { CargoId, MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
 import type { TargetPriority } from '../sim/targeting';
 import { canSee, shownVeils, teamFogStates, tileVisible } from '../sim/visibility';
 import { inDisc } from '../sim/vision/los';
-import { isStealthed } from '../sim/vision/query';
+import { isStealthed, structureHidden } from '../sim/vision/query';
 import { locatorOf, locatorPaused } from '../sim/royale/locator';
 import { exileChannelProgress, salvageProgress } from '../sim/royale/exile';
 import { relaunchStageTicks } from '../sim/royale/relaunch';
@@ -50,7 +51,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 25;
+export const VIEW_VERSION = 26;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -273,7 +274,7 @@ export interface StructureView {
   flags: number;
   /** Current target entity id, if visible to the viewer (0 = none). */
   target: number;
-  /** Shield HP (0 = none / down). */
+  /** HP of the shield it makes (0: none); of one that has broken −(the tick from which on it mends). `SF.SHIELD`: it is up. */
   shield: number;
   /** Capture progress 0..1000 (0 = none). */
   capture: number;
@@ -510,6 +511,8 @@ export interface PrivateState {
   beams: BeamView[];
   /** Smoke that blocks sight (§12.3), if your team sees any of it: centre in sub-units, radius in tiles, until which tick. */
   clouds: { x: number; y: number; r: number; until: number }[];
+  /** Shield bubbles that are up (§10.2, §10.3): your side's, and others of which your team sees any tile. */
+  shields: ShieldView[];
   /** What your isolated Grids hold (§8.5.3); empty ones aren't listed. */
   outposts: OutpostView[];
   superweapon: { id: number; readyTick: number; charge: number } | null;
@@ -558,6 +561,19 @@ export interface BeamView {
   since: number;
 }
 export const BEAM_FRESH_TICKS = 20;
+
+/** A shield bubble that is up (§10.2 Shield Projector, §10.3 Aegis Drone). */
+export interface ShieldView {
+  /** What makes it: a building or a unit, which the viewer may not see. */
+  id: number;
+  owner: number;
+  /** Its middle in sub-units, its radius in tiles. */
+  x: number;
+  y: number;
+  r: number;
+  /** How much of it is left: 5..100 percent, in steps of 5. */
+  left: number;
+}
 
 export interface OutpostView {
   gridId: number;
@@ -1059,7 +1075,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   if (s.repairing) flags |= SF.REPAIRING;
   if (s.targetId) flags |= SF.ACTIVE;
   if (s.derelict) flags |= SF.DERELICT;
-  if (s.shieldHp > 0 && structureDef(s.def).shield) flags |= SF.SHIELD;
+  if (bubbleUp(world, s)) flags |= SF.SHIELD;
   if (s.capture) flags |= SF.CAPTURING;
   if (tick - s.lastDamagedTick < 10) flags |= SF.HIT;
   if (s.def === 'core' && s.owner >= 0 && world.players[s.owner].coreUpgrade) flags |= SF.UPGRADING;
@@ -1114,7 +1130,7 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
     maxHp: s.maxHp,
     flags,
     target: s.targetId && visible.has(s.targetId) ? s.targetId : 0,
-    shield: s.shieldHp,
+    shield: s.shieldRebootTick > tick ? -s.shieldRebootTick : s.shieldHp,
     capture: s.capture && s.capture.total > 0 ? Math.floor((s.capture.progress * 1000) / s.capture.total) : 0,
     site: s.site ? s.site.type : null,
     holder: s.owner < 0 ? holder : -1,
@@ -1435,6 +1451,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
     veils: shownVeils(world, p.team),
     beams: shownBeams(world, state.scratch),
     clouds: shownClouds(world, state.scratch),
+    shields: shownShields(world, p.team, state.scratch, revealed(world)),
     outposts: outposts(world, p.id),
     superweapon: p.superweapon ? { id: p.superweapon.id, readyTick: p.superweapon.readyTick, charge: p.superweapon.charge } : null,
     relaunch: p.relaunch ? { stage: p.relaunch.stage, untilTick: p.relaunch.untilTick, ticks: relaunchStageTicks(p.relaunch.stage, p.relaunch.emergency), tx: p.relaunch.tx, ty: p.relaunch.ty } : null,
@@ -1535,20 +1552,35 @@ function shownBeams(world: World, fog: Uint8Array): BeamView[] {
   return out;
 }
 
+/** Does the viewer see a tile of a disc of radius `r` tiles round the tile (x, y) (sub-units) lies on? */
+function discSeen(world: World, fog: Uint8Array, cx: number, cy: number, r: number): boolean {
+  const W = world.map.width;
+  const tx = Math.floor(cx / SUB_PER_TILE);
+  const ty = Math.floor(cy / SUB_PER_TILE);
+  for (let y = Math.max(0, ty - r); y <= Math.min(world.map.height - 1, ty + r); y++) {
+    for (let x = Math.max(0, tx - r); x <= Math.min(W - 1, tx + r); x++) {
+      if (fog[y * W + x] === FOG_VISIBLE && inDisc(x - tx, y - ty, r)) return true;
+    }
+  }
+  return false;
+}
+
 /** The smoke clouds the viewer sees at least one tile of. */
 function shownClouds(world: World, fog: Uint8Array): PrivateState['clouds'] {
-  const W = world.map.width;
   const out: PrivateState['clouds'] = [];
-  for (const c of world.losSmoke ?? []) {
-    const tx = Math.floor(c.x / SUB_PER_TILE);
-    const ty = Math.floor(c.y / SUB_PER_TILE);
-    let seen = false;
-    for (let y = Math.max(0, ty - c.r); y <= Math.min(world.map.height - 1, ty + c.r) && !seen; y++) {
-      for (let x = Math.max(0, tx - c.r); x <= Math.min(W - 1, tx + c.r) && !seen; x++) {
-        seen = fog[y * W + x] === FOG_VISIBLE && inDisc(x - tx, y - ty, c.r);
-      }
-    }
-    if (seen) out.push({ x: c.x, y: c.y, r: c.r, until: c.untilTick });
+  for (const c of world.losSmoke ?? []) if (discSeen(world, fog, c.x, c.y, c.r)) out.push({ x: c.x, y: c.y, r: c.r, until: c.untilTick });
+  return out;
+}
+
+/** A bubble glows out of the fog as soon as a tile under it is in view, unless what makes it is hidden (D-NET-36). */
+function shownShields(world: World, team: number, fog: Uint8Array, over: boolean): ShieldView[] {
+  const out: ShieldView[] = [];
+  for (const b of bubbles(world)) {
+    const e = b.e;
+    if (!bubbleUp(world, e)) continue;
+    const hidden = e.kind === 'unit' ? isStealthed(world, e) : structureHidden(world, e);
+    if (!over && b.team !== team && (hidden || !discSeen(world, fog, e.x, e.y, b.r))) continue;
+    out.push({ id: e.id, owner: e.owner, x: e.x, y: e.y, r: b.r, left: bubbleLeft(b) });
   }
   return out;
 }

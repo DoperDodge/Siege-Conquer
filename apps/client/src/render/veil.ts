@@ -122,8 +122,8 @@ export interface Shard {
   size: number;
 }
 
-/** Shard `i` of a shattering veil, `ms` after weapons free: its offset from the outline point (ox, oy) it broke off. */
-export function shardAt(i: number, ox: number, oy: number, ms: number, ramp: RampDef, out: Shard): Shard {
+/** Shard `i` of a veil (or a shield, shield.ts) `ms` after it broke: its offset from the outline point (ox, oy) it broke off. */
+export function shardAt(i: number, ox: number, oy: number, ms: number, ramp: Pick<RampDef, 'indices'>, out: Shard): Shard {
   const h = tileHash(i, 9, 5);
   const life = 350 + (h & 511) + ((h >>> 9) & 127);
   if (ms < 0 || ms >= Math.min(life, SHATTER_MS)) {

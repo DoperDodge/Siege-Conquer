@@ -5,6 +5,7 @@
 //  - tap an enemy → Command on it (nothing selected: the commander's priority target);
 //  - tap ore → Command there (the commander mines it); with Settings.doubleTapToMine only a double tap;
 //  - tap an own unit/structure → Select (compact command card / structure panel); empty ground → deselect;
+//  - with soldiers selected, tap a transport or garrison that has room for one of them → they get in;
 //  - long-press empty ground → ManualFire toward the finger while held (null on release);
 //  - long-press a factory → select it, show its info card and arm its rally point: the next tap on
 //    the map sets it (§17.4 Troops; scheme.ts);
@@ -49,7 +50,8 @@ export class PhoneScheme extends TouchScheme {
       }
       return emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue });
     }
-    // Normal mode: the commander.
+    // Normal mode: the commander, unless a tap has just selected somebody who can get in there.
+    if (id && takesSelected(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue });
     if (id && relationOf(client, id) === 'own') return emit({ t: 'Select', id });
     if (id && isHostile(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue });
     if (isOreAt(client, wx, wy) && (count === 2 || !st.settings.doubleTapToMine)) return emit({ t: 'Command', x: wx, y: wy, queue });
