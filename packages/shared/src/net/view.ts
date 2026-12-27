@@ -1170,6 +1170,8 @@ export function filterEvents(world: World, pid: number, team: number, events: Si
   const over = revealed(world);
   const to = reader === pid || world.players[pid].alive ? pid : NEUTRAL;
   for (const e of events) {
+    // What happens to something hidden is its own side's secret.
+    if ((e.t === 'fx' || e.t === 'sound') && e.own && !over && world.players[e.owner ?? NEUTRAL]?.team !== team) continue;
     switch (e.t) {
       case 'vox':
       case 'alert':

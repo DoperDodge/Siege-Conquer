@@ -61,7 +61,7 @@ export const BULWARK: FactionContent = {
           id: 'field_mine', hotkeySlot: 'C', cooldownSec: 30, charges: 2, targeting: 'point', range: 2,
           params: { structure: 'landmine', count: 1 },
           name: 'Landmine', desc: 'Buries a mine that is live a second later. It carries 2 and has a new one every 30 s. You pay for the mines.',
-          brief: 'Live after a second',
+          brief: 'Live after a second', quiet: true,
         },
       ],
       desc: 'Walls, traps and mines wherever you need them. Its charges do three times the damage to walls and gates.',

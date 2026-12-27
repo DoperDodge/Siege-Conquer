@@ -19,6 +19,7 @@ import { healBase, repairPct } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, hasAll, LACK_VOX, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
+import { structureStealthed } from '../vision/query';
 import { addStructure, areEnemies, emit, indexPlan, markStructuresChanged, removeStructure, setStructureState, spawnUnit, structureMaxHp, teamOf, unitMaxHp, unitSpeed, vox } from '../world';
 import { defineCommand } from './apply';
 import { structureExit } from './production';
@@ -186,7 +187,7 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
     setStructureState(world, s, 'building');
     s.hp = Math.max(1, hpAtProgress(s.maxHp, 0));
     for (const u of men) stepAside(world, u);
-    emit(world, { t: 'sound', id: 'build_start', x: s.x, y: s.y });
+    noteWork(world, s, 'sound', 'build_start');
   }
   s.spentCash += pay.cash;
   for (const [k, v] of Object.entries(pay.mats)) s.spentMat[k as MaterialId] = (s.spentMat[k as MaterialId] ?? 0) + (v as number);
@@ -198,6 +199,12 @@ export function progressStructure(world: World, s: Structure, speedPct: number):
   return true;
 }
 
+/** Work on a building can be seen or heard where it stands; on a hidden one (a mine, §10.1) only its own side notices it. */
+export function noteWork(world: World, s: Structure, t: 'fx' | 'sound', id: string): void {
+  const e = { id, x: s.x, y: s.y, owner: s.owner, ...(structureStealthed(s) ? { own: true } : {}) };
+  emit(world, t === 'fx' ? { t, ...e, r: Math.max(s.w, s.h) } : { t, ...e });
+}
+
 /** Finish a structure: it becomes active, VOX, Refinery's free Harvester, node auto-links (§7.4, §8.3, §8.5). */
 function completeStructure(world: World, s: Structure): void {
   setStructureState(world, s, 'active');
@@ -207,8 +214,8 @@ function completeStructure(world: World, s: Structure): void {
   if (s.owner < 0) return;
   const p = world.players[s.owner];
   vox(world, s.owner, 'Construction complete.', 2);
-  emit(world, { t: 'fx', id: 'build_done', x: s.x, y: s.y, owner: s.owner, r: Math.max(s.w, s.h) });
-  emit(world, { t: 'sound', id: 'build_done', x: s.x, y: s.y });
+  noteWork(world, s, 'fx', 'build_done');
+  noteWork(world, s, 'sound', 'build_done');
   if (d.buildArea) vox(world, s.owner, 'Core Tower online.', 2);
   if (structureRole(s.def) === 'refinery' && p.harvesters < ECON.harvesterCap && !s.fx.freeHarvester) {
     s.fx.freeHarvester = 1;
@@ -341,7 +348,7 @@ export function startSell(world: World, s: Structure): boolean {
   setStructureState(world, s, 'selling');
   s.fx.sellTick = world.tick + Math.round(BUILD.sellSec * 20);
   s.repairing = false;
-  emit(world, { t: 'sound', id: 'sell', x: s.x, y: s.y });
+  noteWork(world, s, 'sound', 'sell');
   return true;
 }
 
@@ -351,7 +358,7 @@ function finishSell(world: World, s: Structure): void {
     addCash(world, p, Math.floor(s.spentCash * BUILD.sellCashRefund), 'sell');
     for (const [k, v] of Object.entries(s.spentMat)) addMaterial(world, p, k as MaterialId, Math.floor((v as number) * BUILD.sellMaterialRefund), 'sell');
   }
-  emit(world, { t: 'fx', id: 'sold', x: s.x, y: s.y, owner: s.owner, r: Math.max(s.w, s.h) });
+  noteWork(world, s, 'fx', 'sold');
   removeStructure(world, s);
 }
 

@@ -485,8 +485,9 @@ export interface Pickup {
 // ------------------------------------------------------------------------------------------ Events (§21.5)
 export type SimEvent =
   | { t: 'vox'; to: number; line: string; args?: string[] }
-  | { t: 'sound'; id: string; x: number; y: number; big?: boolean }
-  | { t: 'fx'; id: string; x: number; y: number; x2?: number; y2?: number; owner?: number; r?: number }
+  /** `own`: only its owner's side notices it, because it happens to something hidden (a mine, §10.1). */
+  | { t: 'sound'; id: string; x: number; y: number; big?: boolean; owner?: number; own?: boolean }
+  | { t: 'fx'; id: string; x: number; y: number; x2?: number; y2?: number; owner?: number; r?: number; own?: boolean }
   | { t: 'kill'; killer: number; victim: number; what: string; big?: boolean }
   | { t: 'alert'; to: number; kind: string; x: number; y: number }
   | { t: 'banner'; to: number; text: string; sub?: string }

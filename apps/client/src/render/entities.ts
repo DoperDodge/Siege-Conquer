@@ -7,7 +7,7 @@
 //    holds a building stands on it (§11.9, garrison.ts), and gives one that is nobody's the colours of its side.
 //    A Core unfolds where it comes down (§4.4 landing, §13.8 Relaunch touchdown, §13.5 reboot); one in flight is off
 //    the ground and not drawn here (landing.ts draws its pod). One going up (§13.4) stands as a wreck until its
-//    fireball has it (blast.ts).
+//    fireball has it (blast.ts). What an ability puts up in the field comes up out of the ground (rising.ts).
 //  - Ghosts (§12.4): last-known enemy structures under fog, drawn Bayer-thinned (stale ones thinner) so they never
 //    read as live; the fog pass then darkens them like the ground they stand on.
 //  - Units: body sheet with direction from the 16-way facing (8-way sheets fold it), walk/idle/shoot or move/hover/
@@ -32,6 +32,7 @@ import { BarrierBeams } from './barriers';
 import { CORE_CHARGE_MS, CORE_FLASH_MS, wreckCoverage } from './blast';
 import type { RenderCtx } from './context';
 import { cloudDisc } from './gadgets';
+import { Rising } from './rising';
 import { SortedDraw, SpriteLayer } from './sprites';
 
 /** Bayer coverage (0..16) for plans, ghosts and stealthed units. */
@@ -102,6 +103,7 @@ export class EntityLayers {
   private readonly tpos = { x: 0, y: 0 };
   private readonly choice = createAnimChoice();
   private readonly barriers = new BarrierBeams();
+  private readonly rising = new Rising();
   readonly beams: Beam[] = [];
   beamCount = 0;
   /** Entities drawn this frame (stats). */
@@ -119,6 +121,7 @@ export class EntityLayers {
     this.unfolds.clear();
     this.setUps.clear();
     this.barriers.reset();
+    this.rising.reset();
   }
 
   private beam(x0: number, y0: number, x1: number, y1: number, color: number, mining: boolean): void {
@@ -182,11 +185,15 @@ export class EntityLayers {
     this.high.end();
   }
 
-  /** Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold, beams go out. */
+  /**
+   * Every frame, whatever the view shows: Cores that came down (Relaunch) or rebooted (Exile) start to unfold, field works to
+   * come up out of the ground, beams go out.
+   */
   track(ctx: RenderCtx): void {
     const v = ctx.client.view;
     if (!v) return;
     this.barriers.track(ctx);
+    this.rising.track(ctx);
     this.trackSetUps(ctx, v);
     for (const ev of ctx.client.frameEvents) {
       if (ev.t !== 'fx' || (ev.id !== 'core_land' && ev.id !== 'core_reboot')) continue;
@@ -265,7 +272,9 @@ export class EntityLayers {
         const fi = ch.animate ? loopFrame(n, a.fps, now, phaseOf(s.id)) : ch.frame;
         const f = plan ? dither.frame(key, 'idle', 0, 0, ramp, PLAN_COVERAGE) : frames.get(key, ch.anim, 0, fi, ramp);
         const sortY = y + h - 1;
-        if (f) this.groundList.frame(f, x, y, sortY);
+        const sunk = this.rising.sunk(s.id, now, a.overhang[rot]);
+        if (f && sunk) this.groundList.add(this.rising.cut(f, sunk), x - f.ax, y - f.ay + sunk, 1, 1, sortY);
+        else if (f) this.groundList.frame(f, x, y, sortY);
         if (a.barrel && s.state === 'active') {
           let dir = this.barrelDir.get(s.id) ?? 4;
           if (s.target && this.entityPos(ctx, s.target, this.tpos)) {

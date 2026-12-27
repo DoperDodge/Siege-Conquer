@@ -3,9 +3,10 @@ import '@fallpoint/shared';
 import { allUnitDefs, weaponById } from '@fallpoint/shared';
 import { MASTER_COUNT, P, TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { UF, type ViewEvent } from '@fallpoint/shared/net/index';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { HARVESTER } from '../../input/__tests__/helpers';
 import {
+  CACHE_SHAKE,
   CORE_BLAST_SHAKE,
   CRATER_R,
   EffectsLayer,
@@ -218,6 +219,41 @@ describe('battle-royale waves', () => {
       expect(Number.isInteger(r)).toBe(true);
       expect(r).toBeGreaterThanOrEqual(last);
       last = r;
+    }
+  });
+});
+
+describe('field works (§9.1, §15.6)', () => {
+  const lib = artFor([], true);
+  afterAll(() => lib.destroy());
+  /** 100 ms after that happened on the corner of tile (20, 20). */
+  const after = (id: string) => {
+    const f = renderSetup(lib);
+    const e = new EffectsLayer();
+    f.push((v) => void (v.events = [fx(id, 20, 20, 0)]));
+    e.draw(f.rc, [], 0);
+    f.frame(100);
+    e.draw(f.rc, [], 0);
+    const p = paint(e.layer.container);
+    e.destroy();
+    return { p, shake: f.st.shake };
+  };
+
+  it('dust billows out from under something that comes up, and it isn’t the glitter of a finished building', () => {
+    const { p, shake } = after('field_work');
+    // To the left of the tile, to its right and in front of it.
+    for (const [x0, y0, x1, y1] of [[300, 304, 311, 344], [329, 304, 340, 344], [312, 329, 328, 344]]) expect(p.within(x0, y0, x1, y1)).toBeGreaterThan(3);
+    expect(p.within(300, 300, 340, 311)).toBe(0); // it flies low
+    expect(p.count()).toBe(p.within(290, 300, 350, 350, [P.sand, P.tan, P.mist]));
+    expect(shake).toBeNull();
+  });
+
+  it('the abilities that lay them add nothing to that, but a rampart shakes the ground', () => {
+    for (const id of ['field_wall', 'field_traps', 'field_mine', 'raise_rampart']) {
+      const { p, shake } = after(id);
+      expect(p.count(), id).toBe(0);
+      if (id === 'raise_rampart') expect(shake).toMatchObject(CACHE_SHAKE);
+      else expect(shake, id).toBeNull();
     }
   });
 });

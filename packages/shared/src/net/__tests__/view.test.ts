@@ -2,11 +2,13 @@
 import { describe, expect, it } from 'vitest';
 import '../../index';
 import { RELAUNCH, RELIC_EFFECTS } from '../../data/constants';
+import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
-import { PLAIN, benchCommander, placeUnit, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { PLAIN, benchCommander, placeUnit, rich, run, see, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
 import { beams } from '../../sim/beams';
 import { defaultSettings } from '../../sim/settings';
 import { Sim } from '../../sim/sim';
+import type { Command } from '../../sim/commands';
 import type { SimEvent, World } from '../../sim/types';
 import { spawnCache, spawnLoot } from '../../sim/pickups';
 import { placeBuilt } from '../../sim/systems/construction';
@@ -229,6 +231,72 @@ describe('buildView', () => {
     // Whoever watches the outpost learns that it fires, not at what.
     const out = events.find((e) => e.t === 'fx' && e.id === 'bundle_out');
     expect(out).toEqual({ t: 'fx', id: 'bundle_out', x: from.x, y: from.y, owner: 0 });
+  });
+
+  describe('work on buildings (§10.1, §12.5)', () => {
+    /** Player 0 works on something three tiles from player 1's eyes; player 2 is on player 0's side. */
+    const site = (factions = [PLAIN, PLAIN, PLAIN]) => {
+      const sim = testSim({ factions });
+      const w = sim.world;
+      w.players[2].team = 0;
+      weaponsFree(w);
+      rich(w);
+      const eye = spawnUnit(w, 'rifleman', 1, 0, 0);
+      eye.fx.scripted = true;
+      eye.hp = eye.maxHp = 50_000;
+      placeUnit(eye, 71, 62);
+      see(w);
+      /** What each of the three notices of it, on tiles x 66 to 70, until it is done. */
+      const during = (cmd: Command, done: () => boolean) => {
+        const told: string[][] = [[], [], []];
+        sim.command(0, cmd);
+        for (let i = 0; i < 400 && !(i && done()); i++) {
+          const events = sim.step();
+          for (const p of [0, 1, 2]) {
+            for (const e of filterEvents(w, p, w.players[p].team, events)) {
+              if ((e.t === 'fx' || e.t === 'sound') && Math.abs(e.x / SUB_PER_TILE - 68.5) < 2.5) told[p].push(`${e.t} ${e.id}`);
+            }
+          }
+        }
+        expect(done()).toBe(true);
+        return told;
+      };
+      return { w, during, all: (def: string) => [...w.structures.values()].filter((s) => s.def === def && s.owner === 0) };
+    };
+
+    it('a wall goes up and comes down before everybody’s eyes, a mine only before those of its own side', () => {
+      for (const [def, hidden] of [['copper_wall', false], ['landmine', true]] as const) {
+        const { during, all } = site();
+        const up = during({ t: 'plan_add', plans: [{ def, tx: 68, ty: 62, rot: 0 }] }, () => all(def)[0]?.state === 'active');
+        const down = during({ t: 'sell', ids: [all(def)[0].id] }, () => all(def).length === 0);
+        for (const [told, what] of [[up, ['sound build_start', 'fx build_done', 'sound build_done']], [down, ['sound sell', 'fx sold']]] as const) {
+          const of = told.map((l) => l.filter((x) => /build|sell|sold/.test(x)));
+          expect(of, def).toEqual([what, hidden ? [] : what, what]);
+        }
+      }
+    });
+
+    it('nor does an enemy notice where a Sapper buries one, unlike the walls and traps it puts up', () => {
+      const factions: FactionId[] = ['bulwark', PLAIN, PLAIN];
+      for (const [ability, def, n] of [['field_wall', 'bastion_copper_wall', 3], ['field_traps', 'tank_trap', 3], ['field_mine', 'landmine', 1]] as const) {
+        const { w, during, all } = site(factions);
+        const sapper = spawnUnit(w, 'sapper', 0, 0, 0);
+        placeUnit(sapper, 67, 62);
+        see(w);
+        const told = during({ t: 'ability', units: [sapper.id], ability, x: 68.5 * SUB_PER_TILE, y: 62.5 * SUB_PER_TILE }, () => all(def).length === n);
+        const what = [...Array(n).fill('fx field_work'), `fx ${ability}`];
+        expect(told, ability).toEqual([what, n === 1 ? [] : what, what]);
+      }
+    });
+
+    it('once the match is over it is no secret any more', () => {
+      const { w } = site();
+      const at = { x: 68.5 * SUB_PER_TILE, y: 62.5 * SUB_PER_TILE, owner: 0 };
+      const mine: SimEvent[] = [{ t: 'fx', id: 'build_done', ...at, own: true }, { t: 'sound', id: 'build_done', ...at, own: true }];
+      expect(filterEvents(w, 1, 1, mine)).toEqual([]);
+      w.phase = 'ended';
+      expect(filterEvents(w, 1, 1, mine)).toEqual(mine);
+    });
   });
 
   describe('effects between two points: shots, chains, rails, interceptions (§12.5, §21.5)', () => {

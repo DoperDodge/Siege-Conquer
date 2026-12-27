@@ -194,6 +194,8 @@ const HEAL: readonly number[] = [P.brightGreen, P.leaf, P.paleLime];
 const SHIELD: readonly number[] = [P.sky, P.skyLight, P.white];
 const GOLD: readonly number[] = [P.yellow, P.paleYellow, P.amber];
 const DUST: readonly number[] = [P.tan, P.sand, P.sandDark];
+/** Thick dust, light enough to stand out on any ground. */
+const BILLOW: readonly number[] = [P.sand, P.tan, P.mist];
 const VIOLET: readonly number[] = [P.violet, P.lavender, P.purple];
 
 /** A unit being mended gives off a sparkle this often, and a coin flies into a ship at a theft. */
@@ -535,6 +537,19 @@ export class EffectsLayer {
     }
   }
 
+  /** Dust from under a tile of wall that comes up out of the ground: low, to both sides and in front. (x, y) = its middle. */
+  private billow(x: number, y: number): void {
+    const r = this.rand;
+    for (let i = 0; i < 12; i++) {
+      const side = (i % 3) - 1; // left, in front, right
+      const along = 6 * r.next();
+      const speed = 30 + 30 * r.next();
+      const [px, py] = side ? [x + 6 * side, y + 1 + along] : [x + 2 * along - 6, y + 6];
+      const [vx, vy] = side ? [speed * side, -8 * r.next()] : [4 * along - 12, speed / 2];
+      this.particles.spawn(px, py, vx, vy, 280 + 240 * r.next(), BILLOW[Math.floor(r.next() * BILLOW.length)], 2, 0);
+    }
+  }
+
   // ---------------------------------------------------------------------------------------- events
   private inView(ctx: RenderCtx, x0: number, y0: number, x1: number, y1: number): boolean {
     const c = ctx.cull;
@@ -743,11 +758,21 @@ export class EffectsLayer {
         case 'undeploy':
           this.burst(x, y, 5, DUST, 25, 350, 30);
           break;
+        case 'field_work':
+          this.billow(x, y); // it comes up out of the ground (rising.ts)
+          break;
+        case 'field_wall':
+        case 'field_traps':
+        case 'field_mine':
+          break; // the pieces show it
+        case 'raise_rampart':
+          this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);
+          break;
         case 'set_up': {
           // It has come to stand (§15.6): dust from under a wall, all along it, or from under the towers of a fortress.
           const u = ctx.client.view?.units.find((o) => o.x === ev.x && o.y === ev.y);
           const wall = u ? rampartOf(u) : [];
-          for (const [tx, ty] of wall) this.burst((tx + 0.5) * PX_PER_TILE, (ty + 0.75) * PX_PER_TILE, 6, DUST, 30, 450, 30);
+          for (const [tx, ty] of wall) this.billow((tx + 0.5) * PX_PER_TILE, (ty + 0.5) * PX_PER_TILE);
           if (wall.length) break;
           for (const [dx, dy] of TOWERS) this.burst(x + dx, y + dy, 6, DUST, 35, 500, 30);
           this.shake(ctx, CACHE_SHAKE.amp, CACHE_SHAKE.ms);

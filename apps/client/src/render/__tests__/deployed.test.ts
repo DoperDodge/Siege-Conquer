@@ -273,12 +273,19 @@ describe('the moment it stands', () => {
     const p = paint(e.layer.container);
     const at: string[] = [];
     for (let ty = -3; ty <= 3; ty++) for (let tx = -3; tx <= 3; tx++) if (p.within(MID - 8 + tx * 16, MID - 8 + ty * 16, MID + 7 + tx * 16, MID + 7 + ty * 16)) at.push(`${tx} ${ty}`);
-    return { at, shake: f.st.shake };
+    return { p, at, shake: f.st.shake };
   };
 
-  it('dust rises all along a wall', () => {
-    expect(dust('rampart_walker', SOUTH)).toEqual({ at: ['-1 0', '0 0', '1 0'], shake: null });
-    expect(dust('rampart_walker', EAST)).toEqual({ at: ['0 -1', '0 0', '0 1'], shake: null });
+  it('dust billows out all along a wall', () => {
+    for (const [facing, dx, dy] of [[SOUTH, 1, 0], [EAST, 0, 1]]) {
+      const { p, at, shake } = dust('rampart_walker', facing);
+      for (const k of [-1, 0, 1]) expect(at).toContain(`${k * dx} ${k * dy}`);
+      // And only from there: it hasn't got further than a few px yet.
+      const b = p.box()!;
+      expect(Math.min(b.x0 - (MID - 8 - 16 * dx), b.y0 - (MID - 8 - 16 * dy))).toBeGreaterThan(-6);
+      expect(Math.max(b.x1 - (MID + 7 + 16 * dx), b.y1 - (MID + 7 + 16 * dy))).toBeLessThan(6);
+      expect(shake).toBeNull();
+    }
   });
 
   it('and round a fortress, which shakes the ground', () => {

@@ -70,7 +70,7 @@ describe('laying field works', () => {
     expect(copper - p.materials.copper).toBe(18_000);
     // Sold, they bring what any other wall does.
     expect(walls[0].spentMat).toEqual({ copper: 6000 });
-    expect(w.events.flatMap((e) => (e.t === 'fx' && e.id === 'build_done' ? [[e.x, e.y, e.owner]] : []))).toEqual(walls.map((s) => [s.x, s.y, 0]));
+    expect(w.events.flatMap((e) => (e.t === 'fx' ? [e] : []))).toEqual(walls.map((s) => ({ t: 'fx', id: 'field_work', x: s.x, y: s.y, owner: 0, r: 1 })));
   });
 
   it('leaves out what is taken, and asks nothing for it', () => {

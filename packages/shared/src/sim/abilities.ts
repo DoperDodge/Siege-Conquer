@@ -162,7 +162,7 @@ function goOff(world: World, u: Unit, a: AbilityDef, px: number, py: number, tar
   if (cost) spend(world.players[u.owner], cost);
   u.abilityReady[a.id] = Math.max(u.abilityReady[a.id] ?? 0, world.tick) + secToTicks(a.cooldownSec);
   const r = num(a, 'radius', 0);
-  emit(world, { t: 'fx', id: a.id, x: px, y: py, owner: u.owner, ...(r ? { r } : {}) });
+  emit(world, { t: 'fx', id: a.id, x: px, y: py, owner: u.owner, ...(r ? { r } : {}), ...(a.quiet ? { own: true } : {}) });
   return true;
 }
 

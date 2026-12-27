@@ -114,6 +114,8 @@ export interface AbilityDef {
   hostile?: boolean;
   /** EXT: what it works on, any of these classes (data/classes.ts); without it, on whatever `targeting` says. */
   on?: string[];
+  /** EXT: enemies who look on don't notice that it has been used. */
+  quiet?: boolean;
 }
 
 /** EXT: what a unit turns into that sets itself up (§11.6 Deploy). It can't move then; the ability `deploy` is its button. */
