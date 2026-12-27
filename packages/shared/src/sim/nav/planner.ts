@@ -34,10 +34,10 @@ import {
 } from './consts';
 import { markParked } from './collide';
 import { buildFlow, cachedFlow, flowKeyOf, flowValue } from './flow';
-import { TF_VEIL, clusterOfTile, getLayer, moveIndex, openFor, spiralFind, syncNav, teamKeyOf, tileCenterX, tileCenterY, tileOfSub } from './grid';
+import { PK_DUG, TF_VEIL, clusterOfTile, getLayer, moveIndex, openFor, parkedOn, spiralFind, syncNav, teamKeyOf, tileCenterX, tileCenterY, tileOfSub } from './grid';
 import { compOf, getGraph, hpaSearch, warmGraph } from './hpa';
 import { moveInfo, type MoveInfo } from './info';
-import { WORK, astar, octileTiles, type CrushFn, type SearchOpts } from './search';
+import { WORK, astar, octileTiles, type CrushFn, type ParkedCost, type SearchOpts } from './search';
 import type { GroundMove, HpaGraph, NavLayer, NavState, NavWorld } from './types';
 
 // ------------------------------------------------------------------------------------------ unit state
@@ -316,17 +316,26 @@ function boundsAround(nav: NavWorld, a: number, b: number, margin: number, o: Se
   o.y1 = Math.min(nav.h, Math.max(ay, by) + margin + 1);
 }
 
-const opts: SearchOpts = { x0: 0, y0: 0, x1: 0, y1: 0, tk: -1, cap: 0, partial: false, crush: null, parked: 0 };
+const opts: SearchOpts = { x0: 0, y0: 0, x1: 0, y1: 0, tk: -1, cap: 0, partial: false, crush: null, parked: null };
 const absBuf: number[] = [];
 
-/** One bounded A* around `s` and `t`; result as in `SearchResult.status`, the path in nav.out. */
+/** Bounded A* around `s` and `t`; result as in `SearchResult.status`, the path in nav.out. */
 function search(world: World, nav: NavWorld, layer: NavLayer, tk: number, s: number, t: number): number {
   boundsAround(nav, s, t, DIRECT_MARGIN, opts);
   opts.tk = tk;
   opts.cap = DIRECT_CAP;
   opts.partial = true;
   opts.crush = null;
+  const status = astar(world, nav, layer, s, t, opts).status;
+  if (status !== 0 || !throughDugIn(world, nav)) return status;
+  boundsAround(nav, s, t, 2 * DIRECT_MARGIN, opts);
   return astar(world, nav, layer, s, t, opts).status;
+}
+
+/** Does the way just found lead through somebody who has dug in? Then there may be one around them further off. */
+function throughDugIn(world: World, nav: NavWorld): boolean {
+  for (let j = 0; j < nav.out.length - 1; j++) if (parkedOn(nav, nav.out[j], world.tick) === PK_DUG) return true;
+  return false;
 }
 
 /**
@@ -346,10 +355,16 @@ function endAt(nav: NavWorld, st: NavState, i: number): void {
   st.gy = tileCenterY(nav, i);
 }
 
-/** What a parked vehicle in the way costs this unit in a path search (D-NAV-13). */
-function parkedCost(info: MoveInfo): number {
-  return COST_PER_TILE * (info.infantry ? MOVEMENT.parkedCostTiles.infantry : MOVEMENT.parkedCostTiles.vehicle);
+/** What parked vehicles in the way cost a unit in a path search (D-NAV-13, D-NAV-19). */
+function parkedCost(info: MoveInfo): ParkedCost {
+  return info.infantry ? INFANTRY_PARKED : VEHICLE_PARKED;
 }
+
+const tolls = (shove: number, dug: number, gap: number): ParkedCost => ({ shove: shove * COST_PER_TILE, dug: dug * COST_PER_TILE, gap: gap * COST_PER_TILE });
+const { vehicle, infantry, dugIn } = MOVEMENT.parkedCostTiles;
+const VEHICLE_PARKED = tolls(vehicle, dugIn, dugIn);
+/** Infantry fits between two that stand corner to corner. */
+const INFANTRY_PARKED = tolls(infantry, dugIn, infantry);
 
 function serve(world: World, nav: NavWorld, u: Unit, st: NavState, groupLeft: number): void {
   st.queued = false;
@@ -494,7 +509,7 @@ export function firstClosedTile(world: World, u: Unit, x: number, y: number, tol
   opts.tk = tk;
   opts.cap = THROUGH_CAP;
   opts.partial = false;
-  opts.parked = 0;
+  opts.parked = null;
   // (Nothing opens a tile of rock: the nearest one that isn't will do.)
   const t = spiralFind(nav, tileOfSub(nav, x, y), NEAREST_MAX_R, (i) => layer.terrainCost[nav.eff[i]] !== 0);
   if (t < 0) return -1;
@@ -559,6 +574,8 @@ export function refineMore(world: World, nav: NavWorld, u: Unit, st: NavState): 
     u.pathI = 0;
   }
   while (st.abs && st.absI < st.abs.length && path.length - u.pathI < REFINE_AHEAD) {
+    // A waypoint on which somebody has parked is left out.
+    while (st.absI < st.abs.length - 1 && parkedOn(nav, st.abs[st.absI], world.tick) > 0) st.absI++;
     const to = st.abs[st.absI];
     if (!refineSegment(world, nav, layer, tk, st.refTail, to, path, parked)) {
       // The map changed under the plan: replan from where the unit is (bounded like stuck repaths).
@@ -578,7 +595,7 @@ export function refineMore(world: World, nav: NavWorld, u: Unit, st: NavState): 
   if (st.abs && st.absI >= st.abs.length) st.abs = null;
 }
 
-function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number, from: number, to: number, path: number[], parked: number): boolean {
+function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number, from: number, to: number, path: number[], parked: ParkedCost | null): boolean {
   if (from === to) return true;
   const W = nav.w;
   const dx = (to % W) - (from % W);
@@ -602,7 +619,7 @@ function refineSegment(world: World, nav: NavWorld, layer: NavLayer, tk: number,
   opts.crush = null;
   opts.parked = parked;
   let r = astar(world, nav, layer, from, to, opts);
-  if (r.status !== 0) {
+  if (r.status !== 0 || (parked && throughDugIn(world, nav))) {
     boundsAround(nav, from, to, CLUSTER, opts);
     opts.cap = REFINE_CAP * 4;
     r = astar(world, nav, layer, from, to, opts);
@@ -634,12 +651,12 @@ export function planNow(world: World, move: GroundMove, owner: number, s: number
   if (s === t) return [];
   const status = hpaSearch(world, nav, layer, g, tk, s, t, absBuf);
   if (status < 0) return null;
-  opts.parked = 0;
+  opts.parked = null;
   if (status === 1) closeIn(world, nav, layer, tk, t, absBuf);
   const path: number[] = [];
   let from = s;
   for (const to of absBuf.slice()) {
-    if (!refineSegment(world, nav, layer, tk, from, to, path, 0)) return null;
+    if (!refineSegment(world, nav, layer, tk, from, to, path, null)) return null;
     from = to;
   }
   return path;

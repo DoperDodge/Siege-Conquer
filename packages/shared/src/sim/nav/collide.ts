@@ -7,7 +7,7 @@ import { cosInt, sinInt } from '../../math/trig';
 import { damageEntity } from '../damage';
 import type { Unit, World } from '../types';
 import { areEnemies, pvpAllowed } from '../world';
-import { getLayer, moveIndex, openFor, teamKeyOf, tileOfSub } from './grid';
+import { getLayer, moveIndex, openFor, park, PK_DUG, PK_SHOVE, teamKeyOf, tileOfSub } from './grid';
 import { moveInfo, type MoveInfo } from './info';
 import { tryMove } from './locomotion';
 import { groundMoveOf } from './planner';
@@ -64,8 +64,9 @@ export function markParked(world: World, nav: NavWorld): void {
     if (u.inside || u.hp <= 0 || u.burrowed) continue;
     const mi = moveInfo(u.def);
     if (!mi.vehicle || (isActive(u) && !u.deployed && u.speed > 0)) continue;
+    const kind = u.deployed ? PK_DUG : PK_SHOVE;
     const t = tileOfSub(nav, u.x, u.y);
-    nav.parkTick[t] = tick;
+    park(nav, t, tick, kind);
     const tx = t % W;
     const ty = (t - tx) / W;
     const r = mi.radius + PARK_REACH;
@@ -73,7 +74,7 @@ export function markParked(world: World, nav: NavWorld): void {
       for (let x = Math.max(0, tx - 1); x <= tx + 1 && x < W; x++) {
         const dx = x * L_SUB_PER_TILE + L_HALF_TILE - u.x;
         const dy = y * L_SUB_PER_TILE + L_HALF_TILE - u.y;
-        if (dx * dx + dy * dy < r * r) nav.parkTick[y * W + x] = tick;
+        if (dx * dx + dy * dy < r * r) park(nav, y * W + x, tick, kind);
       }
     }
   }

@@ -5,7 +5,7 @@
 import { SUB_PER_TILE } from '../../math/fixed';
 import type { World } from '../types';
 import { DIAG_DEN, DIAG_NUM, H_SCALE, INF } from './consts';
-import { teamBlocked } from './grid';
+import { parkedOn, PK_DUG, teamBlocked } from './grid';
 import type { NavLayer, NavWorld } from './types';
 // Imported constants snapshotted into module locals (hot loops; avoids live-binding getters).
 const L_SUB_PER_TILE = SUB_PER_TILE;
@@ -13,6 +13,7 @@ const L_DIAG_NUM = DIAG_NUM;
 const L_DIAG_DEN = DIAG_DEN;
 const L_H_SCALE = H_SCALE;
 const L_INF = INF;
+const L_PK_DUG = PK_DUG;
 
 const DX = [1, 0, -1, 0, 1, -1, -1, 1];
 const DY = [0, 1, 0, -1, 1, 1, -1, -1];
@@ -20,6 +21,16 @@ const KEY_SHIFT = 262144; // 2^18 > max heuristic, so key = f·2^18 + h breaks t
 
 /** What it costs to enter a tile that is closed (a wall to crush, §11.1, or to break); 0 = it stays closed. */
 export type CrushFn = (i: number) => number;
+
+/** What parked vehicles in the way cost on top. */
+export interface ParkedCost {
+  /** A tile taken up by one that can be shoved aside, or the gap between two that stand corner to corner. */
+  shove: number;
+  /** A tile taken up by one that has dug in. */
+  dug: number;
+  /** The gap between two of those. */
+  gap: number;
+}
 
 /** Search bounds + options. Bounds are tile rect [x0, x1) × [y0, y1). */
 export interface SearchOpts {
@@ -34,8 +45,8 @@ export interface SearchOpts {
   /** On failure, return a path to the expanded node closest to the goal. */
   partial?: boolean;
   crush?: CrushFn | null;
-  /** Extra cost of a tile taken up by a parked vehicle, or of the gap between two (0 = never mind them). */
-  parked: number;
+  /** Null = never mind parked vehicles. */
+  parked: ParkedCost | null;
 }
 
 export interface SearchResult {
@@ -101,8 +112,8 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
   const cost = layer.cost;
   const tflags = nav.tflags;
   const parked = o.parked;
-  const parkTick = nav.parkTick;
-  const now = world.tick;
+  const marks = nav.parked;
+  const now = world.tick * 4;
   // Fast path: plain cost lookup; team flags / crushing only where they apply.
   const open = (i: number): number => {
     const c = cost[i];
@@ -137,9 +148,13 @@ export function astar(world: World, nav: NavWorld, layer: NavLayer, start: numbe
       if (d >= 4) {
         if (shut(cy * W + nx) || shut(ny * W + cx)) continue;
         c = Math.floor((c * L_DIAG_NUM) / L_DIAG_DEN);
-        if (parked > 0 && parkTick[cy * W + nx] === now && parkTick[ny * W + cx] === now) c += parked;
+        if (parked) {
+          const a = marks[cy * W + nx] - now;
+          const b = marks[ny * W + cx] - now;
+          if (a > 0 && b > 0) c += a === L_PK_DUG && b === L_PK_DUG ? parked.gap : parked.shove;
+        }
       }
-      if (parked > 0 && parkTick[ni] === now && ni !== goal) c += parked;
+      if (parked && ni !== goal && marks[ni] > now) c += marks[ni] - now === L_PK_DUG ? parked.dug : parked.shove;
       const ng = gc + c;
       if (seen[ni] === sid && ng >= g[ni]) continue;
       seen[ni] = sid;
@@ -314,5 +329,5 @@ function lineTileOk(world: World, nav: NavWorld, layer: NavLayer, tk: number, ma
   const i = y * nav.w + x;
   let c = layer.cost[i];
   if (c !== 0 && tk >= 0 && nav.tflags[i] !== 0 && teamBlocked(world, nav, i, tk)) c = 0;
-  return c !== 0 && c <= maxCost && !(parked && nav.parkTick[i] === world.tick);
+  return c !== 0 && c <= maxCost && !(parked && parkedOn(nav, i, world.tick) > 0);
 }

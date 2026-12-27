@@ -36,7 +36,7 @@ export const BULWARK: FactionContent = {
       id: 'mortar_team', faction: 'bulwark', archetype: 'special_inf', tier: 1, name: 'Mortar Team', hotkey: 'M',
       cost: { cash: 300 }, buildTimeSec: 17, supply: 2, producedAt: 'barracks',
       armor: 'infantry', move: 'foot', hp: 120, speed: 1.4, vision: 8,
-      weapons: [weapon('field_mortar', 'explosive', 15, 12, { cooldownTicks: 60, minRange: 3, splash: 1, projectile: { speedTilesPerSec: 8, arc: true, interceptable: true } })],
+      weapons: [weapon('field_mortar', 'explosive', 10, 12, { cooldownTicks: 60, minRange: 3, splash: 1, projectile: { speedTilesPerSec: 8, arc: true, interceptable: true } })],
       desc: 'Lobs shells over walls, further than it can see: something else has to spot for it. Can\'t hit what is closer than 3 tiles.',
     }),
     U({

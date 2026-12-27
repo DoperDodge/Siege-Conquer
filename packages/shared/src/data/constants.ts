@@ -527,8 +527,9 @@ export const MOVEMENT = {
   /** Vehicles wait this many ticks for a reserved tile, then push through (§21.6). */
   reserveWaitTicks: 10,
   /** What driving through a parked vehicle costs in a path search, in tiles of open ground: a group finds its way
-   *  around those that stand and shoot already. Infantry squeeze past more easily. */
-  parkedCostTiles: { vehicle: 12, infantry: 3 },
+   *  around those that stand and shoot already. Infantry squeeze past more easily. Nobody shoves aside one that has
+   *  dug in: any way around is better that isn't longer than this. */
+  parkedCostTiles: { vehicle: 12, infantry: 3, dugIn: 40 },
   /** A unit looks for another way as soon as it is this close to where the one it is on has been closed. */
   closedLookTiles: 8,
   /** A vehicle looks for a way around when somebody has parked within the next `detourLookTiles` of its path, or keeps

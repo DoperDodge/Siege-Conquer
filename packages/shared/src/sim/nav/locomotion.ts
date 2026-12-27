@@ -12,7 +12,7 @@ import type { Unit, World } from '../types';
 import { areEnemies } from '../world';
 import { CROWD_ARRIVE_TILES, FLOW_LOOKAHEAD, PROGRESS_TICKS, REFINE_AHEAD, SKIP_LOOKAHEAD } from './consts';
 import { flowStep, inFlowGoal } from './flow';
-import { TF_VEIL, openFor, spiralFind, tileCenterX, tileCenterY, tileOfSub } from './grid';
+import { PK_DUG, TF_VEIL, openFor, parkedOn, spiralFind, tileCenterX, tileCenterY, tileOfSub } from './grid';
 import { getGraph } from './hpa';
 import type { MoveInfo } from './info';
 import { cancelRequest, crushableWallAt, queueRefine, requestPath } from './planner';
@@ -105,7 +105,7 @@ export function tryMove(world: World, nav: NavWorld, u: Unit, st: NavState | nul
       st.waitTicks++;
       u.vx = 0;
       u.vy = 0;
-      return nav.parkTick[to] === world.tick ? PARKED : WAITING;
+      return parkedOn(nav, to, world.tick) > 0 ? PARKED : WAITING;
     }
     nav.resvTick[to] = world.tick;
     nav.resvId[to] = u.id;
@@ -258,7 +258,7 @@ function smoothPath(world: World, nav: NavWorld, u: Unit, layer: NavLayer, tk: n
 /** Does the path run into a parked vehicle within the next few tiles (not counting one at the goal itself)? */
 function parkedAhead(world: World, nav: NavWorld, u: Unit, st: NavState, path: number[]): boolean {
   const lim = Math.min(u.pathI + L_DETOUR_LOOK, st.abs ? path.length : path.length - 1);
-  for (let j = u.pathI; j < lim; j++) if (nav.parkTick[path[j]] === world.tick) return true;
+  for (let j = u.pathI; j < lim; j++) if (parkedOn(nav, path[j], world.tick) > 0) return true;
   return false;
 }
 
@@ -353,6 +353,8 @@ function flowTarget(world: World, nav: NavWorld, u: Unit, st: NavState, layer: N
     }
     // It leads nowhere from here, or only up to what has gone up since it was made.
     if (chain.length === 0 || (nxt < 0 && ff.graphVersion !== g.version)) return repath(world, nav, u, st);
+    // Fields know nothing of parked vehicles. Most make way, but not one that has dug in.
+    if (world.tick >= st.detourAt && chain.slice(0, L_DETOUR_LOOK).some((i) => parkedOn(nav, i, world.tick) === PK_DUG)) return detour(world, nav, u, st);
     st.ft = chain[0];
     for (let i = chain.length - 1; i > 0; i--) {
       const c = chain[i];

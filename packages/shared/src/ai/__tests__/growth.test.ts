@@ -174,6 +174,22 @@ describe('growing', () => {
     expect(has('advanced_lab')).toBeDefined();
   });
 
+  it('goes for its Tech Lab before it doubles its War Factory when none of its vehicles can do without one', () => {
+    /** The first two things a bot of this faction would grow by with a single Barracks and a single War Factory. */
+    const first = (faction: FactionId, lab = false) => {
+      const { sim, w, bot, play, at } = settled(0, 'normal', faction);
+      for (const role of ['barracks', 'war_factory']) removeStructure(w, [...w.structures.values()].find((s) => s.owner === 0 && s.def === factionStructureId(faction, role))!);
+      if (lab) at('tech_lab', 11, 9);
+      play(2);
+      return (bot.growthSteps(w, player(sim)) as { g: { s?: string } }[]).slice(0, 2).map((x) => x.g.s);
+    };
+    expect(first('bulwark')).toEqual(['barracks', 'tech_lab']);
+    expect(first('bulwark', true)).toEqual(['war_factory', 'barracks']);
+    // Those that have something to build from the start: tanks and buggies, or the Scrapjack.
+    expect(first(PLAIN)).toEqual(['war_factory', 'barracks']);
+    expect(first('plunder')).toEqual(['war_factory', 'barracks']);
+  });
+
   it('builds Airpads only for an army that flies', () => {
     /** The Airpads it has 25 seconds later, and how many it wants. */
     const grown = (faction: FactionId) => {

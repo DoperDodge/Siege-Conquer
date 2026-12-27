@@ -5,6 +5,7 @@ import { COMMON_ROSTER, GENERIC_ROSTER, GUARDIAN_ROSTER, allStructureDefs, facti
 import { T } from '../../data/terrain';
 import type { FactionId } from '../../data/types';
 import { ARCHETYPES, type ArchetypeId } from '../../data/units';
+import { weaponDps } from '../../data/weapons';
 import { TICK_RATE } from '../../math/fixed';
 import { polar } from '../../math/trig';
 import { buildView } from '../../net/view';
@@ -154,6 +155,12 @@ describe('Mortar Team', () => {
     };
     return { sim, w, team, hits };
   };
+
+  it('does 10 damage a second: for its price that is what artillery does', () => {
+    const { weapons, cost } = unitDef('mortar_team');
+    expect(weaponDps(weapons[0]!)).toBe(10);
+    expect(10 / cost.cash!).toBeCloseTo(ARCHETYPES.artillery.dps / ARCHETYPES.artillery.cost, 2);
+  });
 
   it('reaches 12 tiles, not closer than 3', () => {
     const { w, hits } = post();

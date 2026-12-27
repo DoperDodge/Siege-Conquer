@@ -317,6 +317,10 @@ export const AI = {
   /** Raiders worth more than the defenders (below `standPct` % of them) are met this close to the Core (tiles). */
   standPct: 60,
   standTiles: 6,
+  /** Units that can set themselves up (§11.6) do it with enemies worth `min` ($) in their reach, or in front of a target
+   *  of `targetHp` or more. They pack up when there has been nothing in their reach for `calmSec`, or when they are sent
+   *  away: then they don't do it again for `recallSec`. */
+  setUp: { min: 400, targetHp: 2000, calmSec: 2, recallSec: 10 },
   /** An Exile's commander (§13.5) keeps this far (tiles) out of the reach of anti-air it knows of, and settles on the
    *  Derelict Core within `arriveTiles` of its middle. One with guns around it counts as this much farther (seconds). */
   exile: { clearTiles: 2, arriveTiles: 1.5, guardedSec: 30 },
@@ -431,8 +435,9 @@ export type BuildStep =
   | { u: string; n?: number }
   | { when: BuildCondition; then: BuildStep[] };
 
-/** Branch conditions (§24 "enemy air seen → Flak"); `own_aircraft`: its army mix has aircraft that its faction can build. */
-export type BuildCondition = 'enemy_air_seen' | 'enemy_armor_seen' | 'no_copper_ore' | 'gold_far' | 'own_aircraft';
+/** Branch conditions (§24 "enemy air seen → Flak"); `own_aircraft`: its army mix has aircraft that its faction can build;
+ *  `vehicles_wait`: none of the vehicles in its mix can be built yet, all of them need a lab. */
+export type BuildCondition = 'enemy_air_seen' | 'enemy_armor_seen' | 'no_copper_ore' | 'gold_far' | 'own_aircraft' | 'vehicles_wait';
 
 export const BUILD_ORDERS: Record<string, BuildStep[]> = {
   /** M1 standard opening, common units only. */
@@ -468,6 +473,9 @@ export type GrowthStep = { s: string; n?: number; near?: 'gold' | 'core' | 'fron
 /** In order, each as soon as the cash for it is free: more hands first (up to the 2.5× production speed of §9.6), then
  *  tech. Under attack only producers and turrets count. Core T3 waits for bots that mine Aetherite, which nobody sells. */
 export const GROWTH: GrowthStep[] = [
+  // A second War Factory is no use to those whose first one has nothing to build yet (D-AI-34).
+  { s: 'barracks', n: 2, when: 'vehicles_wait' },
+  { s: 'tech_lab', when: 'vehicles_wait' },
   { s: 'war_factory', n: 2 },
   { s: 'barracks', n: 2 },
   { s: 'spark', n: 4, near: 'front' },

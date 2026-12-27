@@ -1,60 +1,22 @@
 // Attack waves (§24 Army): when a bot leaves, what it shoots at in an enemy base, when it turns back, whom it leaves at home.
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, DENSE_ARMY } from '../../data/ai';
+import { COMMANDER, DEFENSES, HEAL_HP_COUNTED } from '../../data/constants';
 import { unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { placeBuilt } from '../../sim/systems/construction';
-import type { Sim } from '../../sim/sim';
-import type { Structure, Unit, World } from '../../sim/types';
+import type { Unit } from '../../sim/types';
 import { spawnUnit } from '../../sim/world';
-import { benchCommander, core, madeUp, placeUnit, rich, run, see, weaponsFree, wire } from '../../sim/__tests__/helpers';
-import { armyValue } from '../army';
-import { army, botSim, peek, type BotSim } from './helpers';
+import { core, madeUp, placeUnit, PLAIN, rich, run, see, wire } from '../../sim/__tests__/helpers';
+import { armyValue, dpsOf } from '../army';
+import { after, army, peek, scouted, send, war, type War } from './helpers';
 
 const S = SUB_PER_TILE;
 const T = TICK_RATE;
 const THINK = BOT_LEVELS.normal.thinkTicks;
 
-/** A bot at (60,60) and an enemy Core at (190,190), weapons free, both commanders out of the way. */
-function war(level: 'normal' | 'hard' = 'normal', factions?: FactionId[]): BotSim & { w: World; home: Structure; far: Structure; hx: number; hy: number; fx: number; fy: number } {
-  const b = botSim(level, 0, { factions });
-  const w = b.sim.world;
-  weaponsFree(w);
-  benchCommander(w, 0);
-  benchCommander(w, 1);
-  const home = core(b.sim, 0);
-  const far = core(b.sim, 1);
-  return { ...b, w, home, far, hx: Math.floor(home.x / S), hy: Math.floor(home.y / S), fx: Math.floor(far.x / S), fy: Math.floor(far.y / S) };
-}
-
-/** Let the bot know where the enemy Core is. */
-function scouted(sim: Sim, far: Structure): void {
-  const eye = spawnUnit(sim.world, 'scout_bike', 0, 0, 0);
-  placeUnit(eye, Math.floor(far.x / S) - 6, Math.floor(far.y / S));
-  see(sim.world);
-  run(sim, 1);
-}
-
-/** Send a wave out against player 1, whose base the bot has just seen. */
-function send(b: BotSim, units: Unit[]): void {
-  const w = b.sim.world;
-  scouted(b.sim, core(b.sim, 1));
-  peek(b.bot).perceive(w, w.players[0]);
-  peek(b.bot).launch(w, w.players[0], units);
-  peek(b.bot).foe = 1;
-}
-
 const targets = (units: readonly Unit[]): number[] => units.filter((u) => u.hp > 0).map((u) => (u.order?.k === 'attack' ? u.order.target : 0));
-
-/** Is everybody after this one structure: shooting at it, or on the way there without stopping for anything? */
-function after(units: readonly Unit[], s: Structure): boolean {
-  return units.every((u) => {
-    const o = u.order;
-    if (u.hp <= 0 || (o?.k === 'attack' && o.target === s.id)) return true;
-    return o?.k === 'move' && !o.attackMove && !o.force && Math.hypot(o.x - s.x, o.y - s.y) < 6 * S;
-  });
-}
 
 describe('leaving', () => {
   it('waits until most of the army has gathered at the muster point, but not forever', () => {
@@ -182,7 +144,7 @@ describe('in an enemy base', () => {
   });
 
   /** Until the Core falls nobody takes aim at anything else, or attack-moves: that is a stop at every building in sight. */
-  const straight = (b: BotSim & { w: World; far: Structure; tanks: Unit[] }, sec: number) => {
+  const straight = (b: War & { tanks: Unit[] }, sec: number) => {
     for (let i = 0; i < sec && b.w.structures.has(b.far.id); i++) {
       const wave = b.tanks.filter((u) => u.hp > 0 && u.id !== peek(b.bot).scoutId);
       const stops = wave.flatMap((u) => ((u.order?.k === 'attack' && u.order.target !== b.far.id) || (u.order?.k === 'move' && u.order.attackMove) ? [u.order] : []));
@@ -263,6 +225,29 @@ describe('in an enemy base', () => {
     expect(after(tanks, far)).toBe(true);
     run(sim, 6 * T);
     expect(w.structures.has(far.id)).toBe(false);
+  });
+
+  it('allows for what is put back into a Core meanwhile: by its owner, by a Mender, and half as much again by Bulwark', () => {
+    const sec = (faction: FactionId, mender = false): number => {
+      const { sim, bot, w, far, fx, fy } = war('normal', [PLAIN, faction]);
+      const tanks = army(sim, 0, 'battle_tank', 6, fx - 6, fy);
+      const [guard] = army(sim, 1, 'battle_tank', 1, fx, fy - 8);
+      if (mender) placeBuilt(w, 'mender', 1, fx - 5, fy - 5);
+      scouted(sim, far);
+      run(sim, THINK);
+      const b = peek(bot);
+      const [hp, dps] = [tanks.reduce((v, u) => v + u.hp, 0), dpsOf([guard], 'heavy')];
+      return (b.raceLossPct(w, tanks, [guard], b.coreOf(w, 1), 8000) * hp) / (100 * dps);
+    };
+    const guns = dpsOf(Array.from({ length: 6 }, () => ({ def: 'battle_tank' }) as Unit), 'structure');
+    const ship = (HEAL_HP_COUNTED * COMMANDER.repairPctPerSec) / 100;
+    const mender = (HEAL_HP_COUNTED * DEFENSES.menderHealPct) / 100 / DEFENSES.menderIntervalSec;
+    const about = (got: number, mended: number) => expect(Math.abs(got - 8000 / (guns - mended)), `${got}`).toBeLessThan(5);
+    about(sec(PLAIN), ship);
+    about(sec('bulwark'), ship * 1.5);
+    about(sec(PLAIN, true), ship + mender);
+    expect(guns).toBeLessThan((ship + mender) * 1.5);
+    expect(sec('bulwark', true)).toBe(Infinity);
   });
 
   it('fights an army that is a match for it instead', () => {

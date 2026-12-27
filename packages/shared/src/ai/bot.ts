@@ -26,7 +26,7 @@
 //   scout      — after grace, one fast unit looks for the next target's exact spot: inside its ping circle, near
 //                Battle Smoke, else over unexplored waypoints.
 import { AI, type ArmyCategory, ARMY_COUNTERS, ARMY_MIX, type ArmyMix, BOT_LEVELS, BUILD_ORDERS, DENSE_ARMY, FACTION_BUILD_ORDER, FACTION_MIX, GROWTH, type BotLevelDef, type BuildCondition, type BuildStep, type GrowthStep } from '../data/ai';
-import { COMMANDER, CORE_SIZE, HEAL_HP_COUNTED } from '../data/constants';
+import { COMMANDER, CORE_SIZE, DEFENSES, HEAL_HP_COUNTED } from '../data/constants';
 import { factionStructureId, factionUnitId, hasStructureDef, rosterFor, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
 import { Ore } from '../data/terrain';
 import type { MaterialId } from '../data/types';
@@ -34,6 +34,7 @@ import { isqrt, SUB_PER_TILE, TICK_RATE } from '../math/fixed';
 import { coreBuildRadius, footprintInArea } from '../sim/buildarea';
 import { relaunchClosed, relaunchCost, relaunchDescending } from '../sim/royale/relaunch';
 import type { Command } from '../sim/commands';
+import { staysPut } from '../sim/deploy';
 import { mainGridPower, onMainGrid } from '../sim/grid';
 import { footprintOf, needsGrid, nodeReaches } from '../sim/placerules';
 import { exchangePrice, marketOf } from '../sim/exchange';
@@ -43,17 +44,19 @@ import { coreRadius } from '../sim/systems/matchflow';
 import { costFor } from '../sim/resources';
 import { produceBlocked, producersOf } from '../sim/systems/production';
 import { missingRequirement } from '../sim/tech';
+import { modifyStat } from '../sim/traits';
 import type { Player, QueueCategory, Structure, Unit, World } from '../sim/types';
 import { seenVeils, tileExplored, tileVisible } from '../sim/visibility';
 import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
-import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, isArmyDef, isGuardDef, rangeOn, type Sight, strength, turretDpsOn, turretWorth } from './army';
+import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, inReach, isArmyDef, isGuardDef, rangeOn, type Sight, strength, turretDpsOn, turretWorth } from './army';
 import { coreTile, findSpot, nodeSpotToward, type Spot, spotOpen, type SpotQuery, type TileSet, withMargin } from './base';
 import { newErrands, pickJob, runErrands, updateKnown, wantsEngineer, type Crew, type Errands, type KnownPickup } from './errands';
 import { billFor, type Bill } from './growth';
 import { type Circle, type Fix, isExact, nearestSmoke, newIntel, pickFoe, searchPoint, updateIntel } from './intel';
 import { relicUse } from './relics';
 import { dropSpot, dropTimes, relaunchSpot } from './spots';
+import { reaches, setUps } from './setups';
 import { antiAir, fireSale, followers, refuge, wayAround, within } from './survive';
 
 const T = TICK_RATE;
@@ -210,6 +213,9 @@ export class Bot {
   private targetAt = 0;
   private foe = -1;
   private lastOrder = new Map<number, number>();
+  /** Units that can set themselves up: when each last had something to fight there, and until when one that was sent away won't. */
+  private dugIn = new Map<number, number>();
+  private recalled = new Map<number, number>();
   private threatSince = -1;
   private threatSeen = -1_000_000;
   private threat: { x: number; y: number } | null = null;
@@ -345,7 +351,7 @@ export class Bot {
       const goal = u.order?.k === 'move' && !u.order.attackMove ? u.order : u;
       return dist2(goal.x, goal.y, to.x, to.y) > near && who(u);
     });
-    if (send.length) this.cmd({ t: 'move', units: send.map((u) => u.id), x: to.x, y: to.y });
+    this.sendOff(world, send, { t: 'move', units: send.map((u) => u.id), x: to.x, y: to.y });
   }
 
   /**
@@ -1219,6 +1225,10 @@ export class Bot {
   private condition(world: World, p: Player, c: BuildCondition): boolean {
     if (c === 'gold_far') return this.goldFar(world, p);
     if (c === 'own_aircraft') return this.mix(p).aircraft.some(([id]) => rosterFor(p.faction).includes(factionUnitId(p.faction, id)));
+    if (c === 'vehicles_wait') {
+      const own = this.mix(p).vehicles.map(([id]) => factionUnitId(p.faction, id)).filter((id) => rosterFor(p.faction).includes(id));
+      return own.length > 0 && own.every((id) => !!missingRequirement(world, p, unitDef(id), 'unit'));
+    }
     if (c === 'enemy_air_seen') return this.seen.air;
     if (c === 'enemy_armor_seen') return this.seen.armor;
     return this.copperOre.length === 0;
@@ -1666,7 +1676,7 @@ export class Bot {
 
   // ---------------------------------------------------------------------------------------- errands
   private crew(world: World, p: Player): Crew {
-    const fit = this.armyUnits(world).filter((u) => u.hp * 100 >= u.maxHp * AI.errandHpPct);
+    const fit = this.armyUnits(world).filter((u) => u.hp * 100 >= u.maxHp * AI.errandHpPct && !staysPut(u));
     const home = fit.filter((u) => !this.waveIds.has(u.id) && !this.reserves.has(u.id));
     const worth = (units: readonly Sight[]) => armyValue(world, p, units);
     const at = this.threat;
@@ -1914,7 +1924,7 @@ export class Bot {
     if (depot) {
       const send: number[] = [];
       for (const u of units) {
-        if (u.order?.k === 'repair' || u.hp * 100 >= u.maxHp * AI.mendPct || world.tick - (this.lastOrder.get(u.id) ?? -1_000_000) < AI.reorderSec * T) continue;
+        if (staysPut(u) || u.order?.k === 'repair' || u.hp * 100 >= u.maxHp * AI.mendPct || world.tick - (this.lastOrder.get(u.id) ?? -1_000_000) < AI.reorderSec * T) continue;
         send.push(u.id);
       }
       if (send.length && this.cmd({ t: 'repair', units: send, target: depot.id })) for (const id of send) this.lastOrder.set(id, world.tick);
@@ -1922,8 +1932,29 @@ export class Bot {
     this.orderGroup(world, units.filter((u) => u.order?.k !== 'repair' && !(depot && u.hp * 100 < u.maxHp * AI.mendPct)), m, false);
   }
 
+  /** Units that can set themselves up do so where they fight, and pack up when it is over. */
+  private digIn(world: World, p: Player, units: readonly Unit[]): void {
+    const fighters = [...this.sightings.values()].filter((f) => f.tick === this.lookedAt);
+    for (const [id, until] of [...this.recalled]) if (until <= world.tick) this.recalled.delete(id);
+    const { up, down } = setUps(world, p, units.filter((u) => !this.recalled.has(u.id)), { fighters, structs: this.enemyStructs, target: this.siege }, this.dugIn);
+    // Whoever has something else to do can't stay: sent away, on an errand, or the scout.
+    for (const u of world.units.values()) if (u.owner === this.pid && staysPut(u) && (this.recalled.has(u.id) || this.away.has(u.id) || u.id === this.scoutId)) down.push(u.id);
+    if (up.length) this.cmd({ t: 'deploy', units: up });
+    if (down.length) this.cmd({ t: 'deploy', units: down });
+  }
+
+  /** Order a group away from where it is. Whoever has set itself up packs up first, and goes along as soon as that is done. */
+  private sendOff(world: World, units: readonly Unit[], c: Command): boolean {
+    if (!units.length || this.tokens < 1000) return false;
+    const ids = units.filter(staysPut).map((u) => u.id);
+    for (const id of ids) this.recalled.set(id, world.tick + AI.setUp.recallSec * T);
+    if (ids.length) this.push({ t: 'deploy', units: ids });
+    return this.cmd(c);
+  }
+
   private armyManager(world: World, p: Player): void {
     let units = this.armyUnits(world);
+    this.digIn(world, p, units);
     for (const ids of [this.waveIds, this.reserves]) {
       for (const id of [...ids]) {
         const u = world.units.get(id);
@@ -2017,15 +2048,16 @@ export class Bot {
     const spent = !winning && total * 100 < worn && !this.wayOpen(world, p, wave, total, c);
     // A Core that is about to fall is worth more than the wave (§13.4): it stays for that, whatever the odds.
     if (!wave.length || (!siege?.race && (tired || outmatched || spent))) {
+      const back = units.filter((u) => this.waveIds.has(u.id) || this.reserves.has(u.id));
+      if (back.length && !won && this.tokens < 1000) return; // out of breath: they turn back as soon as it can tell them to
       if (!won) this.wave = Math.min(AI.maxWaves, this.wave + 1);
       if (this.foe >= 0 && Math.max(theirs, inside) >= AI.fightMin) this.grudge = { foe: this.foe, worth: Math.max(theirs, inside), tick: world.tick };
-      const back = units.filter((u) => this.waveIds.has(u.id) || this.reserves.has(u.id));
       this.mode = 'muster';
       this.target = null;
       this.lastOrder.clear();
       this.waveIds.clear();
       this.reserves.clear();
-      if (back.length && this.cmd({ t: 'move', units: back.map((u) => u.id), x: m.x, y: m.y, formation: true })) for (const u of back) this.lastOrder.set(u.id, world.tick);
+      if (this.sendOff(world, back, { t: 'move', units: back.map((u) => u.id), x: m.x, y: m.y, formation: true })) for (const u of back) this.lastOrder.set(u.id, world.tick);
       return;
     }
     const goal = this.attackGoal(world, p, wave);
@@ -2035,7 +2067,7 @@ export class Bot {
       const hurt = wave.filter((u) => this.hurt(u));
       const ids = hurt.map((u) => u.id);
       const depot = hurt.length ? this.depot(world, p) : null;
-      if (hurt.length && this.cmd(depot ? { t: 'repair', units: ids, target: depot.id } : { t: 'move', units: ids, x: m.x, y: m.y, force: true })) {
+      if (this.sendOff(world, hurt, depot ? { t: 'repair', units: ids, target: depot.id } : { t: 'move', units: ids, x: m.x, y: m.y, force: true })) {
         for (const id of ids) {
           this.waveIds.delete(id);
           this.lastOrder.set(id, world.tick);
@@ -2107,16 +2139,17 @@ export class Bot {
       if (dist2(u.x, u.y, to.x, to.y) <= near || world.tick - (this.lastOrder.get(u.id) ?? -1_000_000) < AI.reorderSec * T) return false;
       return o?.k !== 'move' || o.attackMove || dist2(o.x, o.y, to.x, to.y) > near;
     });
-    if (send.length && this.cmd({ t: 'move', units: send.map((u) => u.id), x: to.x, y: to.y })) for (const u of send) this.lastOrder.set(u.id, world.tick);
+    if (this.sendOff(world, send, { t: 'move', units: send.map((u) => u.id), x: to.x, y: to.y })) for (const u of send) this.lastOrder.set(u.id, world.tick);
     this.goalKey = -1; // afterwards it is a new attack
   }
 
-  /** Those nearest to a few enemies, enough of them to deal with these. */
+  /** Enough to deal with a few enemies: whoever has set itself up near them, then those nearest to them. */
   private detail(world: World, p: Player, units: readonly Unit[], foes: readonly Sight[], at: { x: number; y: number }): Unit[] {
     const need = Math.max(1, Math.floor((strength(world, p, foes) * AI.detailPct) / 100));
     const out: Unit[] = [];
     let worth = 0;
-    for (const u of [...units].sort((a, b) => dist2(a.x, a.y, at.x, at.y) - dist2(b.x, b.y, at.x, at.y) || a.id - b.id)) {
+    const rank = (u: Unit) => (staysPut(u) ? 0 : 1);
+    for (const u of [...units].sort((a, b) => rank(a) - rank(b) || dist2(a.x, a.y, at.x, at.y) - dist2(b.x, b.y, at.x, at.y) || a.id - b.id)) {
       if (worth >= need) break;
       out.push(u);
       worth += strength(world, p, [u]);
@@ -2190,7 +2223,7 @@ export class Bot {
     const first = fightLossPct(Math.floor(((army + this.theirTurretsAt(core, AI.focusTiles, here)) * 100) / ours));
     // One it has never seen is taken to be like its own.
     const hp = core.id === PLACE ? world.structures.get(p.coreId)!.maxHp : (world.vision[p.team].ghosts.get(core.id)?.hp ?? 0);
-    const race = known !== null && this.raceLossPct(here, foes, core, hp) <= Math.min(AI.racePct, first + AI.raceEdgePct);
+    const race = known !== null && this.raceLossPct(world, here, foes, core, hp) <= Math.min(AI.racePct, first + AI.raceEdgePct);
     return { to: (race ? null : this.worstTurret(here)) ?? core, race, fight: !race && army * 100 >= ours * AI.focusPct, foes: race ? [] : foes };
   }
 
@@ -2244,10 +2277,14 @@ export class Bot {
     const to = plan.to;
     this.siege = to.id;
     const foes = plan.foes.filter((f) => this.sightings.get(f.id)?.tick === this.lookedAt); // no chasing of memories
-    const able = wave.filter((u) => foes.some((f) => canHit(u, f)));
+    const able = wave.filter((u) => foes.some((f) => (staysPut(u) ? reaches(world, u, f) : canHit(u, f))));
     if (able.length) {
       const detail = plan.fight ? able : this.detail(world, p, able, foes, this.centroid(foes));
-      this.engage(world, detail, foes);
+      // Whoever has set itself up shoots at them by itself, once it isn't told to shoot at something else.
+      const sent = detail.filter((u) => !staysPut(u));
+      const freed = detail.filter((u) => staysPut(u) && u.order?.k === 'attack');
+      if (freed.length) this.cmd({ t: 'stop', units: freed.map((u) => u.id) });
+      if (sent.length) this.engage(world, sent, foes);
       wave = wave.filter((u) => !detail.includes(u));
     }
     const [bw, bh] = structureDef(to.def).size;
@@ -2255,9 +2292,11 @@ export class Bot {
     const close: number[] = [];
     for (const u of wave) {
       const o = u.order;
-      if (to.id !== PLACE && isqrt(dist2(u.x, u.y, to.x, to.y)) <= (groundRange(u) + AI.siegeStepTiles) * S + ((Math.max(bw, bh) * S) >> 1)) {
+      const put = staysPut(u);
+      const near = put ? inReach(world, u, to) : isqrt(dist2(u.x, u.y, to.x, to.y)) <= (groundRange(u) + AI.siegeStepTiles) * S + ((Math.max(bw, bh) * S) >> 1);
+      if (to.id !== PLACE && near) {
         if (o?.k !== 'attack' || o.target !== to.id) shoot.push(u.id);
-      } else if (o?.k !== 'move' || o.attackMove || dist2(o.x, o.y, to.x, to.y) > (AI.onGoalTiles * S) ** 2) close.push(u.id);
+      } else if (!put && (o?.k !== 'move' || o.attackMove || dist2(o.x, o.y, to.x, to.y) > (AI.onGoalTiles * S) ** 2)) close.push(u.id);
     }
     if (shoot.length && this.cmd({ t: 'attack', units: shoot, target: to.id })) for (const id of shoot) this.lastOrder.set(id, world.tick);
     if (close.length && this.cmd({ t: 'move', units: close, x: to.x, y: to.y })) for (const id of close) this.lastOrder.set(id, world.tick);
@@ -2289,10 +2328,18 @@ export class Bot {
     return best;
   }
 
-  /** How much of the group (% of its HP) the defenders and turrets shoot down until the Core has fallen, with their commander mending it. */
-  private raceLossPct(here: readonly Unit[], foes: readonly Sight[], at: { x: number; y: number }, coreHp: number): number {
+  /** What is put back into a Core per second while it is being shot at: by its owner's commander, and by a Mender beside it. */
+  private mendedPerSec(world: World, core: Known): number {
+    const reach = ((DEFENSES.menderRadius + CORE_SIZE / 2) * S) ** 2;
+    const mender = this.enemyStructs.some((k) => k.owner === core.owner && structureRole(k.def) === 'mender' && dist2(k.x, k.y, core.x, core.y) <= reach);
+    const pct = COMMANDER.repairPctPerSec + (mender ? DEFENSES.menderHealPct / DEFENSES.menderIntervalSec : 0);
+    return Math.floor((HEAL_HP_COUNTED * pct * modifyStat(world, world.players[core.owner], 'structure', structureDef(core.def), 'repairPct', 100)) / 10_000);
+  }
+
+  /** How much of the group (% of its HP) the defenders and turrets shoot down until the Core has fallen, while it is being mended. */
+  private raceLossPct(world: World, here: readonly Unit[], foes: readonly Sight[], at: Known, coreHp: number): number {
     const near = (AI.focusTiles * S) ** 2;
-    const dps = dpsOf(here, 'structure') - Math.floor((HEAL_HP_COUNTED * COMMANDER.repairPctPerSec) / 100);
+    const dps = dpsOf(here, 'structure') - this.mendedPerSec(world, at);
     if (dps <= 0) return Infinity;
     let theirs = dpsOf(foes, 'heavy');
     for (const k of this.enemyStructs) if (dist2(k.x, k.y, at.x, at.y) <= near) theirs += turretDpsOn(k.def, here, true);
@@ -2336,6 +2383,7 @@ export class Bot {
    * (it marches at its slowest unit's speed); afterwards only units that went idle away from it are re-sent.
    */
   private orderGroup(world: World, units: Unit[], goal: { x: number; y: number }, group: boolean): void {
+    units = units.filter((u) => !staysPut(u)); // they'd stay where they are
     if (!units.length) return;
     const key = this.waypointKey(goal) * 4 + (group ? 1 : 0);
     if (group && key !== this.goalKey) {
@@ -2475,9 +2523,9 @@ export class Bot {
         this.scoutAfter = world.tick + AI.scoutRetrySec * T;
       }
       if (world.tick < this.scoutAfter) return;
-      // Fastest idle army unit becomes the scout.
+      // Fastest idle army unit becomes the scout, but not one that is a wall or a fortress in a fight.
       let best: Unit | undefined;
-      for (const o of this.armyUnits(world)) if (!best || o.speed > best.speed || (o.speed === best.speed && o.id < best.id)) best = o;
+      for (const o of this.armyUnits(world).filter((v) => !unitDef(v.def).deploy)) if (!best || o.speed > best.speed || (o.speed === best.speed && o.id < best.id)) best = o;
       if (!best) return;
       this.scoutId = best.id;
       u = best;

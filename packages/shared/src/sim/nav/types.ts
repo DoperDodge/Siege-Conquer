@@ -184,8 +184,8 @@ export interface NavWorld {
   airTick: Int32Array;
   slotMask: Uint8Array;
   slotTick: Int32Array;
-  /** Tiles taken up by ground vehicles that stand still (stamp = tick, set before paths are served). */
-  parkTick: Int32Array;
+  /** Tiles taken up by ground vehicles that stand still, marked before paths are served (see `parkedOn`). */
+  parked: Int32Array;
 
   /** Counters for perf tests / debug overlays. */
   stats: { expansions: number; served: number; flowsBuilt: number; rebuilt: number; lastTickExp: number };

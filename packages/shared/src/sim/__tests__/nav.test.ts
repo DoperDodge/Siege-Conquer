@@ -538,6 +538,65 @@ describe('nav: paths', () => {
     expect(plug.hp).toBeGreaterThan(0);
   });
 
+  /** Vehicles that have dug in: nobody shoves them aside. */
+  const dugIn = (w: World, ...at: [number, number][]): Unit[] =>
+    at.map(([x, y]) => {
+      const u = spawnUnit(w, 'battle_tank', 0, sub(x), sub(y));
+      u.deployed = true;
+      return u;
+    });
+
+  it('long ones lead around somebody who has dug in right where they cross from one part of the map to the next', () => {
+    const sim = arena();
+    const w = sim.world;
+    // Paths across the map are planned in pieces of 16 × 16 tiles, with two crossings on each side: here in rows 20 and 27.
+    const way = findPath(w, 'tracked', 0, sub(157), sub(27), sub(205), sub(27))!;
+    expect(way).toEqual(expect.arrayContaining([159, 160].map((x) => 27 * w.map.width + x)));
+    dugIn(w, [159, 27], [160, 27]);
+    const tank = spawnUnit(w, 'battle_tank', 0, sub(157), sub(27));
+    issueMove(w, tank, sub(205), sub(27));
+    const ticks = runUntilIdle(w, [tank], 60 * 20);
+    expect(distTiles(tank, 205, 27)).toBeLessThan(1);
+    expect(ticks).toBeLessThan(((48 + 4) / 1.6) * 20);
+  });
+
+  it.each(['battle_tank', 'gun_buggy', 'rifleman', 'titan_walker'])('leads around those who have dug in side by side, even if that is a long way (%s)', (def) => {
+    const sim = arena();
+    const w = sim.world;
+    dugIn(w, ...Array.from({ length: 25 }, (_, i): [number, number] => [175, 38 + i]));
+    const u = spawnUnit(w, def, 0, sub(172), sub(50));
+    issueMove(w, u, sub(178), sub(50));
+    runUntilIdle(w, [u], 60 * 20);
+    expect(distTiles(u, 178, 50)).toBeLessThan(1);
+  });
+
+  it('looks further for a way around on long ones too', () => {
+    const sim = arena();
+    const w = sim.world;
+    // Right across one of those pieces (x 176 to 191, y 48 to 63) and 4 tiles beyond on either side.
+    dugIn(w, ...Array.from({ length: 24 }, (_, i): [number, number] => [184, 44 + i]));
+    const u = spawnUnit(w, 'battle_tank', 0, sub(182), sub(56));
+    issueMove(w, u, sub(215), sub(56));
+    runUntilIdle(w, [u], 60 * 20);
+    expect(distTiles(u, 215, 56)).toBeLessThan(1);
+  });
+
+  it('leads a whole group around them without a stop', () => {
+    const drive = (...row: [number, number][]) => {
+      const sim = arena();
+      const w = sim.world;
+      dugIn(w, ...row);
+      const us = Array.from({ length: 12 }, (_, i) => spawnUnit(w, 'battle_tank', 0, sub(150 + (i % 4)), sub(49 + Math.floor(i / 4))));
+      for (const u of us) issueMove(w, u, sub(205), sub(50));
+      const ticks = runUntilIdle(w, us, 90 * 20);
+      for (const u of us) expect(distTiles(u, 205, 50)).toBeLessThan(5);
+      return ticks / 20;
+    };
+    // Seven tiles to either side of a line 13 long: two more in all.
+    const free = drive();
+    expect(drive(...Array.from({ length: 13 }, (_, i): [number, number] => [178, 44 + i]))).toBeLessThan(free + 4);
+  });
+
   it('air units fly straight over obstacles', () => {
     const sim = arena();
     const w = sim.world;

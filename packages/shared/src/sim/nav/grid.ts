@@ -46,6 +46,22 @@ export const BK_SOLID = 1;
 export const BK_VEHICLES = 2; // Tank Trap (§10.1): blocks wheeled/tracked/hover only
 export const BK_GATE = 3; // Gate (§10.1): passable for owner + allies only
 
+/** Ground vehicles that stand still: one that others can shove aside, and one that has dug in. */
+export const PK_SHOVE = 1;
+export const PK_DUG = 2;
+
+/** Mark a tile as taken up by a parked vehicle. Marks are good for one tick: tick × 4 + PK_*. */
+export function park(nav: NavWorld, i: number, tick: number, kind: number): void {
+  const m = tick * 4 + kind;
+  if (m > nav.parked[i]) nav.parked[i] = m;
+}
+
+/** What stands parked on tile `i` this tick (PK_*, 0 = nothing). */
+export function parkedOn(nav: NavWorld, i: number, tick: number): number {
+  const m = nav.parked[i] - tick * 4;
+  return m > 0 ? m : 0;
+}
+
 const blockKindByDef = new Map<string, number>();
 
 /** How a structure def blocks ground movement (cached per def id; pure function of data). */
@@ -151,7 +167,7 @@ function createNav(world: World): NavWorld {
     airTick: new Int32Array(n).fill(-1),
     slotMask: new Uint8Array(n),
     slotTick: new Int32Array(n).fill(-1),
-    parkTick: new Int32Array(n).fill(-1),
+    parked: new Int32Array(n).fill(-1),
     stats: { expansions: 0, served: 0, flowsBuilt: 0, rebuilt: 0, lastTickExp: 0 },
   };
   for (let i = 0; i < n; i++) nav.eff[i] = effectiveTerrainAt(world, i);
