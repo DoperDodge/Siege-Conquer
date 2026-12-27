@@ -4,7 +4,7 @@
 import '@fallpoint/shared';
 import { CAMEO_NAME } from '@fallpoint/shared/art/index';
 import { rampById } from '@fallpoint/shared/data/palette';
-import { SF, UF, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { SF, STATUS_BITS, UF, type PrivateState, type StructureView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import type { GameClient } from '../../game/client';
 import { hudScaleFor, screenHudScale } from '../../game/layout';
@@ -13,6 +13,7 @@ import { CameoCell, buildableTooltip, type CameoGrid } from '../cameos';
 import { emptyCameo, type CameoModel } from '../model';
 import { INK } from '../panel';
 import { fitSegments, textWidth } from '../text';
+import { STATUS_CHIPS } from '../textures';
 import { HudImpl } from '../index';
 import { CAMEO_W, TABS, overlaps, relicMenu, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
 import { PX, setup, struct, unit, view } from './helpers';
@@ -1185,5 +1186,11 @@ describe('SPC powers in the HUD (D-CLIENT-32)', () => {
     expect(f.hud.phone!['info'].text).toBe('SWEEP  READY');
     f.frame();
     expect(f.hud.ctx.buttons.find((b) => b.region.name === 'aim-use')?.visible).toBe(true);
+  });
+});
+
+describe('the selection panel', () => {
+  it('has a chip for every status a unit can have (§11.7)', () => {
+    expect(STATUS_BITS.filter((id) => !STATUS_CHIPS[id])).toEqual([]);
   });
 });

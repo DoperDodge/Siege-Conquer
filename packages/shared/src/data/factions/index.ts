@@ -46,8 +46,8 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
   },
   voltwrights: {
     id: 'voltwrights', name: 'Voltwrights', tagline: 'The grid provides.', palette: ['#30e1b9', '#cd683d', '#323353'], difficulty: 2,
-    commander: { tierNames: ['Spark', 'Dynamo', 'Thunderbird'], statMods: {}, signature: sig('overcharge', 'Overcharge', 30, 'unit', 'A target structure or unit gets +100% output / fire rate / production for 8 s.', { durationSec: 8 }, 10) },
-    traits: [], drawbacks: [], uniqueStructures: ['tesla_coil', 'capacitor_bank'], roster: [], reskins: {}, superweapon: 'thunderhead_array',
+    commander: { tierNames: ['Spark', 'Dynamo', 'Thunderbird'], statMods: {}, signature: sig('overcharge', 'Overcharge', 30, 'entity', 'A unit or building of yours or an ally\'s gets twice as much done for 8 s: fire, production, output, repairs.', { durationSec: 8, pct: 100 }, 10, { on: ['paced'], brief: 'Twice as fast for {durationSec} s' }) },
+    traits: [], drawbacks: [], uniqueStructures: ['tesla_coil', 'capacitor_bank'], roster: [], reskins: { core_tower: 'conductor_tower' }, superweapon: 'thunderhead_array',
     headline: 'Generators +50%; unused power becomes cash', ruleBent: 'Power → cash', strength: 'Power economy, brutal at home', weakness: 'Weak when stretched off the Grid',
     howItPlays: ['Overbuild power and sell the surplus for cash.', 'Power lines electrocute enemies that cross them.', 'Your army runs on charge: fight inside your fields.'],
   },

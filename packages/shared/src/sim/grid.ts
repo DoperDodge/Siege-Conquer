@@ -8,8 +8,8 @@
 
 import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
-import { SUB_PER_TILE } from '../math/fixed';
 import { conducts, missesGrid, spareLinks } from './placerules';
+import { canAct, workPct } from './status';
 import { modifyStat } from './traits';
 import type { Structure, World } from './types';
 import { vox, emit } from './world';
@@ -189,10 +189,13 @@ export function linkLimit(world: World, s: Structure): number {
   return Math.round(modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeLinks', d.node.links));
 }
 
+/** How far a building of this type reaches as a node when it is this player's (tiles, 0 = it is no node). */
+export function nodeRangeOf(world: World, pid: number, d: StructureDef): number {
+  return d.node ? modifyStat(world, world.players[pid], 'structure', d, 'nodeRange', d.node.range) : 0;
+}
+
 export function nodeRange(world: World, s: Structure): number {
-  const d = structureDef(s.def);
-  if (!d.node) return 0;
-  return modifyStat(world, s.owner >= 0 ? world.players[s.owner] : undefined, 'structure', d, 'nodeRange', d.node.range);
+  return nodeRangeOf(world, s.owner, structureDef(s.def));
 }
 
 const NO_LINKS: readonly number[] = [];
@@ -221,13 +224,19 @@ export function drawsPower(d: StructureDef): boolean {
   return !!d.powerUse;
 }
 
-/** Satisfaction of the structure's Grid in ppm (0..1_000_000). Unpowered consumers → 0; no demand → 1e6. */
+/** Satisfaction of the structure's Grid in ppm (0..1_000_000). Unpowered consumers and whatever has an EMP → 0; no demand → 1e6. */
 export function satisfactionOf(world: World, s: Structure): number {
+  if (!canAct(s)) return 0;
   const d = structureDef(s.def);
   if (!drawsPower(d)) return 1_000_000;
   if (!s.on || s.state !== 'active') return 0;
   ensureGrids(world);
   return s.gridId ? s.satisfaction : 0;
+}
+
+/** How fast a building does what it does at the moment, in ppm: by the power it gets, and more than that while it is overcharged. */
+export function workRate(world: World, s: Structure): number {
+  return (satisfactionOf(world, s) * workPct(s)) / 100;
 }
 
 /** Main Grid satisfaction (ppm) for a player (1e6 when there is no Main Grid demand). */
@@ -251,28 +260,9 @@ export function mainGridPower(world: World, pid: number): { gen: number; demand:
   return { gen: g.gen, demand: g.demand, stored: g.stored, cap: g.cap, satisfaction: g.satisfaction };
 }
 
-/** Is a structure "powered" (on a Grid that has power) — Guardian tether anchors (§10.3)? */
+/** Is a structure "powered": on a Grid that has power, and not put out by an EMP? */
 export function isPowered(world: World, s: Structure): boolean {
-  if (s.state !== 'active' || !s.gridId) return false;
+  if (s.state !== 'active' || !s.gridId || !canAct(s)) return false;
   const g = ensureGrids(world).grids.get(s.gridId);
   return !!g && g.satisfaction > 0 && (g.gen > 0 || g.stored > 0);
-}
-
-/** Is a point within tether range of a powered structure of the player (Guardians, §10.3)? */
-export function inPowerTether(world: World, pid: number, x: number, y: number, rangeTiles: number): boolean {
-  const r = rangeTiles * SUB_PER_TILE;
-  const r2 = r * r;
-  for (const g of ensureGrids(world).grids.values()) {
-    if (g.owner !== pid || g.satisfaction <= 0 || (g.gen <= 0 && g.stored <= 0)) continue;
-    for (const s of g.members) {
-      const minX = s.tx * SUB_PER_TILE;
-      const minY = s.ty * SUB_PER_TILE;
-      const maxX = (s.tx + s.w) * SUB_PER_TILE;
-      const maxY = (s.ty + s.h) * SUB_PER_TILE;
-      const dx = x < minX ? minX - x : x > maxX ? x - maxX : 0;
-      const dy = y < minY ? minY - y : y > maxY ? y - maxY : 0;
-      if (dx * dx + dy * dy <= r2) return true;
-    }
-  }
-  return false;
 }

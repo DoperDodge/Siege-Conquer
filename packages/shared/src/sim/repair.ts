@@ -8,7 +8,7 @@ import { MILLI, SUB_PER_TILE, secToTicks } from '../math/fixed';
 import { satisfactionOf } from './grid';
 import { costFor, hasAll, LACK_VOX, spend } from './resources';
 import { forUnitsInRadius } from './spatial';
-import { canAct } from './status';
+import { canAct, workPct } from './status';
 import { dist2ToRect } from './targeting';
 import { modifyStat } from './traits';
 import type { Entity, Structure, Unit, World } from './types';
@@ -79,8 +79,9 @@ export function mendTick(world: World, s: Structure): void {
   let n = 0;
   for (const u of hurt) {
     if (r.max && n >= r.max) break;
-    if (!mend(world, u, (r.pctPerSec * UNIT_REPAIR.everySec * repairPct(world, s.owner, u)) / 100)) continue;
+    if (!mend(world, u, (r.pctPerSec * UNIT_REPAIR.everySec * repairPct(world, s.owner, u) * workPct(s)) / 10_000)) continue;
     u.fx.mendUntil = world.tick + step;
+    delete u.fx.mendBy;
     n++;
   }
 }

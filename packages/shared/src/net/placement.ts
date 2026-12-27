@@ -14,6 +14,7 @@ import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { isEmitter } from '../sim/beams';
 import type { PlanSpec } from '../sim/commands';
+import { dataStat } from '../sim/traits';
 import {
   TILE_BLOCKED,
   TILE_SPECIAL,
@@ -190,7 +191,7 @@ export function previewPlacement(info: MatchInfo, view: ViewSnapshot, def: strin
   }
 
   // ---- Grid connection (yellow) ----------------------------------------------------------------
-  out.grid = !needsGrid(d) || connectedToGrid(view, me, d, tx, ty, w, h, opts.pending);
+  out.grid = !needsGrid(d) || connectedToGrid(info, view, d, tx, ty, w, h, opts.pending);
   let ok = true;
   for (let k = 0; k < n; k++) {
     if (tiles[k] === PLACE_BLOCKED) ok = false;
@@ -316,6 +317,8 @@ interface Footprint {
 
 /** Can this structure of yours take one more link, as far as you know (§8.5)? */
 const takesLink = (view: ViewSnapshot, me: number) => (s: StructureView) => s.links.length < (structureDef(s.def).node?.links ?? 0) || spareIn(view, me).has(s.id);
+/** How far your nodes reach, by type (tiles). */
+const nodeReach = (info: MatchInfo) => (d: StructureDef) => (d.node ? dataStat(info.players[info.you].faction, 'structure', d, 'nodeRange', d.node.range) : 0);
 const standsOrWill = (s: StructureView) => s.state === 'active' || s.state === 'building' || s.state === 'plan';
 
 function planRect(p: PlanSpec): Footprint {
@@ -328,18 +331,20 @@ function planRect(p: PlanSpec): Footprint {
  * an edge with one of your structures (standing, building or planned, not isolated), or a Power Node reaches from one to
  * the other and can take one more link.
  */
-function connectedToGrid(view: ViewSnapshot, me: number, d: StructureDef, tx: number, ty: number, w: number, h: number, pending?: readonly PlanSpec[]): boolean {
+function connectedToGrid(info: MatchInfo, view: ViewSnapshot, d: StructureDef, tx: number, ty: number, w: number, h: number, pending?: readonly PlanSpec[]): boolean {
+  const me = info.you;
   const at = { tx, ty, w, h };
+  const reach = nodeReach(info);
   const takes = takesLink(view, me);
   for (const s of view.structures) {
     if (!isMine(s, me) || s.flags & SF.ISOLATED || !standsOrWill(s)) continue;
     const sd = structureDef(s.def);
-    if (wiredTo(d, at, sd, s, sd.node?.range ?? 0, takes)) return true;
+    if (wiredTo(d, at, sd, s, reach, takes)) return true;
   }
   for (const p of pending ?? []) {
     if (!hasStructureDef(p.def)) continue;
     const pd = structureDef(p.def);
-    if (wiredTo(d, at, pd, planRect(p), pd.node?.range ?? 0, () => true)) return true;
+    if (wiredTo(d, at, pd, planRect(p), reach, () => true)) return true;
   }
   return false;
 }
@@ -353,9 +358,11 @@ export function mainGridId(view: ViewSnapshot): number {
  * The Grid a building at (tx, ty) would be part of once all you have planned stands: your Main Grid if it gets there,
  * else an isolated one (its id), else 0.
  */
-export function plannedGrid(view: ViewSnapshot, me: number, def: string, tx: number, ty: number, pending: readonly PlanSpec[] = [], rot = 0): number {
+export function plannedGrid(info: MatchInfo, view: ViewSnapshot, def: string, tx: number, ty: number, pending: readonly PlanSpec[] = [], rot = 0): number {
+  const me = info.you;
   const main = mainGridId(view);
   const takes = takesLink(view, me);
+  const reach = nodeReach(info);
   const mine = view.structures.filter((s) => isMine(s, me) && standsOrWill(s));
   const plans = pending.filter((p) => hasStructureDef(p.def));
   const met = new Set<StructureView | PlanSpec>();
@@ -367,7 +374,7 @@ export function plannedGrid(view: ViewSnapshot, me: number, def: string, tx: num
     for (const s of mine) {
       if (met.has(s)) continue;
       const sd = structureDef(s.def);
-      if (!wiredTo(d, at, sd, s, sd.node?.range ?? 0, takes)) continue;
+      if (!wiredTo(d, at, sd, s, reach, takes)) continue;
       met.add(s);
       if (!s.gridId) todo.push({ def: s.def, at: s });
       else if (s.gridId === main) return main;
@@ -376,7 +383,7 @@ export function plannedGrid(view: ViewSnapshot, me: number, def: string, tx: num
     for (const p of plans) {
       if (met.has(p)) continue;
       const pd = structureDef(p.def);
-      if (!wiredTo(d, at, pd, planRect(p), pd.node?.range ?? 0, () => true)) continue;
+      if (!wiredTo(d, at, pd, planRect(p), reach, () => true)) continue;
       met.add(p);
       todo.push({ def: p.def, at: planRect(p) });
     }

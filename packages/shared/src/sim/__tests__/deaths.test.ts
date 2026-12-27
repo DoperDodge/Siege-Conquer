@@ -6,7 +6,7 @@ import { grantPickup } from '../pickups';
 import { placeBuilt } from '../systems/construction';
 import type { Entity, Unit, World } from '../types';
 import { spawnUnit } from '../world';
-import { benchCommander, collect, commander, core, placeUnit, player, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
+import { PLAIN, benchCommander, collect, commander, core, placeUnit, player, run, see, testSim, weaponsFree, wire, type TestSimOptions } from './helpers';
 
 const FX = 120;
 const FY = 120;
@@ -156,7 +156,7 @@ describe('deaths: commanders (§7.3)', () => {
 
 describe('deaths: Cores & elimination (§13.4)', () => {
   it('killer takes 20% cash, a Core Vault drops 50% cash + materials, units self-destruct after 10 s', () => {
-    const { sim, w } = setup(['bulwark', 'voltwrights', 'starfall']);
+    const { sim, w } = setup([PLAIN, PLAIN, PLAIN]);
     const p0 = player(sim, 0);
     p0.cash = 10_000 * MILLI;
     p0.materials.copper = 400 * MILLI;

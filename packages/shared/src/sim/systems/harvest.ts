@@ -11,6 +11,7 @@ import { Ore } from '../../data/terrain';
 import { HALF_TILE, MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { arrived, goalWasUnreachable, isMoving, issueMove, moveClassOf, passable, reachable, stopMoving } from '../nav';
 import { addCash } from '../resources';
+import { workPct } from '../status';
 import type { Structure, Unit, World } from '../types';
 import { tileExplored } from '../visibility';
 import { defineCommand } from './apply';
@@ -260,7 +261,7 @@ function step(world: World, u: Unit, hv: Hv, order: { k: 'harvest'; tile: number
         issueMove(world, u, tileX(world, hv.tile), tileY(world, hv.tile), { arriveRange: MINE_RANGE >> 1 });
         return;
       }
-      const k = Math.min(MINE_PER_TICK, world.map.oreAmount[hv.tile], cap - u.gold);
+      const k = Math.min((MINE_PER_TICK * workPct(u)) / 100, world.map.oreAmount[hv.tile], cap - u.gold);
       world.map.oreAmount[hv.tile] -= k;
       u.gold += k;
       if (u.gold >= cap) goReturn(world, u, hv);

@@ -109,7 +109,7 @@ describe('plannedGrid (§8.5): the Grid a new building would be part of', () => 
   const OUTPOST = 30;
   const plan = (id: number, def: string, tx: number, ty: number, w: number, h: number, state: StructureView['state'] = 'plan') => ({ ...struct(id, 0, def, tx, ty, w, h), state, gridId: 0 });
   const away = (id: number, def: string, tx: number, ty: number, w: number, h: number) => ({ ...struct(id, 0, def, tx, ty, w, h, SF.ISOLATED), gridId: OUTPOST });
-  const grid = (list: StructureView[], tx: number, ty: number, pending?: Parameters<typeof plannedGrid>[5]) => plannedGrid(view([myCore(), ...list]), 0, 'mass_driver', tx, ty, pending);
+  const grid = (list: StructureView[], tx: number, ty: number, pending?: Parameters<typeof plannedGrid>[5]) => plannedGrid(info(), view([myCore(), ...list]), 'mass_driver', tx, ty, pending);
 
   it('is the one it touches or a node reaches, else none', () => {
     expect(grid([], 8, 4)).toBe(1);

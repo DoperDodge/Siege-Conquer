@@ -11,17 +11,17 @@ import { defenseRole, type DefenseRole } from '../../data/classes';
 import { COMBAT, DEFENSES } from '../../data/constants';
 import { structureDef, unitDef } from '../../data/registry';
 import type { DamageType, StatusApplication, StructureDef, WeaponDef } from '../../data/types';
-import { HALF_TILE, isqrt, SUB_PER_TILE } from '../../math/fixed';
+import { HALF_TILE, MILLI, clamp, isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { ANGLE_UNITS, angleDiff, atan2Int, polar } from '../../math/trig';
 import { beamCrossing } from '../beams';
 import { armorOf, damageArea, damageEntity, isDamageable, onBeforeDamage } from '../damage';
 import { isSetUp } from '../deploy';
 import { stickyMineTick } from '../factions/contraband';
 import { postOf } from '../garrison';
-import { mainSatisfaction, satisfactionOf } from '../grid';
+import { mainGridPower, mainSatisfaction, satisfactionOf, workRate } from '../grid';
 import { healBase, mendTick, repairPct } from '../repair';
 import { forUnitsInRadius } from '../spatial';
-import { applyStatus, canAct, statusTick } from '../status';
+import { applyStatus, canAct, firePct, statusTick, workPct } from '../status';
 import { storeOf } from '../store';
 import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, overBarriers, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
 import { modifyStat } from '../traits';
@@ -240,6 +240,17 @@ function pierceBeam(world: World, h: Hit, x0: number, y0: number, tx: number, ty
 /** Fire one weapon of `shooter` at a target (or a ground point when target is null). */
 function fire(world: World, shooter: Entity, w: WeaponDef, key: string, target: Entity | null, px: number, py: number, multPct: number, forced: boolean, from = firePos(world, shooter)): void {
   const h = hitOf(shooter.id, shooter.owner, w, multPct, forced, from);
+  if (w.everybody) {
+    const hit: Unit[] = [];
+    forUnitsInRadius(world, from.x, from.y, weaponRangeSub(world, shooter, w), (u) => {
+      if (u.hp > 0 && weaponCanHit(w, u) && areEnemies(world, shooter.owner, u.owner) && pvpAllowed(world, shooter.owner, u.owner)) hit.push(u);
+    });
+    for (const u of hit) {
+      emit(world, { t: 'fx', id: w.id, x: from.x, y: from.y, x2: u.x, y2: u.y, owner: shooter.owner });
+      impact(world, h, u, u.x, u.y);
+    }
+    return;
+  }
   const over = overBarriers(shooter, w, target);
   // (An aimed shot has a clear line: inWeaponRange. One at the ground may end in a beam.)
   const stop = w.pierce || w.projectile || over ? null : beamCrossing(world, shooter.owner, from.x, from.y, px, py);
@@ -299,6 +310,11 @@ export function unitDamagePct(world: World, u: Unit): number {
   if (u.owner < 0) return pct;
   const d = unitDef(u.def);
   pct = modifyStat(world, world.players[u.owner], 'unit', d, 'damagePct', pct);
+  if (d.surplusBoost) {
+    const g = mainGridPower(world, u.owner);
+    const { perPU, maxPct } = d.surplusBoost;
+    pct = Math.floor((pct * (100 + clamp(Math.floor((g.gen - g.demand) / (perPU * MILLI)), 0, maxPct))) / 100);
+  }
   // Guardians fight at × Main Grid satisfaction (§10.3).
   if (d.flags?.includes('guardian')) pct = Math.floor((pct * mainSatisfaction(world, u.owner)) / PPM);
   return pct;
@@ -338,10 +354,11 @@ function unitFire(world: World, u: Unit): void {
   const weapons = weaponsOf(u);
   if (!weapons.length) return;
   const cds = u.cooldowns;
+  const step = firePct(u) / 100;
   for (let i = 0; i < weapons.length; i++) {
     const c = cds[i];
     if (c === undefined) cds[i] = 0;
-    else if (c > 0) cds[i] = c - 1;
+    else if (c > 0) cds[i] = c - step;
   }
   if (!canFireFrom(world, u) || !canAct(u)) {
     u.chargeTicks = 0;
@@ -377,7 +394,7 @@ function unitFire(world: World, u: Unit): void {
     if (multPct <= 0) break; // unpowered Guardians can't fight
     const pct = w.bonus ? Math.floor((multPct * bonusPct(u, w, target, pt.x, pt.y)) / 100) : multPct;
     fire(world, u, w, weaponKey(u, i), target, pt.x, pt.y, pct, forced || !target);
-    cds[i] = w.cooldownTicks;
+    cds[i] += w.cooldownTicks; // (what is left of this tick counts for the next shot)
     if (w.chargeTicks) u.chargeTicks = 0;
     u.lastFiredTick = world.tick;
   }
@@ -408,7 +425,7 @@ function gunsTick(world: World, u: Unit): void {
   const reach = weaponRangeSub(world, u, w) + (COMBAT.highGroundRangeBonus + 1) * SUB_PER_TILE;
   const hits = (e: Entity) => weaponCanHit(w, e) && inWeaponRange(world, u, w, e);
   guns.forEach((g, i) => {
-    if (g.cooldown > 0) g.cooldown--;
+    if (g.cooldown > 0) g.cooldown -= firePct(u) / 100;
     let t = may ? getEntity(world, g.target) : undefined;
     if (t && !(isValidTarget(world, u.owner, t) && hits(t))) t = undefined;
     const at = gunPos(u, d.at[i]);
@@ -416,7 +433,7 @@ function gunsTick(world: World, u: Unit): void {
     g.target = t ? t.id : 0;
     if (!t || g.cooldown > 0) return;
     fire(world, u, w, '', t, t.x, t.y, unitDamagePct(world, u), false, at);
-    g.cooldown = w.cooldownTicks;
+    g.cooldown += w.cooldownTicks;
     u.lastFiredTick = world.tick;
   });
 }
@@ -461,7 +478,7 @@ function nearestBundle(world: World, s: Structure, reach: (pr: Projectile) => bo
 
 function turretTick(world: World, s: Structure, d: StructureDef): void {
   const w = d.turret!;
-  const sat = s.owner >= 0 && !s.derelict ? satisfactionOf(world, s) : 0;
+  const sat = s.owner >= 0 && !s.derelict ? workRate(world, s) : 0;
   if (sat <= 0 || !canAct(s)) {
     s.targetId = 0;
     s.chargeTicks = 0;
@@ -523,7 +540,7 @@ function turretTick(world: World, s: Structure, d: StructureDef): void {
 
 /** Point Defense: shoot down the nearest interceptable enemy projectile in range (§10.2), Mass Driver bundles last. */
 function pointDefenseTick(world: World, s: Structure): void {
-  const sat = s.owner >= 0 && !s.derelict ? satisfactionOf(world, s) : 0;
+  const sat = s.owner >= 0 && !s.derelict ? workRate(world, s) : 0;
   if (sat <= 0 || !canAct(s)) {
     s.targetId = 0;
     return;
@@ -574,7 +591,7 @@ export function pointDefenseInterceptsPod(world: World, x: number, y: number, po
 function shieldTick(world: World, s: Structure, d: StructureDef): void {
   const sh = d.shield!;
   if (s.owner < 0 || s.derelict || world.tick < s.shieldRebootTick || s.shieldHp >= sh.hp) return;
-  const sat = satisfactionOf(world, s);
+  const sat = workRate(world, s);
   if (sat <= 0 || !canAct(s)) return;
   s.shieldHp = Math.min(sh.hp, s.shieldHp + regen(s.fx, 'shAcc', sh.regenPerSec, sat));
 }
@@ -589,7 +606,7 @@ function regen(fx: Record<string, any>, key: string, perSec: number, sat: number
 
 /**
  * Mender: heals own structures within radius 6 by 8% max HP every 3 s (× power satisfaction). A structure takes one
- * pulse every 3 s, however many Menders are around it.
+ * pulse every 3 s, however many Menders are around it, so that an overcharged one's pulses do more instead of coming sooner.
  */
 function menderTick(world: World, s: Structure): void {
   if (s.owner < 0 || s.derelict) return;
@@ -616,7 +633,7 @@ function menderTick(world: World, s: Structure): void {
       if (dist2ToRect(s.x, s.y, o) > r * r) continue;
       if (o.fx.mendedAt !== undefined && world.tick - o.fx.mendedAt < DEFENSES.menderIntervalSec * 20) continue;
       o.fx.mendedAt = world.tick;
-      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((healBase(o) * DEFENSES.menderHealPct * repairPct(world, s.owner, o)) / 10_000)));
+      o.hp = Math.min(o.maxHp, o.hp + Math.max(1, Math.floor((healBase(o) * DEFENSES.menderHealPct * repairPct(world, s.owner, o) * workPct(s)) / 1_000_000)));
       healed = true;
     }
   }
@@ -728,7 +745,7 @@ onBeforeDamage((world, target, dmg, o) => {
 function aegisTick(world: World, u: Unit): void {
   if (u.fx.aegisHp === undefined) u.fx.aegisHp = COMBAT.aegisHp;
   if (u.fx.aegisHp >= COMBAT.aegisHp || world.tick < (u.fx.aegisReboot ?? 0) || !canAct(u) || u.owner < 0) return;
-  const sat = mainSatisfaction(world, u.owner);
+  const sat = (mainSatisfaction(world, u.owner) * workPct(u)) / 100;
   if (sat <= 0) return;
   u.fx.aegisHp = Math.min(COMBAT.aegisHp, u.fx.aegisHp + regen(u.fx, 'aegisAcc', COMBAT.aegisRegenPerSec, sat));
 }

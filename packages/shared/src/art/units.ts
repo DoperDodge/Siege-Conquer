@@ -13,7 +13,7 @@ import type { UnitDef } from '../data/types';
 import { P } from '../data/palette';
 import { factionFigure, factionModel } from './factions';
 import { createImage, line, outline, setPx, getPx, CLEAR, blit, silhouette, type IndexedImage } from './image';
-import { FLAME_1, FLAME_2, FLAME_3, LIGHT, T0, T1, T2, T3, TREAD_A, TREAD_B, treads, wheel, type Barrel, type InfStyle, type InfWeapon, type Rotor, type UnitModel } from './parts';
+import { FLAME_1, FLAME_2, FLAME_3, GLOW_COLD, LIGHT, T0, T1, T2, T3, TREAD_A, TREAD_B, treads, wheel, type Barrel, type InfStyle, type InfWeapon, type Rotor, type UnitModel } from './parts';
 import { hiColor, sideColor, mat, renderFootprint, renderStack, projectPoint, vbox, vcyl, voxels, vpoly, vset, type Voxels } from './stack';
 import { buildSheet, centerCrop, outlineSheet } from './sheet';
 import { ArtRng } from './rng';
@@ -396,6 +396,8 @@ function frameRemap(anim: string, f: number): (m: number) => number {
         return thrust ? mat(f === 0 ? P.orange : P.redOrange) : 0;
       case LIGHT:
         return mat(f % 2 === 0 ? T3 : T1);
+      case GLOW_COLD:
+        return mat(f % 2 === 0 ? P.foam : P.aquaLight);
       default:
         return 0;
     }

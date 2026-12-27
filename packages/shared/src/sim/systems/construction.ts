@@ -17,6 +17,7 @@ import { conducts, needsGrid, nodeReaches, rectsTouch } from '../placerules';
 import { ramparts } from '../ramparts';
 import { healBase, repairPct } from '../repair';
 import { addMaterial, addCash, canAfford, costFor, hasAll, LACK_VOX, payProgress, refund, spend, toMilli, type MilliCost } from '../resources';
+import { workPct } from '../status';
 import { modifyStat } from '../traits';
 import type { Player, RebuildGhost, Structure, Unit, World } from '../types';
 import { structureStealthed } from '../vision/query';
@@ -49,8 +50,8 @@ export function builderSpeedPct(world: World, u: Unit): number {
     return Math.max(0, Math.round(modifyStat(world, p, 'unit', unitDef(u.def), 'buildSpeedPct', base)));
   }
   const d = unitDef(u.def);
-  if (d.buildSpeed) return Math.round(d.buildSpeed * 100);
-  if (d.flags?.includes('repairer')) return Math.round(BUILD.droneSpeed * 100);
+  if (d.buildSpeed) return Math.round(d.buildSpeed * workPct(u));
+  if (d.flags?.includes('repairer')) return Math.round(BUILD.droneSpeed * workPct(u));
   return 0;
 }
 

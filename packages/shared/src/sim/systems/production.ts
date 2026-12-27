@@ -11,6 +11,7 @@ import { HALF_TILE, SUB_PER_TILE } from '../../math/fixed';
 import { satisfactionOf } from '../grid';
 import { issueMove, nearestPassable } from '../nav';
 import { costFor, LACK_VOX, payProgress, refund } from '../resources';
+import { workPct } from '../status';
 import { missingRequirement } from '../tech';
 import { modifyStat } from '../traits';
 import type { Player, QueueCategory, QueueItem, Structure, Unit, World } from '../types';
@@ -231,8 +232,9 @@ export function production(world: World): void {
         continue;
       }
       const speed = Math.round(modifyStat(world, p, 'unit', d, 'productionSpeedPct', multiFactoryPct(producers.length)));
-      const sat = satisfactionOf(world, primary);
-      const inc = Math.floor((speed * sat) / 100_000);
+      // (Whichever of them is overcharged, the queue is what goes on faster.)
+      const sat = satisfactionOf(world, primary) * Math.max(...able.map(workPct));
+      const inc = Math.floor((speed * sat) / 10_000_000);
       if (inc <= 0) continue;
       const next = Math.min(it.total, it.progress + inc);
       const cost = costFor(world, p, 'unit', d);

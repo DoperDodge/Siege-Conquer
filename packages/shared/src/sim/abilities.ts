@@ -62,11 +62,11 @@ export function withinReach(from: { x: number; y: number }, a: Pick<AbilityDef, 
   return { x: from.x + Math.trunc((dx * r) / far), y: from.y + Math.trunc((dy * r) / far) };
 }
 
-/** Is this a unit or building the ability is for (whether or not anyone sees it)? What does harm is for enemies' only. */
+/** Is this a unit or building the ability is for (whether or not anyone sees it)? What does harm is for enemies' only, the rest for friends'. */
 export function abilitySuits(world: World, pid: number, a: AbilityDef, e: Entity): boolean {
   if (e.hp <= 0 || (e.kind === 'structure' && e.state !== 'active')) return false;
   if ((a.targeting === 'unit' || a.targeting === 'structure') && a.targeting !== e.kind) return false;
-  if (a.hostile && (e.owner < 0 || !areEnemies(world, pid, e.owner))) return false;
+  if (e.owner < 0 || areEnemies(world, pid, e.owner) !== !!a.hostile) return false;
   return !a.on || a.on.some((cls) => entityIs(e, cls));
 }
 
@@ -117,7 +117,7 @@ export function castAbility(world: World, u: Unit, a: AbilityDef, x?: number, y?
     px = e.x;
     py = e.y;
     target = e.id;
-  } else if (a.targeting === 'unit' || a.targeting === 'structure') {
+  } else if (a.targeting === 'unit' || a.targeting === 'structure' || a.targeting === 'entity') {
     const e = getEntity(world, target);
     if (!e || !reaches(world, u, a, e)) return false;
     px = e.x;

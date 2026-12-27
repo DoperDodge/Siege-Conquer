@@ -67,7 +67,7 @@ describe('M1 end-to-end: bot vs bot on the sandbox', () => {
     // Produce: a real army out of both factories, of the units its faction has (Guardians at home, §10.3).
     const army = [
       ['shieldwall', 'mortar_team', 'rampart_walker'],
-      ['rifleman', 'rocket_trooper', 'battle_tank'],
+      ['arc_trooper', 'coil_rover', 'tesla_tank'],
     ];
     for (const { id: pid, faction } of w.players) {
       expect(unitIds[pid].size).toBeGreaterThan(30);

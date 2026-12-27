@@ -103,6 +103,7 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   // What the ship does on Q (§15), by the signature's id (signatureIcon).
   smash_and_grab: { t: '...bb...|...bb...|.bbbbbb.|bb....bb|b..aa..b|b.aaaa.b|.baaaab.|...aa...', a: P.yellow, b: P.mist },
   raise_rampart: { t: '...aa...|..aaaa..|.aaaaaa.|...aa...|...aa...|b.b..b.b|bbbbbbbb|bbbbbbbb', a: P.yellow, b: P.orange },
+  overcharge: { t: '..aa..bb|.aa..bb.|aaa.bbb.|.aaa.bbb|..aa..bb|.aa..bb.|aa..bb..|a...b...', a: P.yellow, b: P.foam },
   // What units do on Z / X / C and what the ship can throw (§15), by the ability's id (abilityIcon).
   ability: { t: '...a....|...a....|..aba...|aabbbaa.|..aba...|...a....|...a....|........', a: P.yellow, b: P.white },
   harpoon: { t: '...aaaaa|......aa|.....a.a|....a..a|...a...a|..a.....|bb......|bb......', a: P.mist, b: P.copper },
@@ -112,6 +113,7 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   field_wall: { t: '........|aaabaaaa|aaabaaaa|bbbbbbbb|abaaaaba|abaaaaba|bbbbbbbb|aaabaaaa', a: P.orange, b: P.ink },
   field_traps: { t: 'a......a|aa....aa|.aabbaa.|..abba..|..abba..|.aabbaa.|aa.bb.aa|a..bb..a', a: P.mist, b: P.steel },
   field_mine: { t: '........|........|...bb...|.aabbaa.|aaaaaaaa|abaabaab|aaaaaaaa|.aaaaaa.', a: P.steel, b: P.brightRed },
+  field_node: { t: '...bb...|...bb...|aaaaaaaa|a..aa..a|b..aa..b|...aa...|..aaaa..|.aaaaaa.', a: P.copper, b: P.foam },
   taunt: { t: '......a.|...aaa.b|aaaaaa..|aaaaaa.b|aaaaaa..|.b.aaa.b|.bb...a.|........', a: P.yellow, b: P.mist },
   smoke_bomb: { t: '.....bb.|....b.bb|...ab...|.aaaa...|aabaaa..|aaaaaa..|aaaaaa..|.aaaa...', a: P.lavGrey, b: P.mist },
   sticky_mine: { t: 'a..aa..a|.aaaaaa.|.aabbaa.|aabbbbaa|aabbbbaa|.aabbaa.|.aaaaaa.|a..aa..a', a: P.steel, b: P.brightRed },
@@ -253,6 +255,8 @@ export const STATUS_CHIPS: Record<string, { icon?: string; letter: string; color
   entrenched: { icon: 'guard', letter: 'N', color: P.sky },
   tether_lost: { letter: 'T', color: P.amber },
   glitched: { letter: 'G', color: P.magenta },
+  drained: { letter: 'D', color: P.amber },
+  overcharged: { letter: 'O', color: P.foam },
 };
 
 /** Number of cached HUD textures (tests). */

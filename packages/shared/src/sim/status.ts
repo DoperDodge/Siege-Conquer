@@ -11,8 +11,8 @@ import { TERRAIN } from '../data/terrain';
 import type { StatusId } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { damageEntity } from './damage';
-import { modifyStatusTicks } from './traits';
-import type { Entity, StatusInstance, World } from './types';
+import { modifyStat, modifyStatusTicks } from './traits';
+import type { Entity, StatusInstance, Unit, World } from './types';
 
 /** Apply (or refresh/stack) a status effect. Chill at 3 stacks becomes Frozen; EMP ignores infantry. */
 export function applyStatus(world: World, e: Entity, id: StatusId, stacks: number, durationTicks: number, magnitude = 0, source = 0): void {
@@ -67,7 +67,7 @@ export function statusStacks(e: Entity, id: StatusId): number {
   return 0;
 }
 
-/** Speed multiplier percent from statuses (slow, chill, tether_lost; stun/frozen/EMP → 0). */
+/** Speed multiplier percent from statuses (slow, chill, tether_lost, drained; stun/frozen/EMP → 0). */
 export function statusSpeedPct(e: Entity): number {
   const list = e.statuses;
   if (!list.length) return 100;
@@ -88,8 +88,31 @@ export function statusSpeedPct(e: Entity): number {
       case 'tether_lost':
         pct = Math.floor(pct * GUARDIAN.tetherLostSpeedMult);
         break;
+      case 'drained':
+        pct = Math.floor((pct * (100 - s.magnitude)) / 100);
+        break;
     }
   }
+  return pct;
+}
+
+/** How fast a unit goes at the moment, in percent of its speed: what its statuses leave of it, and its faction's traits. */
+export function pacePct(world: World, u: Unit): number {
+  const pct = statusSpeedPct(u);
+  return pct && u.owner >= 0 ? modifyStat(world, world.players[u.owner], 'unit', unitDef(u.def), 'pacePct', pct) : pct;
+}
+
+/** How much a unit or building gets done in the same time, in percent of the usual (§15.5 Overcharge). */
+export function workPct(e: Entity): number {
+  let pct = 100;
+  for (const s of e.statuses) if (s.id === 'overcharged') pct += s.magnitude;
+  return pct;
+}
+
+/** How fast a unit's guns are ready again, in percent of the usual. */
+export function firePct(u: Unit): number {
+  let pct = workPct(u);
+  for (const s of u.statuses) if (s.id === 'drained') pct = (pct * (100 - s.magnitude)) / 100;
   return pct;
 }
 

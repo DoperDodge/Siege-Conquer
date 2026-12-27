@@ -14,8 +14,9 @@ import { allGrids, ensureGrids, mainGrid } from '../grid';
 import { adjacentRubberTrees } from '../placerules';
 import { addCash, addMaterial, earn } from '../resources';
 import { surging } from '../royale/surge';
+import { canAct, workPct } from '../status';
 import { BUFFER_MILLI, storeFor, type Store } from '../store';
-import { modifyIncome, modifyStat } from '../traits';
+import { modifyIncome, modifyStat, onSurplus } from '../traits';
 import type { Structure, World } from '../types';
 import { vox } from '../world';
 import { defineCommand } from './apply';
@@ -35,7 +36,7 @@ function windPU(world: World): number {
 
 /** Generator output this tick (milli-PU/s), burning fuel from the Grid store. */
 function generate(world: World, s: Structure, d: StructureDef, store: Store): number {
-  if (!d.powerGen || !s.on || s.state !== 'active') return 0;
+  if (!d.powerGen || !s.on || s.state !== 'active' || !canAct(s)) return 0;
   const role = structureRole(s.def);
   let pu = d.powerGen;
   if (s.def === 'core') pu = CORE_TIERS[world.players[s.owner].coreTier]!.power;
@@ -61,12 +62,12 @@ function generate(world: World, s: Structure, d: StructureDef, store: Store): nu
     }
   }
   if (world.night && (role === 'solar_panel' || role === 'large_solar')) pu *= DAY_NIGHT.solarNightMult;
-  return Math.round(modifyStat(world, world.players[s.owner], 'structure', d, 'powerGen', pu) * MILLI);
+  return Math.round((modifyStat(world, world.players[s.owner], 'structure', d, 'powerGen', pu) * MILLI * workPct(s)) / 100);
 }
 
 /** Demand this tick (milli-PU/s). Idle turrets draw 20% of their rating, firing turrets 100% (§8.7). */
 function demandOf(world: World, s: Structure, d: StructureDef): number {
-  if (!d.powerUse || !s.on || s.state !== 'active') return 0;
+  if (!d.powerUse || !s.on || s.state !== 'active' || !canAct(s)) return 0;
   let pu = d.powerUse;
   if ((d.turret || d.flags?.includes('pointDefense')) && !s.targetId) pu *= ECON.idleTurretPowerFrac;
   // Shield Projector: +20 PU/s while absorbing (combat sets fx.absorbUntil).
@@ -97,7 +98,7 @@ function power(world: World): void {
       const d = structureDef(s.def);
       gen += generate(world, s, d, store);
       demand += demandOf(world, s, d);
-      if (d.batteryPU) {
+      if (d.batteryPU && canAct(s)) {
         const c = d.batteryPU * MILLI;
         if (s.batteryStored > c) s.batteryStored = c;
         cap += c;
@@ -108,13 +109,16 @@ function power(world: World): void {
     let sat = PPM;
     if (gen >= demand) {
       // Surplus charges batteries in id order (energy per tick = PU/s ÷ 20).
-      let surplus = Math.floor((gen - demand) / 20);
+      const surplus = Math.floor((gen - demand) / 20);
+      let room = surplus;
       for (const b of batteries) {
-        if (surplus <= 0) break;
-        const k = Math.min(structureDef(b.def).batteryPU! * MILLI - b.batteryStored, surplus);
+        if (room <= 0) break;
+        const k = Math.min(structureDef(b.def).batteryPU! * MILLI - b.batteryStored, room);
         b.batteryStored += k;
-        surplus -= k;
+        room -= k;
       }
+      const left = gen - demand - (surplus - room) * 20;
+      if (g.main && left > 0 && batteries.every((b) => b.batteryStored >= structureDef(b.def).batteryPU! * MILLI)) onSurplus(world, world.players[g.owner], left);
     } else if (g.main && (world.players[g.owner].fx.chronoUntil ?? 0) > world.tick) {
       // Chrono Battery (§13.3): the Main Grid holds 100% without draining its batteries.
     } else {
@@ -229,10 +233,10 @@ export function extractPlan(world: World, s: Structure): ExtractPlan {
 function extract(world: World, s: Structure, d: StructureDef, store: Store): void {
   if (!s.fx.ex || (world.tick + s.id) % 20 === 0) s.fx.ex = extractPlan(world, s);
   const plan = s.fx.ex as ExtractPlan;
-  if (!plan.mat || plan.rate <= 0) return;
+  if (!plan.mat || plan.rate <= 0 || !canAct(s)) return;
   const sat = d.powerUse ? s.satisfaction : PPM;
   if (sat <= 0) return;
-  let rate = plan.rate;
+  let rate = (plan.rate * workPct(s)) / 100;
   // Water Boost (§9.4): +50% output for 1 water/s.
   if (s.waterBoost && plan.mat !== 'water' && store.take('water', Math.round((ECON.waterBoostUse * MILLI) / 20))) rate = Math.floor(rate * ECON.waterBoostMult);
   s.acc += Math.floor((rate * sat) / PPM);
@@ -273,7 +277,7 @@ const RECYCLE: [MaterialId, number][] = [
 
 function craft(world: World, s: Structure, d: StructureDef, store: Store): void {
   const cr = d.crafter!;
-  if (!s.on) return;
+  if (!s.on || !canAct(s)) return;
   const total = Math.round(cr.cycleSec * 20) * 1000;
   if (!s.fx.loaded) {
     // Inputs are taken at the start of a cycle.
@@ -285,7 +289,7 @@ function craft(world: World, s: Structure, d: StructureDef, store: Store): void 
     s.craftTicks = 0;
   }
   const sat = d.powerUse ? s.satisfaction : PPM;
-  if (s.craftTicks < total) s.craftTicks = Math.min(total, s.craftTicks + Math.floor((1000 * sat) / PPM));
+  if (s.craftTicks < total) s.craftTicks = Math.min(total, s.craftTicks + Math.floor((10 * workPct(s) * sat) / PPM));
   if (s.craftTicks < total) return;
   // Output; held at 100% while there's no room.
   let outs: [MaterialId, number][];
@@ -328,9 +332,9 @@ function stipendAndDerricks(world: World): void {
   }
   const derrick = Math.round((ECON.derrickPerSec * MILLI) / 20);
   for (const s of world.structures.values()) {
-    if (s.owner < 0 || s.state !== 'active' || structureRole(s.def) !== 'derrick') continue;
+    if (s.owner < 0 || s.state !== 'active' || structureRole(s.def) !== 'derrick' || !canAct(s)) continue;
     const p = world.players[s.owner];
-    if (p.alive) addCash(world, p, surging(world, s) ? derrick * SURGE.payMult : derrick, 'derrick');
+    if (p.alive) addCash(world, p, (derrick * (surging(world, s) ? SURGE.payMult : 1) * workPct(s)) / 100, 'derrick');
   }
 }
 

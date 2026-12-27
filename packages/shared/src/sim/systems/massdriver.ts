@@ -4,7 +4,7 @@
 import { ECON, MASS_DRIVER } from '../../data/constants';
 import { isqrt, SUB_PER_TILE } from '../../math/fixed';
 import { BUNDLE, driverRoutes, gridNeeds, pickCargo } from '../drivers';
-import { gridOf, mainGrid, satisfactionOf, type GridInfo } from '../grid';
+import { gridOf, mainGrid, satisfactionOf, workRate, type GridInfo } from '../grid';
 import { addCash, addMaterial } from '../resources';
 import { giveMedals } from '../royale/medals';
 import { canAct } from '../status';
@@ -103,7 +103,7 @@ export function massDrivers(world: World, drivers: readonly Structure[]): void {
       main.id,
     );
     for (const s of own) {
-      if (s.cooldown > 0) s.cooldown -= Math.floor(satisfactionOf(world, s) / 1000);
+      if (s.cooldown > 0) s.cooldown -= Math.floor(workRate(world, s) / 1000);
       if (s.cooldown > 0) continue;
       const to = world.structures.get(routes.get(s.id) ?? 0);
       if (to && send(world, s, to)) s.cooldown += RELOAD;

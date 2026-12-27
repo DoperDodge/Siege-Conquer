@@ -330,7 +330,7 @@ describe('getting at the defenders', () => {
   });
 
   it('sends only those after aircraft who can hit them', () => {
-    const b = war('normal', ['voltwrights', 'starfall']);
+    const b = war('normal', [PLAIN, 'starfall']);
     const { sim, far, fx, fy } = b;
     far.hp = far.maxHp = 90_000;
     const tanks = army(sim, 0, 'battle_tank', 6, fx - 10, fy - 1);
@@ -695,8 +695,8 @@ describe('at home', () => {
 });
 
 describe('what it builds', () => {
-  const setup = (used: number, faction: FactionId = 'voltwrights') => {
-    const { sim, bot, w, hx, hy } = war('normal', [faction, 'starfall']); // Bulwark has no combat aircraft
+  const setup = (used: number, faction: FactionId = PLAIN) => {
+    const { sim, bot, w, hx, hy } = war('normal', [faction, 'starfall']);
     rich(w, 0);
     const p = w.players[0];
     p.coreTier = 2;

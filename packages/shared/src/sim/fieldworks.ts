@@ -1,8 +1,10 @@
 // Field works (§9.1): what abilities put up in the field (a Sapper's walls, traps and mines), inside the Build Area or out of
 // it, finished and paid for at once.
 
-import { structureDef } from '../data/registry';
+import { factionStructureId, structureDef } from '../data/registry';
+import type { AbilityHandler } from './abilities';
 import { validatePlacement } from './buildarea';
+import { rowAcross } from './placerules';
 import { costFor, LACK_VOX, lackFor, spend } from './resources';
 import { buildTicks, inTheWay, noteWork, placeBuilt, stepAside } from './systems/construction';
 import type { Unit, World } from './types';
@@ -44,3 +46,10 @@ export function layWorks(world: World, pid: number, defId: string, tiles: readon
   if (!laid && why) emit(world, { t: 'alert', to: pid, kind: `placement:${why}`, x: 0, y: 0 });
   return laid;
 }
+
+/** An ability that puts up `count` of a `structure`: a row across the way from where the caster was told to, or a single one. */
+export const castWorks: AbilityHandler = ({ world, caster, ability, x, y, from }) => {
+  const q = ability.params as { structure: string; count: number };
+  const def = factionStructureId(world.players[caster.owner].faction, q.structure);
+  return layWorks(world, caster.owner, def, rowAcross(from.x, from.y, x, y, q.count));
+};

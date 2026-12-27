@@ -86,6 +86,8 @@ export interface WeaponDef {
   pierce?: boolean;
   /** EXT: melee weapon (no projectile, range ≤ 1). */
   melee?: boolean;
+  /** EXT: hits all enemy units in range at once, whichever it is after, and no buildings. */
+  everybody?: boolean;
   bonus?: DamageBonus[];
 }
 
@@ -99,8 +101,8 @@ export interface AbilityDef {
   /** EXT: it can be used so often in a row; each use is back `cooldownSec` after the one before it. */
   charges?: number;
   cost?: Cost;
-  /** 'near': whatever it works on is nearest within `range`; there's nothing to aim. */
-  targeting: 'none' | 'point' | 'unit' | 'structure' | 'self' | 'near';
+  /** 'entity': a unit or a building. 'near': whatever it works on is nearest within `range`; there's nothing to aim. */
+  targeting: 'none' | 'point' | 'unit' | 'structure' | 'entity' | 'self' | 'near';
   range?: number;
   /** EXT: takes so long, and the caster has to stay in range all the while; breaking off costs nothing. */
   channelSec?: number;
@@ -110,7 +112,7 @@ export interface AbilityDef {
   desc?: string;
   /** EXT: what it does in a few words, for whoever is aiming it; `{x}` stands for the parameter of that name. */
   brief?: string;
-  /** EXT: hurts or hampers enemies: can't be used during the Grace Period, or on friends (§15). */
+  /** EXT: hurts or hampers enemies: can't be used during the Grace Period, or on friends (§15). Everything else is for friends only. */
   hostile?: boolean;
   /** EXT: what it works on, any of these classes (data/classes.ts); without it, on whatever `targeting` says. */
   on?: string[];
@@ -127,6 +129,8 @@ export interface DeployDef {
   wall?: number;
   /** Damage it takes is divided by 1 + this much percent. */
   armorPct?: number;
+  /** Its weapons reach so many percent farther. */
+  rangePct?: number;
   /** Guns it has only then, each with a target of its own, and where they stand, in tiles [ahead, to the right]. (They hit at once.) */
   guns?: { weapon: WeaponDef; at: readonly (readonly [number, number])[] };
 }
@@ -171,6 +175,12 @@ export interface UnitDef {
   /** EXT: a shield ahead of it takes `pct` percent off whatever comes from there: an arc this wide, in degrees. */
   frontShield?: { pct: number; arcDeg: number };
   deploy?: DeployDef;
+  /** EXT: a power field around it, so many tiles wide, once it has stood still for so long (§15.5). */
+  pylon?: { radius: number; afterSec: number };
+  /** EXT: mends hurt units of this class (data/classes.ts) on its side. */
+  mends?: { hpPerSec: number; on: string };
+  /** EXT: 1% more damage for every so many PU/s that nobody on its owner's Main Grid needs, up to `maxPct`. */
+  surplusBoost?: { perPU: number; maxPct: number };
   /** EXT: Pre-requisite structures beyond tier gating. */
   requires?: string[];
 }
@@ -208,6 +218,8 @@ export interface StructureDef {
   buildArea?: { radiusMult: number; minSpacing?: number }; // Core Tower: { radiusMult: 0.8, minSpacing: 6 }
   produces?: string[];
   garrison?: number;
+  /** What it can do when told to. */
+  ability?: AbilityDef;
   sprite: { sheet: string; rotations: 1 | 4 };
   hotkey?: string;
   /** EXT: sidebar tab (§18.3). */
@@ -355,6 +367,8 @@ export type StatusId =
   | 'frozen'
   | 'burning'
   | 'emp'
+  | 'drained'
+  | 'overcharged'
   | 'revealed'
   | 'clouded'
   | 'haunted'

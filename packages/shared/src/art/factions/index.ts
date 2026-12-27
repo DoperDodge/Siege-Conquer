@@ -4,8 +4,9 @@ import type { Builder, FactionLooks, InfStyle, Posts, UnitModel } from '../parts
 import type { UnitDef } from '../../data/types';
 import { BULWARK_LOOKS } from './bulwark';
 import { PLUNDER_LOOKS } from './plunder';
+import { VOLTWRIGHT_LOOKS } from './voltwrights';
 
-const LOOKS: readonly FactionLooks[] = [PLUNDER_LOOKS, BULWARK_LOOKS];
+const LOOKS: readonly FactionLooks[] = [PLUNDER_LOOKS, BULWARK_LOOKS, VOLTWRIGHT_LOOKS];
 
 function find<T>(id: string, of: (l: FactionLooks) => Record<string, T> | undefined): T | undefined {
   for (const l of LOOKS) {

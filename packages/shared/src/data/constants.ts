@@ -298,6 +298,8 @@ export const BEHAVIOR = {
   repairDroneRangeTiles: 3,
   repairDroneHpPerSec: 25,
   repairDroneScanTiles: 12,
+  /** Units that mend others (§15.5 Linesman) do it from this near (tiles, between their middles). */
+  mendTiles: 2,
   /** Units that fetch what lies about (§15.1 Magpie): how far from their post (tiles). */
   collectTiles: 10,
   /** Units with their guns along the sides turn one of them to the enemy this fast (angle units per tick, 1024 = 360°). */
@@ -310,9 +312,9 @@ export const BEHAVIOR = {
   captureBelowPct: 50,
   /** Capture channel by structure (Ancient Spire 20 s, §16); every other capture is instant (C&C). */
   captureSec: { ancient_spire: 20 } as Record<string, number>,
-  /** Guardians re-check their tether this often; clamped move orders stop this far from a powered structure (tiles). */
+  /** Guardians re-check their tether this often; clamped move orders stop this far inside its edge (tiles). */
   tetherCheckTicks: 5,
-  tetherClampTiles: 9.5,
+  tetherSlackTiles: 0.5,
 };
 
 // ---------------------------------------------------------------- Combat (§11)

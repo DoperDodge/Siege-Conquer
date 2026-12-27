@@ -51,6 +51,8 @@ export interface TraitRules {
   dealt?: (world: World, p: Player, q: TraitParams, target: Entity, dealt: number) => void;
   /** Once a tick, when everything has moved and nothing has fired yet. */
   tick?: (world: World, p: Player, q: TraitParams) => void;
+  /** Once a tick: the power nobody on p's Main Grid has any use for, its batteries full (milli-PU/s, above 0). */
+  surplus?: (world: World, p: Player, q: TraitParams, left: number) => void;
 }
 
 const rules = new Map<string, TraitRules>();
@@ -74,6 +76,7 @@ interface Compiled {
   damage: Hook<'damage'>[];
   dealt: Hook<'dealt'>[];
   tick: Hook<'tick'>[];
+  surplus: Hook<'surplus'>[];
   stats: Map<string, [TraitParams, StatHook][]>;
   mods: TraitMod[];
   /** Percentages by stat and def, looked up once. */
@@ -87,7 +90,7 @@ function traitsOf(f: FactionId): Compiled {
   const d = FACTIONS[f];
   const old = cache.get(f);
   if (old && old.traits === d.traits && old.drawbacks === d.drawbacks && old.version === version) return old;
-  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], damage: [], dealt: [], tick: [], stats: new Map(), mods: [], pct: new Map() };
+  const c: Compiled = { traits: d.traits, drawbacks: d.drawbacks, version, income: [], bounty: [], status: [], damage: [], dealt: [], tick: [], surplus: [], stats: new Map(), mods: [], pct: new Map() };
   for (const t of [...d.traits, ...d.drawbacks]) {
     c.mods.push(...(t.mods ?? []));
     const r = rules.get(t.id);
@@ -98,6 +101,7 @@ function traitsOf(f: FactionId): Compiled {
     if (r.damage) c.damage.push([t.params, r.damage]);
     if (r.dealt) c.dealt.push([t.params, r.dealt]);
     if (r.tick) c.tick.push([t.params, r.tick]);
+    if (r.surplus) c.surplus.push([t.params, r.surplus]);
     for (const [stat, h] of Object.entries(r.stats ?? {})) c.stats.set(stat, [...(c.stats.get(stat) ?? []), [t.params, h]]);
   }
   cache.set(f, c);
@@ -151,6 +155,17 @@ export function modifyStat(world: World, p: Player | undefined, kind: Kind, def:
   return v;
 }
 
+/** The numbers of one of the faction's traits or drawbacks; undefined when it has no such trait. */
+export function traitParams(faction: FactionId, id: string): TraitParams | undefined {
+  const c = traitsOf(faction);
+  return (c.traits.find((t) => t.id === id) ?? c.drawbacks.find((t) => t.id === id))?.params;
+}
+
+/** What the faction's data alone makes of a stat, without the code of its traits: for the client, which has no World. */
+export function dataStat(faction: FactionId, kind: Kind, def: Def, stat: string, value: number): number {
+  return scaled(value, percents(traitsOf(faction), kind, def, stat));
+}
+
 /** What killing something of `victim`'s is worth to an enemy (milli-$; undefined = nobody's). */
 export function modifyBounty(world: World, victim: Player | undefined, milli: number): number {
   let v = milli;
@@ -173,6 +188,11 @@ export function damageDealt(world: World, by: Player, target: Entity, dealt: num
 /** What the traits do by themselves, for everybody still in the match. */
 export function traitsTick(world: World): void {
   for (const p of world.players) if (p.alive) for (const [q, h] of traitsOf(p.faction).tick) h(world, p, q);
+}
+
+/** Power nobody on this player's Main Grid has any use for, its batteries full (milli-PU/s, above 0). */
+export function onSurplus(world: World, p: Player, left: number): void {
+  for (const [q, h] of traitsOf(p.faction).surplus) h(world, p, q, left);
 }
 
 /** How long a status lasts on this unit or building (ticks). */

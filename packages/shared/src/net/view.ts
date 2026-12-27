@@ -25,9 +25,11 @@ import { atan2Int, dir16 } from '../math/trig';
 import { channelProgress } from '../sim/abilities';
 import { beams, beamTileAt } from '../sim/beams';
 import { changing } from '../sim/deploy';
+import { batteryPct } from '../sim/fields';
 import { isMined } from '../sim/factions/contraband';
 import type { LobbySettings } from '../sim/settings';
 import { allGrids, mainGridPower } from '../sim/grid';
+import { canAct, hasStatus } from '../sim/status';
 import { missingRequirement } from '../sim/tech';
 import type { CargoId, MapSite, Order, Phase, Player, QueueCategory, SimEvent, Structure, StructureState, Unit, World } from '../sim/types';
 import { NEUTRAL, QUEUE_CATEGORIES } from '../sim/types';
@@ -48,7 +50,7 @@ import { canAfford, costFor, fromMilli } from '../sim/resources';
 import { foreignUnits } from '../sim/systems/production';
 
 /** Bumped whenever the shape of MatchInfo / ViewSnapshot changes (checked by the M2 codec). */
-export const VIEW_VERSION = 24;
+export const VIEW_VERSION = 25;
 
 /** Fog states per tile (§12.1). */
 export const FOG_SHROUD = 0;
@@ -141,11 +143,15 @@ export const SF = {
   WATER_BOOST: 1 << 23,
   /** Infantry in it (§11.9), seen by everyone who sees the building. */
   MANNED: 1 << 24,
+  /** Put out by an EMP or frozen: it does nothing (§11.7). Seen by everyone who sees the building. */
+  DISABLED: 1 << 25,
+  /** Gets twice as much done for a while (§15.5 Overcharge). Seen by everyone who sees the building. */
+  OVERCHARGED: 1 << 26,
 } as const;
 
 /** Bit index of each status effect in UnitView.status (§11.7). */
 export const STATUS_BITS: StatusId[] = [
-  'slow', 'stun', 'chill', 'frozen', 'burning', 'emp', 'revealed', 'clouded', 'haunted', 'hacked', 'corroded', 'entrenched', 'tether_lost', 'glitched',
+  'slow', 'stun', 'chill', 'frozen', 'burning', 'emp', 'revealed', 'clouded', 'haunted', 'hacked', 'corroded', 'entrenched', 'tether_lost', 'glitched', 'drained', 'overcharged',
 ];
 
 // ------------------------------------------------------------------------------------------ public match info
@@ -236,6 +242,8 @@ export interface UnitView {
   inside: number;
   /** What an own unit is on its way to use an ability on. */
   cast: CastView | null;
+  /** How full the battery of a unit on your side is, 0..100 (§15.5 Electric Army); −1 = it has none, or it's not for you to know. */
+  charge: number;
 }
 
 /** An ability (its id), the spot it is for, and where the unit was when it was told to, all in sub-units. */
@@ -461,8 +469,10 @@ export interface PrivateState {
   commanderRespawnTick: number;
   commanderDeaths: number;
   abilities: AbilityCooldowns;
-  /** Your units' own abilities that are cooling down: unit id → ability id → the tick it is ready again. */
+  /** Your units' and buildings' own abilities that are cooling down: id → ability id → the tick it is ready again. */
   abilityReady: Record<number, Record<string, number>>;
+  /** What is in your batteries that can do something with it (a Capacitor Bank, §15.5): id → PU, by the hundred. */
+  charge: Record<number, number>;
   /** Faction signature ability id (Q). */
   signature: string;
   cmdr: { assist: boolean; priority: number; mineTile: number };
@@ -1026,6 +1036,7 @@ function unitView(world: World, pid: number, team: number, u: Unit, visible: Set
     cargo,
     inside,
     cast,
+    charge: flags & (UF.OWN | UF.ALLY) ? batteryPct(world, u) : -1,
   };
 }
 
@@ -1058,6 +1069,8 @@ function structureView(world: World, pid: number, team: number, p: Player, s: St
   if (s.fx.sentinels) flags |= SF.ARMED;
   const holder = holderOf(world, s);
   if (s.garrison.length) flags |= SF.MANNED;
+  if (!canAct(s)) flags |= SF.DISABLED;
+  if (hasStatus(s, 'overcharged')) flags |= SF.OVERCHARGED;
   let links = NO_LINKS;
   if (s.links.length) {
     links = [];
@@ -1398,6 +1411,7 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
       payload: cmdr ? remaining(cmdr.abilityReady.payload, tick) : 0,
     },
     abilityReady: coolingDown(world, p.id),
+    charge: charged(world, p.id),
     signature,
     cmdr: { assist: p.cmdr.assist, priority: p.cmdr.priority, mineTile: p.cmdr.mineTile },
     queues: queues(world, p),
@@ -1439,12 +1453,26 @@ function privateState(world: World, p: Player, state: ViewerState, power: PowerV
   };
 }
 
-/** What of the units' own abilities isn't ready yet; the commander's are in `abilities`. */
+/** What of the units' and buildings' own abilities isn't ready yet; the commander's are in `abilities`. */
 function coolingDown(world: World, pid: number): PrivateState['abilityReady'] {
   const out: PrivateState['abilityReady'] = {};
   for (const u of world.units.values()) {
     if (u.owner !== pid) continue;
     for (const a of unitDef(u.def).abilities) if (u.abilityReady[a.id] > world.tick) (out[u.id] ??= {})[a.id] = u.abilityReady[a.id];
+  }
+  for (const s of world.structures.values()) {
+    const a = s.owner === pid ? structureDef(s.def).ability : undefined;
+    if (a && s.fx.abilityReady > world.tick) out[s.id] = { [a.id]: s.fx.abilityReady };
+  }
+  return out;
+}
+
+function charged(world: World, pid: number): PrivateState['charge'] {
+  const out: PrivateState['charge'] = {};
+  for (const s of world.structures.values()) {
+    if (s.owner !== pid) continue;
+    const d = structureDef(s.def);
+    if (d.ability && d.batteryPU) out[s.id] = Math.floor(s.batteryStored / (100 * MILLI)) * 100;
   }
   return out;
 }

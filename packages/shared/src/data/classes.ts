@@ -25,6 +25,17 @@ export function isTroop(d: UnitDef): boolean {
   return ARMY_FACTORIES.has(d.producedAt) && !NOT_TROOPS.some((f) => d.flags?.includes(f));
 }
 
+/** Does it get something done at a pace that can be driven up (§15.5 Overcharge): fire, make, dig, burn, mend or build? */
+function isPaced(kind: 'unit' | 'structure', def: UnitDef | StructureDef): boolean {
+  if (kind === 'structure') {
+    const s = def as StructureDef;
+    return !!(defenseRole(s) || s.produces?.length || s.powerGen || s.extractor || s.crafter || s.repair || s.flags?.includes('massDriver') || structureRole(s.id) === 'derrick');
+  }
+  const u = def as UnitDef;
+  const does = (flag: string) => !!u.flags?.includes(flag);
+  return !does('commander') && !!(u.weapons.length || u.harvest || u.buildSpeed || u.mends || does('repairer') || does('aegis'));
+}
+
 /** What a player lives on (§15.1): Harvesters, Refineries, drills, Depots and Exchanges, by role. */
 const ECONOMY = new Set(['harvester', 'refinery', 'mechanical_drill', 'pneumatic_drill', 'laser_drill', 'aether_extractor', 'depot', 'exchange']);
 
@@ -32,14 +43,16 @@ const ECONOMY = new Set(['harvester', 'refinery', 'mechanical_drill', 'pneumatic
  * Does this unit or building belong to class `cls`?
  * Units: 'units' (all), 'troops', 'ground_troops', 'infantry', 'vehicles', 'aircraft' (the last three among the troops); 'ground_units'
  * and, without the infantry, 'ground_vehicles' are whatever is on the ground, Harvesters, Guardians and the map's own too.
- * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2).
- * Both: 'economy', 'role:<common id>' (that thing or a faction's version of it), 'id:<id>'.
+ * Buildings: 'structures' (all), 'walls', 'turrets' (everything of §10.2), 'generators' (not the Core), 'nodes' (whatever has links to give).
+ * Both: 'economy', 'paced' (gets something done at a pace, commanders left out), 'role:<common id>' (that thing or a faction's
+ * version of it), 'id:<id>'.
  */
 export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef, cls: string): boolean {
   if (cls.startsWith('id:')) return def.id === cls.slice(3);
   const role = () => (kind === 'unit' ? unitRole(def.id) : structureRole(def.id));
   if (cls.startsWith('role:')) return role() === cls.slice(5);
   if (cls === 'economy') return ECONOMY.has(role());
+  if (cls === 'paced') return isPaced(kind, def);
   if (kind === 'structure') {
     const s = def as StructureDef;
     switch (cls) {
@@ -49,6 +62,10 @@ export function inClass(kind: 'unit' | 'structure', def: UnitDef | StructureDef,
         return !!s.flags?.includes('wall');
       case 'turrets':
         return defenseRole(s) !== null;
+      case 'generators':
+        return !!s.powerGen && role() !== 'core';
+      case 'nodes':
+        return !!s.node;
       default:
         return false;
     }

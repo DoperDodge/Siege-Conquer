@@ -211,6 +211,8 @@ function build(c: Record<string, unknown>): Command {
       return clean({ t: 'rally', ids: ids(c.ids), x: coord(c.x), y: coord(c.y), target: optRef(c.target) });
     case 'primary':
       return { t: 'primary', id: id(c.id) };
+    case 'struct_ability':
+      return { t: 'struct_ability', id: id(c.id) };
     case 'upgrade':
       return clean({ t: 'upgrade', upgrade: ident(c.upgrade), id: c.id === undefined ? undefined : id(c.id) });
     case 'superweapon_fire':

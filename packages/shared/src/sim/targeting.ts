@@ -15,6 +15,7 @@ import type { WeaponDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { beamCrossing, beams } from './beams';
 import { armorOf, isDamageable } from './damage';
+import { isSetUp } from './deploy';
 import { holderOf, postOf } from './garrison';
 import { forUnitsInRadius } from './spatial';
 import { hasStatus } from './status';
@@ -56,7 +57,7 @@ export function weaponCanHit(w: WeaponDef, target: Entity): boolean {
   if (target.kind === 'unit') {
     if (target.inside) return false;
     if (isAirborne(target) ? !w.targetsAir : !w.targetsGround) return false;
-  } else if (!w.targetsGround) return false;
+  } else if (!w.targetsGround || w.everybody) return false;
   return DAMAGE_MATRIX[w.damageType][armorOf(target)] !== 0;
 }
 
@@ -86,6 +87,7 @@ export function mayAttack(world: World, attackerOwner: number, target: Entity, f
 export function weaponRangeSub(world: World, attacker: Entity, w: WeaponDef): number {
   let tiles = w.range;
   if (attacker.kind === 'unit') {
+    if (isSetUp(attacker)) tiles = (tiles * (100 + (unitDef(attacker.def).deploy?.rangePct ?? 0))) / 100;
     tiles += rankRangeBonus(attacker);
     if (postOf(world, attacker)) tiles += 1;
     if (attacker.owner >= 0) tiles = modifyStat(world, world.players[attacker.owner], 'unit', unitDef(attacker.def), 'range', tiles);

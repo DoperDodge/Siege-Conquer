@@ -3,3 +3,4 @@ import './plunder';
 import './contraband';
 import './brood';
 import './bulwark';
+import './voltwrights';

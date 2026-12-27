@@ -35,7 +35,7 @@ import { coreBuildRadius, footprintInArea } from '../sim/buildarea';
 import { relaunchClosed, relaunchCost, relaunchDescending } from '../sim/royale/relaunch';
 import type { Command } from '../sim/commands';
 import { staysPut } from '../sim/deploy';
-import { mainGridPower, onMainGrid } from '../sim/grid';
+import { mainGridPower, nodeRangeOf, onMainGrid } from '../sim/grid';
 import { footprintOf, needsGrid, nodeReaches } from '../sim/placerules';
 import { exchangePrice, marketOf } from '../sim/exchange';
 import { coreUpgradeBlocked, coreUpgradeCost } from '../sim/systems/construction';
@@ -1567,7 +1567,7 @@ export class Bot {
         if (!this.sendPlan(node, n.tx, n.ty, 0)) return false;
         // The last one of the chain: the building goes up at the same time.
         const nd = structureDef(node);
-        if (nodeReaches(n.tx, n.ty, nd.size[0], nd.size[1], nd.node!.range, site.tx, site.ty, w, h)) this.sendPlan(defId, site.tx, site.ty, r.want.rot);
+        if (nodeReaches(n.tx, n.ty, nd.size[0], nd.size[1], nodeRangeOf(world, this.pid, nd), site.tx, site.ty, w, h)) this.sendPlan(defId, site.tx, site.ty, r.want.rot);
         return true;
       }
       // No way to get it there: then where there is power, however far off.

@@ -16,18 +16,21 @@
 //   lastSeen {x,y}   last seen position of an attack order's target
 //   tries            times a repair order had to push toward its Depot again
 //   pendingCast      an ability waiting until the unit is in range
+//   mending          the unit a Linesman is after to mend it, unmended: the last one it couldn't get to
 //   fetch            the pickup a collector (§15.1 Magpie) is after, unfetched: the last one it couldn't get to
 //   taunt {by,until} set by the Warden's Taunt (abilities.ts)
 //   deploying        setting itself up or packing up: see ../deploy.ts
 //   scripted         a script (tutorial, map event, test) drives this unit: behavior leaves it alone
 import { BEHAVIOR, CACHES, COMBAT, COMMANDER, GUARDIAN, MOVEMENT, NEUTRAL_SITES, VAULT } from '../../data/constants';
+import { entityIs } from '../../data/classes';
 import { structureDef, structureRole, unitDef } from '../../data/registry';
 import type { AbilityDef, UnitDef } from '../../data/types';
-import { isqrt, MILLI, secToTicks, SUB_PER_TILE } from '../../math/fixed';
+import { isqrt, MILLI, secToTicks, SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { angleDiff, atan2Int, turnToward } from '../../math/trig';
 import { abilityCooldownLeft, abilitySuits, castAbility } from '../abilities';
 import { breach, breachOf } from '../breach';
 import { deploy, deployTick, staysPut } from '../deploy';
+import { pylons } from '../fields';
 import { holderOf, postOf } from '../garrison';
 import { ensureGrids, mainSatisfaction } from '../grid';
 import { currentGoal, goalWasUnreachable, isMoving, issueMove, moveClassOf, nearestPassable, setSpeedCap, stopMoving } from '../nav';
@@ -35,7 +38,7 @@ import { claimContested, grantPickup, isChannelPickup, ownVault } from '../picku
 import { inMendRange, mends, repairPct } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
-import { applyStatus, canAct, hasStatus, removeStatus } from '../status';
+import { applyStatus, canAct, hasStatus, removeStatus, workPct } from '../status';
 import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inRangeOf, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
 import type { Entity, Order, Pickup, PickupKind, Structure, Unit, World } from '../types';
 import { teamCanSee, tileVisible } from '../visibility';
@@ -88,6 +91,8 @@ function resetOrderState(world: World, u: Unit): void {
   delete fx.pendingCast;
   delete fx.fetch;
   delete fx.unfetched;
+  delete fx.mending;
+  delete fx.unmended;
   delete fx.tries;
   setSpeedCap(u, 0);
 }
@@ -163,14 +168,16 @@ function clearOrders(world: World, u: Unit): void {
 }
 
 // ------------------------------------------------------------------------------------------ Guardian tether (§10.3)
+/** What holds Guardians: a building's footprint, or the point a pylon stands on, and how far from it they can go. */
 interface Rect {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
+  r: number;
 }
 
-/** Footprints of each player's powered structures, cached for the tick (same rule as grid.inPowerTether). */
+/** The powered structures of each player and the parked pylons on their side (§15.5 Coil Rover), cached for the tick. */
 function poweredRects(world: World, pid: number): Rect[] {
   let c = world.cache.tetherRects as { tick: number; by: Map<number, Rect[]> } | undefined;
   if (!c || c.tick !== world.tick) world.cache.tetherRects = c = { tick: world.tick, by: new Map() };
@@ -179,8 +186,9 @@ function poweredRects(world: World, pid: number): Rect[] {
   l = [];
   for (const g of ensureGrids(world).grids.values()) {
     if (g.owner !== pid || g.satisfaction <= 0 || (g.gen <= 0 && g.stored <= 0)) continue;
-    for (const s of g.members) l.push({ x0: s.tx * SUB_PER_TILE, y0: s.ty * SUB_PER_TILE, x1: (s.tx + s.w) * SUB_PER_TILE, y1: (s.ty + s.h) * SUB_PER_TILE });
+    for (const s of g.members) if (canAct(s)) l.push({ x0: s.tx * SUB_PER_TILE, y0: s.ty * SUB_PER_TILE, x1: (s.tx + s.w) * SUB_PER_TILE, y1: (s.ty + s.h) * SUB_PER_TILE, r: tiles(GUARDIAN.tetherRange) });
   }
+  for (const f of pylons(world, teamOf(world, pid))) l.push({ x0: f.x, y0: f.y, x1: f.x, y1: f.y, r: f.r });
   c.by.set(pid, l);
   return l;
 }
@@ -192,25 +200,22 @@ function rectD2(r: Rect, x: number, y: number): { d2: number; px: number; py: nu
 }
 
 function inTether(world: World, pid: number, x: number, y: number): boolean {
-  const r = tiles(GUARDIAN.tetherRange);
-  for (const rc of poweredRects(world, pid)) if (rectD2(rc, x, y).d2 <= r * r) return true;
-  return false;
+  return poweredRects(world, pid).some((rc) => rectD2(rc, x, y).d2 <= rc.r * rc.r);
 }
 
-/** Clamp a destination to the tether: the point just inside the edge, toward (x, y), of the closest powered structure. */
+/** Clamp a destination to the tether: the point just inside the edge, toward (x, y), of the closest thing that holds it. */
 function clampToTether(world: World, pid: number, x: number, y: number): Pt | null {
   const rects = poweredRects(world, pid);
   if (!rects.length) return null;
-  const r = tiles(GUARDIAN.tetherRange);
-  let best: { d2: number; px: number; py: number } | null = null;
+  let best: { d2: number; px: number; py: number; r: number } | null = null;
   for (const rc of rects) {
     const c = rectD2(rc, x, y);
-    if (c.d2 <= r * r) return { x, y };
-    if (!best || c.d2 < best.d2) best = c;
+    if (c.d2 <= rc.r * rc.r) return { x, y };
+    if (!best || c.d2 < best.d2) best = { ...c, r: rc.r };
   }
   const b = best!;
   const len = isqrt(b.d2);
-  const k = tiles(BEHAVIOR.tetherClampTiles);
+  const k = b.r - tiles(BEHAVIOR.tetherSlackTiles);
   return { x: b.px + Math.trunc(((x - b.px) * k) / len), y: b.py + Math.trunc(((y - b.py) * k) / len) };
 }
 
@@ -391,6 +396,10 @@ function returnToAnchor(world: World, u: Unit, a: Pt): void {
 function idleTick(world: World, u: Unit, d: UnitDef): void {
   if (!d.weapons.length) {
     if (flagged(d, 'repairer') && u.owner >= 0) repairDroneTick(world, u);
+    if (!d.mends) return;
+    const a = anchorOf(u);
+    if (u.stance === 'hold') lookAfter(world, u, u, tiles(BEHAVIOR.mendTiles));
+    else if (!lookAfter(world, u, a, guardRadius(u))) returnToAnchor(world, u, a);
     return;
   }
   delete u.fx.resume;
@@ -477,7 +486,7 @@ function repairDroneTick(world: World, u: Unit): void {
   if (isMoving(u)) stopMoving(world, u);
   u.buildTarget = s.id;
   // 25 HP/s × Main Grid satisfaction (Guardians work at × satisfaction, §10.3).
-  const acc = ((u.fx.healAcc as number | undefined) ?? 0) + Math.floor((BEHAVIOR.repairDroneHpPerSec * repairPct(world, u.owner, s) * mainSatisfaction(world, u.owner)) / 2000);
+  const acc = ((u.fx.healAcc as number | undefined) ?? 0) + Math.floor((BEHAVIOR.repairDroneHpPerSec * repairPct(world, u.owner, s) * mainSatisfaction(world, u.owner) * workPct(u)) / 200_000);
   const hp = Math.floor(acc / 1_000_000);
   u.fx.healAcc = acc - hp * 1_000_000;
   if (hp > 0) s.hp = Math.min(s.maxHp, s.hp + hp);
@@ -682,8 +691,69 @@ function enterTick(world: World, u: Unit, target: number): void {
 }
 
 // ------------------------------------------------------------------------------------------ repairs (§9.2)
-/** Go to the slot by the Depot and stay until whole, shooting at what comes into range. */
+/** Is this something `u` can mend (§15.5 Linesman): of the right kind and on its side? */
+export function canMend(world: World, u: Unit, t: Unit): boolean {
+  const m = unitDef(u.def).mends;
+  return !!m && t !== u && u.owner >= 0 && t.owner >= 0 && teamOf(world, t.owner) === teamOf(world, u.owner) && entityIs(t, m.on);
+}
+
+/** Is it hurt, and can somebody get at it? */
+const hurt = (t: Unit) => t.hp > 0 && t.hp < t.maxHp && !t.inside;
+
+/** Is somebody else mending it already, another unit or a Depot? Two aren't faster than one. */
+const taken = (world: World, u: Unit, t: Unit) => (t.fx.mendUntil ?? 0) > world.tick && t.fx.mendBy !== u.id;
+
+/** Look after the hurt within `r` of `post`: go there and mend one after the other until it is whole. False = there's nothing to do. */
+function lookAfter(world: World, u: Unit, post: Pt, r: number): boolean {
+  const was = u.fx.mending as number | undefined;
+  const fits = (t: Unit | undefined): t is Unit =>
+    !!t && hurt(t) && canMend(world, u, t) && !taken(world, u, t) && t.id !== u.fx.unmended && d2(post.x, post.y, t.x, t.y) <= r * r;
+  let t = world.units.get(was ?? 0);
+  if (!fits(t)) t = undefined;
+  if (!t && due(world, u, BEHAVIOR.acquireTicks)) {
+    let bd = Infinity;
+    for (const c of world.units.values()) {
+      const dd = d2(u.x, u.y, c.x, c.y);
+      if (dd >= bd || !fits(c)) continue;
+      t = c;
+      bd = dd;
+    }
+  }
+  if (t?.id !== was) {
+    if (isMoving(u)) stopMoving(world, u);
+    delete u.fx.approach;
+    delete u.fx.returning;
+    if (t) u.fx.mending = t.id;
+    else delete u.fx.mending;
+  }
+  if (!t) return false;
+  const got = mend(world, u, t);
+  if (!got) u.fx.unmended = t.id;
+  else if (u.stance === 'aggressive') setAnchor(u, u.x, u.y); // from one to the next
+  return got;
+}
+
+/** Go to `t` and mend it, unless somebody else is at it. False = there's no way to get to it. */
+function mend(world: World, u: Unit, t: Unit): boolean {
+  const got = approach(world, u, t.x, t.y, d2(u.x, u.y, t.x, t.y), tiles(BEHAVIOR.mendTiles), t.id);
+  if (got !== 'there' || taken(world, u, t)) return got !== 'failed';
+  const acc = ((u.fx.healAcc as number | undefined) ?? 0) + (unitDef(u.def).mends!.hpPerSec * MILLI * repairPct(world, u.owner, t) * workPct(u)) / (10_000 * TICK_RATE);
+  const hp = Math.floor(acc / MILLI);
+  u.fx.healAcc = acc - hp * MILLI;
+  t.hp = Math.min(t.maxHp, t.hp + hp);
+  t.fx.mendBy = u.id;
+  t.fx.mendUntil = world.tick + 2;
+  u.buildTarget = t.id;
+  return true;
+}
+
+/** Go to the slot by the Depot and stay until whole, shooting at what comes into range. Or mend somebody else until it is whole. */
 function repairTick(world: World, u: Unit, o: Extract<Order, { k: 'repair' }>): void {
+  const t = world.units.get(o.target);
+  if (t) {
+    if (!hurt(t) || !canMend(world, u, t) || !mend(world, u, t)) finishOrder(world, u);
+    return;
+  }
   const s = world.structures.get(o.target);
   if (u.hp >= u.maxHp || !s || !mends(world, s, u)) {
     finishOrder(world, u);
@@ -1000,6 +1070,10 @@ function guardTick(world: World, u: Unit, target: number): void {
     if (t && engage(world, u, t, u.stance !== 'hold')) return;
     u.targetId = 0;
   }
+  if (unitDef(u.def).mends && lookAfter(world, u, g, gr)) {
+    u.fx.resume = true;
+    return;
+  }
   // Escort: stay close to a unit; stay within half the guard radius of a structure.
   const keep = isUnit ? tiles(BEHAVIOR.escortTiles) : gr >> 1;
   const dd = isUnit ? d2(u.x, u.y, g.x, g.y) : dist2ToRect(u.x, u.y, g);
@@ -1027,6 +1101,10 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
     case 'move': {
       if (o.attackMove) {
         if (advanceEngage(world, u, d.vision) || breakThrough(world, u, o.x, o.y)) return;
+        if (d.mends && lookAfter(world, u, u, guardRadius(u))) {
+          u.fx.resume = true;
+          return;
+        }
       } else if (!o.force) fireOnTheMove(world, u);
       else u.targetId = 0;
       if (resumeMove(world, u, o.x, o.y, o.cap ?? 0)) return;
@@ -1306,6 +1384,14 @@ function man(world: World, team: number, host: Structure, units: Unit[]): void {
 }
 
 defineCommand('repair', (world, pid, cmd) => {
+  const t = world.units.get(cmd.target);
+  if (t) {
+    // Whoever can mend it goes there and does.
+    for (const u of army(world, pid, cmd.units)) {
+      if (canMend(world, u, t) && (!!cmd.queue || t.hp < t.maxHp)) assign(world, u, { k: 'repair', target: t.id, x: t.x, y: t.y }, !!cmd.queue);
+    }
+    return;
+  }
   const s = world.structures.get(cmd.target);
   if (!s) return;
   // Whole units ignore it (unless it is queued: they may be hurt by then).

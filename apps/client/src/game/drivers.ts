@@ -51,7 +51,7 @@ function planned(client: GameClient, pl: PlacementState): DriverNode[] {
   const view = client.view!;
   const next = (pl.linePreview.length ? pl.linePreview : pl.preview ? [pl.preview] : []).filter((p) => p.ok);
   const plans = pl.ghosts.concat(next.map((p) => ({ def: p.def, tx: p.tx, ty: p.ty, rot: p.rot })));
-  const grid = (def: string, tx: number, ty: number, rot: number, id: number) => plannedGrid(view, client.me, def, tx, ty, plans, rot) || -Math.abs(id) - 1e6; // one of its own
+  const grid = (def: string, tx: number, ty: number, rot: number, id: number) => plannedGrid(client.info!, view, def, tx, ty, plans, rot) || -Math.abs(id) - 1e6; // one of its own
   const out: DriverNode[] = [];
   for (const s of ownDrivers(client)) {
     if (s.state === 'selling' || s.state === 'packed') continue;

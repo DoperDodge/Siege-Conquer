@@ -48,6 +48,8 @@ export type Command =
   | { t: 'queue_pause'; cat: QueueCategory; paused: boolean }
   | { t: 'rally'; ids: number[]; x: number; y: number; target?: number }
   | { t: 'primary'; id: number }
+  /** What one of your buildings can do when told to (`StructureDef.ability`). */
+  | { t: 'struct_ability'; id: number }
   | { t: 'upgrade'; upgrade: string; id?: number }
   // BR & specials
   | { t: 'superweapon_fire'; x: number; y: number; amount?: number }

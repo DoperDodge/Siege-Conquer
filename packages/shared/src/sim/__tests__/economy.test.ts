@@ -3,11 +3,12 @@ import { structureDef } from '../../data/registry';
 import { Ore, T } from '../../data/terrain';
 import { MILLI, SUB_PER_TILE } from '../../math/fixed';
 import { mainGrid, onMainGrid } from '../grid';
+import { applyStatus, hasStatus } from '../status';
 import { placeBuilt } from '../systems/construction';
 import { exchangePrice } from '../exchange';
-import type { World } from '../types';
+import type { Structure, World } from '../types';
 import { removeStructure, spawnUnit } from '../world';
-import { core, player, run, testSim, wire } from './helpers';
+import { core, player, rich, run, testSim, wire } from './helpers';
 
 /** Stipend per tick at T1 ($3/s). */
 const STIPEND = 150;
@@ -286,5 +287,95 @@ describe('economy (§8)', () => {
     sim.command(0, { t: 'exchange', material: 'sand', amount: 100_000, buy: false });
     run(sim, 1);
     expect(p.materials.sand).toBe(0);
+  });
+});
+
+describe('buildings under an EMP (§11.7)', () => {
+  const T = 20;
+  /** A base where nothing lacks anything, with one building of the kind in question; `emp` puts it out for 2 s. */
+  const base = () => {
+    const sim = testSim();
+    const w = sim.world;
+    rich(w, 0);
+    const put = (def: string, dx = 20) => wire(w, placeBuilt(w, def, 0, core(sim).tx + dx, core(sim).ty));
+    return { sim, w, p: player(sim), put, emp: (s: Structure) => applyStatus(w, s, 'emp', 1, 2 * T) };
+  };
+
+  it('give no power and draw none, batteries neither fill up nor help out', () => {
+    const { sim, w, p, put, emp } = base();
+    const [tap, factory] = [put('geothermal_tap'), put('war_factory', 30)];
+    const grid = () => {
+      run(sim, 1);
+      const g = mainGrid(w, 0)!;
+      return [g.gen, g.demand].map((v) => v / MILLI);
+    };
+    expect(grid()).toEqual([50, 6]);
+    emp(tap);
+    expect(grid()).toEqual([10, 6]);
+    emp(factory);
+    expect(grid()).toEqual([10, 0]);
+    emp(w.structures.get(p.coreId)!);
+    expect(grid()).toEqual([0, 0]);
+    run(sim, 2 * T);
+    expect(grid()).toEqual([50, 6]);
+
+    const bat = put('battery', 40);
+    emp(bat);
+    run(sim, T);
+    expect(bat.batteryStored).toBe(0);
+    run(sim, 2 * T);
+    const had = bat.batteryStored;
+    expect(had).toBeGreaterThan(30 * MILLI);
+    for (const s of [tap, bat]) emp(s);
+    put('war_factory', 50); // 12 PU/s with only the Core's 10
+    run(sim, T);
+    expect(bat.batteryStored).toBe(had);
+    expect(mainGrid(w, 0)!.satisfaction).toBeLessThan(1_000_000);
+  });
+
+  it('neither dig, nor craft, nor build units, and go on where they were', () => {
+    const { sim, w, p, put, emp } = base();
+    put('geothermal_tap');
+    p.materials.copper = 0; // room for what the drill brings
+    const c = core(sim);
+    ore(w, c.tx + 30, c.ty, 2, 2, Ore.Copper);
+    const works = [put('mechanical_drill', 30), put('silicon_smelter', 34), put('barracks', 38)];
+    sim.command(0, { t: 'produce', def: 'rifleman', count: 1 });
+    run(sim, T);
+    const state = () => [p.materials.copper, w.structures.get(works[1].id)!.craftTicks, p.queues.infantry.items[0].progress];
+    for (const s of works) emp(s);
+    const was = state();
+    run(sim, T);
+    expect(state()).toEqual(was);
+    run(sim, 2 * T);
+    state().forEach((v, i) => expect(v, String(i)).toBeGreaterThan(was[i]));
+  });
+
+  it('no Drone leaves the Core meanwhile, but its stipend goes on; a Derrick pays nothing', () => {
+    const { sim, w, p, emp } = base();
+    sim.command(0, { t: 'produce', def: 'constructor_drone', count: 1 });
+    run(sim, 2);
+    const was = p.queues.drones.items[0].progress;
+    expect(was).toBeGreaterThan(0);
+    const derrick = placeBuilt(w, 'derrick', 0, 100, 100);
+    for (const s of [w.structures.get(p.coreId)!, derrick]) emp(s);
+    p.cash = 0;
+    run(sim, T);
+    expect(p.queues.drones.items[0].progress).toBe(was);
+    expect(p.cash).toBe(T * STIPEND);
+  });
+
+  it('hold no Guardians', () => {
+    const { sim, w, put, emp } = base();
+    const depot = put('depot', 60);
+    run(sim, 1);
+    const guard = spawnUnit(w, 'spark_drone', 0, depot.x, depot.y + 3 * SUB_PER_TILE);
+    run(sim, T);
+    expect(hasStatus(guard, 'tether_lost')).toBe(false);
+    emp(depot);
+    run(sim, T);
+    expect(hasStatus(guard, 'tether_lost')).toBe(true);
+    run(sim, 2 * T);
+    expect(hasStatus(guard, 'tether_lost')).toBe(false);
   });
 });

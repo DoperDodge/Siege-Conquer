@@ -157,14 +157,14 @@ interface Rect {
 
 /**
  * Would a structure of type `d` on footprint `at` be wired to `s`, one of your structures (of type `sd`) that is on the
- * Grid or will be (§8.5)? They share an edge, or a Power Node on either side reaches the other. `range` is the reach
- * of `s` if it is a node, `takes` says whether that node can take one more.
+ * Grid or will be (§8.5)? They share an edge, or a Power Node on either side reaches the other. `reach` says how far a
+ * node of a type reaches (0 = it is no node), `takes` whether that node can take one more.
  */
-export function wiredTo<S extends Rect>(d: StructureDef, at: Rect, sd: StructureDef, s: S, range: number, takes: (s: S) => boolean): boolean {
+export function wiredTo<S extends Rect>(d: StructureDef, at: Rect, sd: StructureDef, s: S, reach: (d: StructureDef) => number, takes: (s: S) => boolean): boolean {
   if (!conducts(sd)) return false;
   if (rectsTouch(s.tx, s.ty, s.w, s.h, at.tx, at.ty, at.w, at.h)) return true;
-  const reached = !!d.node && nodeReaches(at.tx, at.ty, at.w, at.h, d.node.range, s.tx, s.ty, s.w, s.h);
-  if (sd.node) return (reached || nodeReaches(s.tx, s.ty, s.w, s.h, range, at.tx, at.ty, at.w, at.h)) && takes(s);
+  const reached = !!d.node && nodeReaches(at.tx, at.ty, at.w, at.h, reach(d), s.tx, s.ty, s.w, s.h);
+  if (sd.node) return (reached || nodeReaches(s.tx, s.ty, s.w, s.h, reach(sd), at.tx, at.ty, at.w, at.h)) && takes(s);
   return reached && needsGrid(sd);
 }
 

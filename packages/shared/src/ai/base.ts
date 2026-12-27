@@ -12,7 +12,7 @@ import { structureDef } from '../data/registry';
 import type { StructureDef } from '../data/types';
 import { SUB_PER_TILE } from '../math/fixed';
 import { inBuildArea, PLACE_NO_GRID, touchesGrid, validatePlacement } from '../sim/buildarea';
-import { nodeRange, nodeTakes } from '../sim/grid';
+import { nodeRange, nodeRangeOf, nodeTakes } from '../sim/grid';
 import { footprintOf, isOreDrill, needsGrid, nodeReaches, TILE_BLOCKED, tileRule } from '../sim/placerules';
 import type { Structure, World } from '../sim/types';
 import { tileExplored } from '../sim/visibility';
@@ -246,7 +246,7 @@ export function nodeSpotToward(world: World, pid: number, nodeDef: string, to: R
   if (all.length >= AI.maxNodes) return null;
   const nd = structureDef(nodeDef);
   const [w, h] = nd.size;
-  const range = nd.node?.range ?? 0;
+  const range = nodeRangeOf(world, pid, nd);
   const taking = takingNodes(world, pid);
   /** From a node to the middle of the site, squared, in half tiles. */
   const far = (tx: number, ty: number, nw: number, nh: number) => (2 * tx + nw - 2 * to.tx - to.w) ** 2 + (2 * ty + nh - 2 * to.ty - to.h) ** 2;

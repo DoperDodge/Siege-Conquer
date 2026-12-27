@@ -11,6 +11,7 @@ import { Sim } from '../../sim/sim';
 import type { Command } from '../../sim/commands';
 import type { SimEvent, World } from '../../sim/types';
 import { spawnCache, spawnLoot } from '../../sim/pickups';
+import { applyStatus } from '../../sim/status';
 import { placeBuilt } from '../../sim/systems/construction';
 import { tileVisible } from '../../sim/visibility';
 import { addStructure, setStructureState, spawnUnit } from '../../sim/world';
@@ -590,6 +591,18 @@ describe('buildView', () => {
     sim.command(1, { t: 'unload', unit: keep.id, x: keep.x, y: keep.y });
     run(sim, 5);
     expect([manned(0), manned(1)]).toEqual([false, false]);
+  });
+
+  it('everybody who sees a building sees that an EMP has put it out (§11.7)', () => {
+    const sim = testSim();
+    const w = sim.world;
+    const s = placeBuilt(w, 'spark', 0, 100, 100);
+    spawnUnit(w, 'rifleman', 1, 103 * SUB_PER_TILE, 100 * SUB_PER_TILE);
+    see(w);
+    const dead = () => [0, 1].map((pid) => (buildView(w, pid).structures.find((o) => o.id === s.id)!.flags & SF.DISABLED) !== 0);
+    expect(dead()).toEqual([false, false]);
+    applyStatus(w, s, 'emp', 1, 20);
+    expect(dead()).toEqual([true, true]);
   });
 
   it('how many are in a building only their side is told; whose men are in one that is nobody’s, everybody (D-NET-33)', () => {

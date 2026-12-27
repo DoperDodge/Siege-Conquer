@@ -6,6 +6,7 @@ import { BROOD } from './brood';
 import { BULWARK } from './bulwark';
 import { FOG_DISCIPLES } from './fog_disciples';
 import { PLUNDER } from './plunder';
+import { VOLTWRIGHTS } from './voltwrights';
 
 export interface FactionContent {
   faction: FactionId;
@@ -15,4 +16,4 @@ export interface FactionContent {
   patch?: Partial<FactionDef>;
 }
 
-export const FACTION_CONTENT: FactionContent[] = [PLUNDER, FOG_DISCIPLES, BROOD, BULWARK];
+export const FACTION_CONTENT: FactionContent[] = [PLUNDER, FOG_DISCIPLES, BROOD, BULWARK, VOLTWRIGHTS];

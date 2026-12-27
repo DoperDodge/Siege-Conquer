@@ -7,7 +7,7 @@ import { HALF_TILE, SUB_PER_TILE, isqrt } from '../../math/fixed';
 import { angleDiff, atan2Int, turnToward } from '../../math/trig';
 import { damageEntity } from '../damage';
 import { forUnitsInRadius } from '../spatial';
-import { statusSpeedPct } from '../status';
+import { pacePct } from '../status';
 import type { Unit, World } from '../types';
 import { areEnemies } from '../world';
 import { CROWD_ARRIVE_TILES, FLOW_LOOKAHEAD, PROGRESS_TICKS, REFINE_AHEAD, SKIP_LOOKAHEAD } from './consts';
@@ -63,9 +63,9 @@ function canEnter(world: World, nav: NavWorld, layer: NavLayer, tk: number, from
 }
 
 /** Effective ground speed (sub/tick): base × terrain% (§12.6) × status% (§11.7), optional formation cap. */
-function groundSpeed(nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tile: number): number {
+function groundSpeed(world: World, nav: NavWorld, u: Unit, st: NavState, layer: NavLayer, tile: number): number {
   let sp = Math.floor((u.speed * layer.terrainPct[nav.eff[tile]]) / 100);
-  sp = Math.floor((sp * statusSpeedPct(u)) / 100);
+  sp = Math.floor((sp * pacePct(world, u)) / 100);
   if (st.speedCap > 0 && sp > st.speedCap) sp = st.speedCap;
   return sp > 0 ? sp : u.speed > 0 ? 1 : 0;
 }
@@ -199,7 +199,7 @@ export function slotNudge(world: World, nav: NavWorld, u: Unit, st: NavState, mi
     return;
   }
   const d = isqrt(dx * dx + dy * dy);
-  const sp = Math.max(1, Math.floor((u.speed * statusSpeedPct(u)) / 100));
+  const sp = Math.max(1, Math.floor((u.speed * pacePct(world, u)) / 100));
   const step = sp < d ? sp : d;
   if (tryMove(world, nav, u, st, mi, layer, tk, Math.trunc((dx * step) / d), Math.trunc((dy * step) / d), true) !== DIAG_OK) st.slotTile = -1;
 }
@@ -420,7 +420,7 @@ export function moveGround(world: World, nav: NavWorld, u: Unit, st: NavState, m
     st.progD = d;
     st.progTick = world.tick;
   }
-  const sp = groundSpeed(nav, u, st, layer, tile);
+  const sp = groundSpeed(world, nav, u, st, layer, tile);
   const r = stepToward(world, nav, u, st, mi, layer, tk, tgt.x, tgt.y, sp);
   if (r === BLOCKED) {
     u.vx = 0;
@@ -475,7 +475,7 @@ export function moveAir(world: World, nav: NavWorld, u: Unit, st: NavState, mi: 
     arrive(world, nav, u, st, mi, null, tk);
     return false;
   }
-  let sp = Math.floor((u.speed * statusSpeedPct(u)) / 100);
+  let sp = Math.floor((u.speed * pacePct(world, u)) / 100);
   if (st.speedCap > 0 && sp > st.speedCap) sp = st.speedCap;
   if (sp <= 0) return false;
   const want = atan2Int(dy, dx);
