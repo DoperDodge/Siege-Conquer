@@ -1,18 +1,20 @@
 // Overcharge (§15.5, the VOLTWRIGHTS' Q): whatever the ship points at gets twice as much done for 8 seconds.
 import { describe, expect, it } from 'vitest';
-import { factionDef } from '../../data/registry';
+import { factionDef, registerFaction, unitDef } from '../../data/registry';
 import { Ore } from '../../data/terrain';
 import type { FactionId } from '../../data/types';
+import { weapon } from '../../data/weapons';
 import { MILLI, TICK_RATE } from '../../math/fixed';
 import { SF, STATUS_BITS, buildView } from '../../net/view';
 import { abilityCooldownLeft } from '../abilities';
+import { deploy } from '../deploy';
 import { mainGrid } from '../grid';
 import type { Sim } from '../sim';
 import { applyStatus, hasStatus } from '../status';
 import { placeBuilt } from '../systems/construction';
 import type { Entity, Structure, Unit, World } from '../types';
 import { addStructure } from '../world';
-import { PLAIN, player, run, see, wire } from './helpers';
+import { PLAIN, madeUp, player, run, see, wire } from './helpers';
 import { FX, FY, TILE, dummy, sortie, unit, until } from './plunder_helpers';
 
 const VOLT: FactionId = 'voltwrights';
@@ -42,6 +44,7 @@ function cast(sim: Sim, on: Entity): void {
   sim.step();
 }
 const charged = (e: Entity) => hasStatus(e, 'overcharged');
+const lost = (e: Entity) => e.maxHp - e.hp;
 const ready = (s: Scene) => abilityCooldownLeft(s.w, s.ship, Q) === 0;
 
 function ore(w: World, dx: number, dy: number, kind: Ore): void {
@@ -133,12 +136,32 @@ const WORK: Record<string, (s: Scene) => { on: Entity; done: () => number }> = {
     on.fx.aegisHp = 0;
     return { on, done: () => on.fx.aegisHp as number };
   },
+  'a Repair Drone builds': ({ w, ship }) => {
+    [ship.x, ship.y] = [66 * TILE, 62 * TILE];
+    wire(w, placeBuilt(w, 'power_node', 0, 74, 63));
+    const site = addStructure(w, 'war_factory', 0, 77, 60, 0, 'building');
+    return { on: unit(w, 'repair_drone', 0, 75.5 - FX, 62 - FY), done: () => site.progress };
+  },
   'a unit fires': ({ w }) => {
     const [on, foe] = [unit(w, 'arc_trooper', 0), dummy(w, 'rifleman', 4)];
     on.stance = 'hold';
     return { on, done: () => -foe.hp };
   },
+  'a gun that is ready again in 5 ticks fires': ({ w }) => {
+    const [on, foe] = [unit(w, 'quick_gun', 0), dummy(w, 'rifleman', 4)];
+    on.stance = 'hold';
+    return { on, done: () => -foe.hp };
+  },
+  'a fortress fires its four guns': ({ sim, w }) => {
+    const [on, foe] = [unit(w, 'bastion_colossus', 0), dummy(w, 'rifleman', 5)];
+    on.fx.scripted = true; // its cannon stays silent
+    deploy(w, on, true);
+    expect(until(sim, () => lost(foe) > 0, 5 * T)).toBeGreaterThan(0);
+    return { on, done: () => -foe.hp };
+  },
 };
+
+registerFaction({ faction: madeUp('xquick', {}), units: [{ ...unitDef('rifleman'), id: 'quick_gun', weapons: [weapon('quick', 'bullet', 20, 5, { cooldownTicks: 5 })] }] });
 
 describe('Overcharge', () => {
   /** How much of it `n` ticks bring, with the ship's Q or without. */

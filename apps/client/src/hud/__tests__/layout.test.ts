@@ -172,6 +172,14 @@ describe('selection panel layout', () => {
       expect(s.orders).toHaveLength(4);
       expect(s.stances).toHaveLength(4);
     });
+
+    it(`leaves every line of text the room it needs beside the portrait (touch=${touch})`, () => {
+      const s = selectionLayout(touch);
+      const line = (at: { x: number; y: number }, w = 236 - 3 - at.x, h = 7): Rect => ({ x: at.x, y: at.y, w, h });
+      const name = line(s.name, s.name.w);
+      expectNoOverlaps([s.portrait, name, line(s.unitInfo), line(s.status, undefined, 9), ...s.stances, s.abilities, ...s.orders, s.unload], 'a unit');
+      expectNoOverlaps([s.portrait, name, line(s.info), line(s.detail), gridRect(s.queue), s.toggleRow], 'a building');
+    });
   }
 });
 

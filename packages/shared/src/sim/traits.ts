@@ -51,7 +51,7 @@ export interface TraitRules {
   dealt?: (world: World, p: Player, q: TraitParams, target: Entity, dealt: number) => void;
   /** Once a tick, when everything has moved and nothing has fired yet. */
   tick?: (world: World, p: Player, q: TraitParams) => void;
-  /** Once a tick: the power nobody on p's Main Grid has any use for, its batteries full (milli-PU/s, above 0). */
+  /** Once a tick: the power nobody on p's Main Grid has any use for, its batteries full (milli-PU/s). */
   surplus?: (world: World, p: Player, q: TraitParams, left: number) => void;
 }
 
@@ -190,7 +190,7 @@ export function traitsTick(world: World): void {
   for (const p of world.players) if (p.alive) for (const [q, h] of traitsOf(p.faction).tick) h(world, p, q);
 }
 
-/** Power nobody on this player's Main Grid has any use for, its batteries full (milli-PU/s, above 0). */
+/** Power nobody on this player's Main Grid has any use for, its batteries full (milli-PU/s). */
 export function onSurplus(world: World, p: Player, left: number): void {
   for (const [q, h] of traitsOf(p.faction).surplus) h(world, p, q, left);
 }

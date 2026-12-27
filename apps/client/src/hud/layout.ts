@@ -196,9 +196,10 @@ export interface SelectionLayout {
   /** Portrait cameo (56×40) and the HP bar under it. */
   portrait: Rect;
   hpBar: Rect;
-  /** Name line, info line (HP / state) and the status-icon row, as text origins. */
+  /** Name line, info line (HP / state; a unit's goes below its stance buttons) and a unit's status icons, as text origins. */
   name: { x: number; y: number; w: number };
   info: { x: number; y: number };
+  unitInfo: { x: number; y: number };
   status: { x: number; y: number };
   /** Stance buttons (aggressive, guard, hold, hold fire), top-right. */
   stances: Rect[];
@@ -242,7 +243,8 @@ export function selectionLayout(touch: boolean): SelectionLayout {
     hpBar: rect(3, 44, CAMEO_W, 3),
     name: { x: 62, y: 4, w: stances[0].x - 2 - 62 },
     info: { x: 62, y: 14 },
-    status: { x: 62, y: 24 },
+    unitInfo: { x: 62, y: 20 },
+    status: { x: 62, y: 32 },
     stances,
     group: { x: 3, y: 3, cols: groupCols, rows: 2, cellW: MINI_W, cellH: MINI_H, gap: 1 },
     groupCount: { x: 3, y: 38 },

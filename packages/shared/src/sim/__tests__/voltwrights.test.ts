@@ -110,11 +110,11 @@ describe('Sell the Surplus', () => {
   it('loses nothing to rounding', () => {
     const sim = guild();
     const w = sim.world;
-    wire(w, placeBuilt(w, 'spark', 0, 70, 60)); // an idle turret draws a fifth of its 1 PU/s
+    wire(w, placeBuilt(w, 'wind_turbine', 0, 70, 60)); // 8.25 PU/s here, 912 thousandths of a PU a tick: worth 91.2 of a dollar
     run(sim, 1);
     const was = player(sim).cash;
     run(sim, 100 * T);
-    expect((player(sim).cash - was) / MILLI - 300).toBeCloseTo(98, 1);
+    expect((player(sim).cash - was) / MILLI - 300).toBeCloseTo(182.4, 1);
   });
 
   it('only once the batteries are full, and not while they are needed', () => {
@@ -123,8 +123,8 @@ describe('Sell the Surplus', () => {
     const bat = wire(w, placeBuilt(w, 'battery', 0, 70, 60));
     run(sim, 1);
     expect(earned(sim)).toBeCloseTo(0);
-    bat.batteryStored = 995 * MILLI;
-    expect(earned(sim)).toBeCloseTo(0.5);
+    bat.batteryStored = 995 * MILLI + 250; // half a tick's worth more, too: what doesn't fit any more is sold
+    expect(earned(sim)).toBeCloseTo(0.525, 4);
     expect(earned(sim)).toBeCloseTo(1);
     // Four War Factories want 24 PU/s: the battery helps out, and there is nothing to sell.
     for (let i = 0; i < 4; i++) wire(w, placeBuilt(w, 'war_factory', 0, 70 + 4 * i, 50));
@@ -200,7 +200,7 @@ describe('Live Wires', () => {
     const man = l.put('rifleman', 1, 113, 100);
     man.inside = lifter.id;
     lifter.passengers.push(man.id);
-    run(l.sim, 2 * T);
+    expect(collect(l.sim, 2 * T, (e) => e.t === 'fx' && e.id === 'live_wire')).toEqual([]);
     expect(man.hp).toBe(man.maxHp);
   });
 
@@ -235,8 +235,32 @@ describe('Live Wires', () => {
     const l = line();
     l.w.phase = 'grace';
     l.w.graceEndTick = l.w.tick + 60 * T;
-    expect(l.cross('rifleman').lost).toBe(0);
+    expect(l.cross('rifleman')).toEqual({ lost: 0, fx: [] });
     expect(line([PLAIN, VOLT]).cross('rifleman').lost).toBe(0);
+    // Whoever has no such wires stands safely on their own.
+    const { sim, w, put } = line();
+    const a = wire(w, placeBuilt(w, 'power_node', 1, 140, 100));
+    expect(a.links).toContain(placeBuilt(w, 'power_node', 1, 146, 100).id);
+    const man = put('rifleman', 1, 143, 100);
+    run(sim, 2 * T);
+    expect(man.hp).toBe(man.maxHp);
+  });
+
+  it('from one node to the other and no farther, whichever way they run', () => {
+    for (const [dx, dy, n] of [[1, 0, 7], [0, 1, 7], [1, 1, 5], [-1, 1, 5]] as const) {
+      const sim = guild();
+      const w = sim.world;
+      const a = wire(w, placeBuilt(w, 'power_node', 0, 110, 100));
+      expect(a.links).toContain(placeBuilt(w, 'power_node', 0, 110 + n * dx, 100 + n * dy).id);
+      const men = [-1, 1, 3, n - 1, n + 1].map((k) => {
+        const u = spawnUnit(w, 'battle_tank', 1, 0, 0);
+        placeUnit(u, 110 + k * dx, 100 + k * dy);
+        u.fx.scripted = true;
+        return u;
+      });
+      run(sim, 5);
+      expect(men.map((u) => u.maxHp - u.hp), `${dx} ${dy}`).toEqual([0, 18, 18, 18, 0]);
+    }
   });
 
   it('count as its owner\'s work', () => {

@@ -53,6 +53,7 @@ describe('Electric Army', () => {
     sim.command(0, { t: 'enter', units: [rider.id], target: lifter.id });
     run(sim, 2 * T);
     expect(rider.inside).toBe(lifter.id);
+    rider.cooldowns = [10]; // it had just fired
     const had = [idle, rider].map((u) => charge(w, u));
     sim.command(0, { t: 'patrol', units: [lifter.id], x: lifter.x + 20 * TILE, y: lifter.y });
     run(sim, 60 * T);

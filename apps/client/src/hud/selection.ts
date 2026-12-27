@@ -465,7 +465,6 @@ export class SelectionPanel {
     this.portrait.position.set(this.ox + s.portrait.x, this.oy + s.portrait.y);
     this.portraitName.position.set(this.ox + s.portrait.x + (s.portrait.w >> 1), this.oy + s.portrait.y + 16);
     this.name.position.set(this.ox + s.name.x, this.oy + s.name.y);
-    this.info.position.set(this.ox + s.info.x, this.oy + s.info.y);
     this.status.view.position.set(this.ox + s.status.x, this.oy + s.status.y);
     this.hpBg.place(this.ox + s.hpBar.x, this.oy + s.hpBar.y, s.hpBar.w, s.hpBar.h);
     this.stances.forEach((b, i) => b.setRect(o(s.stances[i])));
@@ -658,6 +657,8 @@ export class SelectionPanel {
     }
     if (men) add(men.text, men.color);
     this.name.setText(fitWidth(`${rel}${defName(x.def).toUpperCase()}`, s.name.w), own ? INK.white : this.ctx.teamInk(side));
+    const at = isUnit ? s.unitInfo : s.info;
+    this.info.position.set(this.ox + at.x, this.oy + at.y);
     const fits = fitSegments(info, 236 - s.info.x - 3);
     this.info.setSegments(fits, fits.map((l) => `${l.color}:${l.text}`).join('|'));
     this.portraitName.setText(f ? '' : fitWidth(defName(x.def).toUpperCase(), s.portrait.w - 4));

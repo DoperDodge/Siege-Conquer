@@ -117,8 +117,8 @@ function power(world: World): void {
         b.batteryStored += k;
         room -= k;
       }
-      const left = gen - demand - (surplus - room) * 20;
-      if (g.main && left > 0 && batteries.every((b) => b.batteryStored >= structureDef(b.def).batteryPU! * MILLI)) onSurplus(world, world.players[g.owner], left);
+      // What is left once all of them are full.
+      if (g.main) onSurplus(world, world.players[g.owner], room * 20);
     } else if (g.main && (world.players[g.owner].fx.chronoUntil ?? 0) > world.tick) {
       // Chrono Battery (§13.3): the Main Grid holds 100% without draining its batteries.
     } else {

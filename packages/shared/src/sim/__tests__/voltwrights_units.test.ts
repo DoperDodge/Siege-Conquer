@@ -9,7 +9,7 @@ import { UF, buildView } from '../../net/view';
 import { hasAbilityHandler } from '../abilities';
 import { deploy, isSetUp } from '../deploy';
 import { isPowered, mainGridPower } from '../grid';
-import { hasStatus } from '../status';
+import { applyStatus, hasStatus } from '../status';
 import { placeBuilt } from '../systems/construction';
 import { weaponRangeSub } from '../targeting';
 import type { Unit, World } from '../types';
@@ -149,9 +149,41 @@ describe('Linesman', () => {
     run(sim, 6 * T);
     expect(Math.hypot(...at(man))).toBeLessThan(1.6);
     man.stance = 'hold';
-    const [near, far] = [wreck(w, 'tesla_tank', at(man)[0] + 1.8, at(man)[1]), wreck(w, 'tesla_tank', at(man)[0] - 4, at(man)[1])];
+    const post = at(man);
+    const far = wreck(w, 'tesla_tank', post[0] - 4, post[1]);
+    run(sim, 3 * T);
+    expect([at(man), mended(far)]).toEqual([post, 0]);
+    const near = wreck(w, 'tesla_tank', post[0] + 1.8, post[1]);
     run(sim, 3 * T);
     expect([mended(near) > 0, mended(far)]).toEqual([true, 0]);
+  });
+
+  it('looks after whoever is hurt around what it guards', () => {
+    const { sim, w } = field();
+    const man = unit(w, 'linesman', 0);
+    const [ward, tank] = [dummy(w, 'gun_buggy', 14, 0, 0), wreck(w, 'tesla_tank', 18, 2)];
+    sim.command(0, { t: 'guard', units: [man.id], target: ward.id });
+    expect(until(sim, () => mended(tank) > 0, 20 * T)).toBeGreaterThan(5 * T);
+    expect(man.order).toMatchObject({ k: 'guard', target: ward.id });
+    tank.hp = tank.maxHp;
+    run(sim, 5 * T);
+    expect(apart(man, ward)).toBeLessThan(2.5);
+  });
+
+  it('nobody who sits in a transport, and never more than whole', () => {
+    const { sim, w } = field();
+    const man = unit(w, 'linesman', 0);
+    const lifter = dummy(w, 'skylifter', 1, 0, 0);
+    const rover = wreck(w, 'coil_rover', 1);
+    rover.inside = lifter.id;
+    lifter.passengers.push(rover.id);
+    run(sim, 2 * T);
+    expect(mended(rover)).toBe(0);
+    const tank = wreck(w, 'tesla_tank', 0, 1.5);
+    tank.maxHp = 1025;
+    applyStatus(w, man, 'overcharged', 1, 10 * T, 900); // 7 or 8 HP a tick: 1022, then 1030
+    run(sim, T);
+    expect(tank.hp).toBe(1025);
   });
 
   it('can be sent to one, from anywhere, and stays with it until it is whole', () => {
@@ -168,11 +200,14 @@ describe('Linesman', () => {
     expect(until(sim, () => far.hp === far.maxHp, 20 * T)).toBeGreaterThan(0);
     run(sim, 2);
     expect(man.order).toBeNull();
-    // Nobody else can: the order is not for them.
+    // Nobody else can, and there's nothing to be done for one that is whole: they go on with what they were told before.
     const trooper = unit(w, 'arc_trooper', 0);
+    sim.command(0, { t: 'move', units: [man.id, trooper.id], x: FX * TILE, y: (FY + 20) * TILE });
+    run(sim, 2);
     sim.command(0, { t: 'repair', units: [trooper.id], target: near.id });
+    sim.command(0, { t: 'repair', units: [man.id], target: far.id });
     run(sim, 1);
-    expect(trooper.order).toBeNull();
+    expect([man, trooper].map((u) => u.order?.k)).toEqual(['move', 'move']);
   });
 
   it('on an attack-move it stops for whoever is hurt on the way, on a move it doesn\'t', () => {
@@ -268,16 +303,18 @@ describe('Stormcrow', () => {
     const { sim, w } = field();
     const crow = unit(w, 'stormcrow', 0, -8);
     const foe = dummy(w, 'gun_buggy', 2);
-    const hut = placeBuilt(w, 'depot', 1, FX + 10, FY - 1);
+    const hut = placeBuilt(w, 'depot', 1, FX + 6, FY - 1);
     see(w);
     sim.command(0, { t: 'attack', units: [crow.id], target: foe.id });
     run(sim, 8 * T);
     expect(lost(foe)).toBeGreaterThan(0);
     expect(apart(crow, foe)).toBeLessThanOrEqual(3);
     crow.order = null;
-    sim.command(0, { t: 'attack', units: [crow.id], target: hut.id });
+    expect(buildView(w, 0).structures.some((s) => s.id === hut.id)).toBe(true);
+    const lancer = unit(w, 'arc_trooper', 0, 1, 3);
+    sim.command(0, { t: 'attack', units: [crow.id, lancer.id], target: hut.id });
     run(sim, 1);
-    expect(crow.order).toBeNull();
+    expect([crow, lancer].map((u) => u.order?.k)).toEqual([undefined, 'attack']);
   });
 });
 
@@ -298,24 +335,25 @@ describe('Thunder Walker', () => {
   it('hits 1% harder for every 10 PU/s that nobody on the Main Grid needs, 60% at most', () => {
     const { sim, w, walker } = scene();
     const target = dummy(w, 'gun_buggy', 5);
-    // Without any surplus: 10 PU/s from the Core, as much wanted.
-    for (let i = 0; i < 5; i++) wire(w, placeBuilt(w, 'barracks', 0, 30 + 3 * i, 30));
+    // Without any surplus: 10 PU/s from the Core, five times as much wanted. That takes nothing off it.
+    for (let i = 0; i < 5; i++) wire(w, placeBuilt(w, 'locator_array', 0, 30 + 4 * i, 30));
     run(sim, 2);
     const spare = () => {
       const g = mainGridPower(w, 0);
       return (g.gen - g.demand) / 1000;
     };
-    expect(spare()).toBeLessThanOrEqual(0);
+    expect(spare()).toBe(-30);
     const plain = shot(sim, walker, target);
+    expect(plain).toBe(176); // 110 a second, one shot in two, 80% of it to light armor
     let taps = 0;
     const tap = () => wire(w, placeBuilt(w, 'geothermal_tap', 0, 30 + 4 * taps++, 40));
     for (let i = 0; i < 3; i++) tap();
     run(sim, 2);
-    expect(spare()).toBe(180);
-    expect(shot(sim, walker, target) / plain).toBeCloseTo(1.18, 2);
+    expect(spare()).toBe(150);
+    expect(shot(sim, walker, target) / plain).toBeCloseTo(1.15, 2);
     for (let i = 0; i < 10; i++) tap();
     run(sim, 2);
-    expect(spare()).toBe(780);
+    expect(spare()).toBe(750);
     expect(shot(sim, walker, target) / plain).toBeCloseTo(1.6, 2);
   });
 });

@@ -17,7 +17,7 @@ import { entitySpec } from '../popups';
 import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
 import { FONT_METRICS, textWidth } from '../text';
 import { arrowImage } from '../textures';
-import { setup, struct, unit, view } from './helpers';
+import { region, setup, struct, texts, unit, view } from './helpers';
 
 type Fx = ReturnType<typeof setup>;
 
@@ -674,6 +674,26 @@ describe('who is in a building or aboard (§11.9, D-CLIENT-58)', () => {
     expect(says((v) => void v.units.push(unit(80, 0, 'rifleman', 30, 30, UF.SELECTABLE)))).toEqual(['RIFLEMAN', '', 'YOURS']);
     // The same bit means something else on a unit.
     expect(says((v) => void v.units.push(unit(80, 1, 'rifleman', 30, 30, SF.MANNED)))).toEqual(['ENEMY RIFLEMAN', '', 'ENEMY FOE']);
+  });
+
+  it('a unit\'s line lies clear of its buttons and its icons, however much there is to say', () => {
+    for (const [layout, w, h, dpr] of [['desktop', 1280, 720, 1], ['tablet', 1180, 820, 2]] as const) {
+      const f = open(layout, w, h, dpr);
+      push(f, (v) => {
+        const lifter = unit(80, 0, 'skylifter', 30, 30, UF.OWN | UF.SELECTABLE);
+        v.units.push({ ...lifter, hp: 1340, maxHp: 1340, rank: 2 }, inside(81, 0, 'gun_buggy', 80));
+      });
+      f.client.intents.emit({ t: 'Select', id: 80 });
+      f.frame();
+      const p = f.hud['desktop']!.selection;
+      const line = texts(f).find((t) => t.text === 'HP 1,340/1,340  ABOARD 8/8')!.r;
+      for (const s of ['aggressive', 'guard', 'hold', 'hold_fire']) {
+        const r = region(f, `stance-${s}`);
+        expect([r.active, overlaps(line, r)], `${layout} ${s}`).toEqual([true, false]);
+      }
+      expect(p['status'].view.visible).toBe(true);
+      expect(p['status'].view.y).toBeGreaterThan(line.y + line.h);
+    }
   });
 
   it('one that is nobody\'s has the colours of whoever holds it, and changes with them', () => {
