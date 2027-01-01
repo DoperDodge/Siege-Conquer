@@ -116,6 +116,13 @@ describe('Relics for a base under attack', () => {
     expect(c.fx.cloakUntil).toBeGreaterThan(sim.world.tick + 80 * T);
   });
 
+  it('Cloak Field: also from a few that nobody in the base can hit', () => {
+    const { sim, cx, cy, use } = holding('cloak_field');
+    army(sim, 0, 'battle_tank', 12, cx + 6, cy + 5);
+    army(sim, 1, 'gunship', 2, cx + 8, cy + 9);
+    expect(use()).toBeDefined();
+  });
+
   it('Chrono Battery: powers a base that fights in the dark', () => {
     const { sim, w, c, cx, cy, use } = holding('chrono_battery');
     army(sim, 1, 'battle_tank', 2, cx + 8, cy + 7);

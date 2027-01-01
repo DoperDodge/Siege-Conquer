@@ -42,14 +42,40 @@ export function guardWorth(defId: string): number {
   return AI.turretWorth * isqrt(dps * d.hp);
 }
 
-/** What a group is worth in a fight ($): its price, less for damage (a unit at a quarter of its HP counts half). */
+/** What one unit is worth in a fight (milli-$): its price, less for damage (at a quarter of its HP it counts half). */
+function worthOf(world: World, p: Player, u: Sight): number {
+  const full = isGuardDef(unitDef(u.def)) ? guardWorth(u.def) * 1000 : costOf(world, p, u.def);
+  return Math.floor((full * isqrt(Math.floor((u.hp * 10000) / u.maxHp))) / 100);
+}
+
+/** What a group is worth in a fight ($). */
 export function strength(world: World, p: Player, units: readonly Sight[]): number {
   let v = 0;
-  for (const u of units) {
-    const full = isGuardDef(unitDef(u.def)) ? guardWorth(u.def) * 1000 : costOf(world, p, u.def);
-    v += Math.floor((full * isqrt(Math.floor((u.hp * 10000) / u.maxHp))) / 100);
-  }
+  for (const u of units) v += worthOf(world, p, u);
   return Math.floor(v / 1000);
+}
+
+/**
+ * The same against `foes`, and turrets worth `turrets` ($). Whoever can't shoot at some of them still draws their fire: by
+ * the square law (see `fightLossPct`) a group of which only a quarter can shoot back is worth half, and one of which
+ * nobody can, nothing.
+ */
+export function strengthOn(world: World, p: Player, units: readonly Sight[], foes: readonly Sight[], turrets = 0): number {
+  const all = strength(world, p, foes) + turrets;
+  if (!all) return strength(world, p, units);
+  const air = strength(world, p, foes.filter((f) => unitDef(f.def).move === 'air'));
+  let whole = 0;
+  let able = 0;
+  for (const u of units) {
+    const d = unitDef(u.def);
+    const arms = d.deploy?.guns ? [...d.weapons, d.deploy.guns.weapon] : d.weapons;
+    const v = worthOf(world, p, u);
+    const up = arms.some((w) => w.targetsAir) ? air : 0;
+    const down = arms.some((w) => w.targetsGround) ? all - air : 0;
+    whole += v;
+    able += Math.floor((v * (up + down)) / all);
+  }
+  return isqrt(Math.floor(whole / 1000) * Math.floor(able / 1000));
 }
 
 /**
@@ -65,6 +91,11 @@ export function groundRange(u: Sight): number {
   let r = 0;
   for (const w of unitDef(u.def).weapons) if (w.targetsGround) r = Math.max(r, w.range);
   return r;
+}
+
+/** Is it armed, but only against aircraft? Such a unit guards an army and takes no base. */
+export function onlyHitsAir(d: UnitDef): boolean {
+  return d.weapons.length > 0 && d.weapons.every((w) => !w.targetsGround);
 }
 
 /** How far (tiles) it reaches the other one: 0 if none of its weapons can hit it. */

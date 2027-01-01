@@ -49,7 +49,7 @@ import type { Player, QueueCategory, Structure, Unit, World } from '../sim/types
 import { seenVeils, tileExplored, tileVisible } from '../sim/visibility';
 import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
-import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, inReach, isArmyDef, isGuardDef, rangeOn, type Sight, strength, turretDpsOn, turretWorth } from './army';
+import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, inReach, isArmyDef, isGuardDef, onlyHitsAir, rangeOn, type Sight, strength, strengthOn, turretDpsOn, turretWorth } from './army';
 import { coreTile, findSpot, nodeSpotToward, type Spot, spotOpen, type SpotQuery, type TileSet, withMargin } from './base';
 import { newErrands, pickJob, runErrands, updateKnown, wantsEngineer, type Crew, type Errands, type KnownPickup } from './errands';
 import { billFor, type Bill } from './growth';
@@ -92,6 +92,12 @@ interface SentPlan {
   tx: number;
   ty: number;
   rot: number;
+}
+
+/** Enemies in one place: their fighters, and what their turrets are worth against the group in question ($). */
+interface Force {
+  foes: Sight[];
+  turrets: number;
 }
 
 /** What a wave does in an enemy base: `siegePlan`. */
@@ -232,6 +238,8 @@ export class Bot {
   /** Enemy fighters as they were last seen, when the bot looked last, and what each enemy has lost before its eyes. */
   private sightings = new Map<number, Sight & { tick: number }>();
   private lookedAt = -1;
+  /** Armed enemy aircraft it has seen and hasn't seen fall: whose, their price ($), and when it saw them last. */
+  private aircraft = new Map<number, { owner: number; price: number; tick: number }>();
   /** No Relic before this tick. */
   private relicRetry = 0;
   private fallen = new Map<number, { worth: number; tick: number }>();
@@ -367,8 +375,8 @@ export class Bot {
     const raiders = strength(world, p, foes);
     const army = this.armyUnits(world);
     const near = [...army, ...this.guards(world)].filter((u) => dist2(u.x, u.y, h.x, h.y) <= (AI.escape.guardTiles * S) ** 2);
-    const guard = strength(world, p, near) + this.turretsAt(world, at, AI.defendTiles, foes);
-    return raiders >= AI.fightMin && raiders * 100 >= guard * AI.escape.oddsPct && raiders >= strength(world, p, army);
+    const guard = strengthOn(world, p, near, foes) + this.turretsAt(world, at, AI.defendTiles, foes);
+    return raiders >= AI.fightMin && !this.few(world, p, raiders, army) && raiders * 100 >= guard * AI.escape.oddsPct && raiders >= strengthOn(world, p, army, foes);
   }
 
   /**
@@ -516,6 +524,7 @@ export class Bot {
     for (const [id, s] of this.sightings) {
       const guard = isGuardDef(unitDef(s.def));
       const died = s.tick === this.lookedAt && !world.units.has(id);
+      if (died) this.aircraft.delete(id);
       if (died && !guard) this.fallen.set(s.owner, { worth: this.lost(world, s.owner) + Math.floor(costOf(world, p, s.def) / 1000), tick: world.tick });
       const old = world.tick - s.tick > (guard ? AI.guardMemorySec : AI.sightMemorySec) * T;
       if (died || old || !world.players[s.owner].alive || tileVisible(world, team, Math.floor(s.y / S) * world.map.width + Math.floor(s.x / S))) this.sightings.delete(id);
@@ -531,8 +540,10 @@ export class Bot {
       if (u.isCommander || !(isArmyDef(d) || isGuardDef(d))) continue;
       this.sightings.set(u.id, { id: u.id, def: u.def, owner: u.owner, x: u.x, y: u.y, hp: u.hp, maxHp: u.maxHp, tick: world.tick });
       if (!isArmyDef(d)) continue;
-      if (d.move === 'air') this.seen.air = true;
-      else if (d.armor === 'heavy') this.seen.armor = true;
+      if (d.move === 'air') {
+        this.seen.air = true;
+        this.aircraft.set(u.id, { owner: u.owner, price: Math.floor(costOf(world, p, u.def) / 1000), tick: world.tick });
+      } else if (d.armor === 'heavy') this.seen.armor = true;
       else if (d.armor === 'infantry') this.seen.infantry = true;
     }
     this.enemyStructs = [];
@@ -1638,8 +1649,30 @@ export class Bot {
     return FACTION_MIX[p.faction] ?? ARMY_MIX;
   }
 
-  /** The unit (faction id) whose share of the army is furthest below its composition weight. */
+  /** The price ($) of the strongest enemy's aircraft, as far as the bot knows. */
+  private airForce(world: World): number {
+    const by = new Map<number, number>();
+    for (const [id, a] of this.aircraft) {
+      if (world.tick - a.tick > AI.antiAir.memorySec * T || !world.players[a.owner].alive) this.aircraft.delete(id);
+      else by.set(a.owner, (by.get(a.owner) ?? 0) + a.price);
+    }
+    return Math.max(0, ...by.values());
+  }
+
+  /** The unit of its roster that hits nothing but aircraft, as long as it has too few of them for those it has seen. */
+  private antiAirPick(world: World, p: Player, cat: ArmyCategory): string | null {
+    const id = rosterFor(p.faction).find((u) => queueCategoryFor(u) === cat && onlyHitsAir(unitDef(u)));
+    if (!id || produceBlocked(world, p, id)) return null;
+    const n = this.countUnits(world, p, unitRole(id));
+    const price = Math.floor(costOf(world, p, id) / 1000);
+    if (n * price * 100 >= this.airForce(world) * AI.antiAir.pct) return null;
+    return n < AI.antiAir.pair || n * price < this.waveValue(world, p, this.armyUnits(world)) ? id : null;
+  }
+
+  /** Its answer to enemy aircraft first, then the unit (faction id) whose share of the army is furthest below its composition weight. */
   private pickUnit(world: World, p: Player, cat: ArmyCategory): string | null {
+    const flak = this.antiAirPick(world, p, cat);
+    if (flak) return flak;
     const mix = this.mix(p);
     const weights = new Map<string, number>(mix[cat]);
     for (const c of mix === ARMY_MIX ? ARMY_COUNTERS : []) {
@@ -1676,7 +1709,7 @@ export class Bot {
 
   // ---------------------------------------------------------------------------------------- errands
   private crew(world: World, p: Player): Crew {
-    const fit = this.armyUnits(world).filter((u) => u.hp * 100 >= u.maxHp * AI.errandHpPct && !staysPut(u));
+    const fit = this.forGround(this.armyUnits(world)).filter((u) => u.hp * 100 >= u.maxHp * AI.errandHpPct && !staysPut(u));
     const home = fit.filter((u) => !this.waveIds.has(u.id) && !this.reserves.has(u.id));
     const worth = (units: readonly Sight[]) => armyValue(world, p, units);
     const at = this.threat;
@@ -1733,7 +1766,7 @@ export class Bot {
       structs: this.enemyStructs,
       threat: at,
       raiders: strength(world, p, raiders),
-      guard: at ? strength(world, p, [...home, ...this.guards(world)]) + this.turretsAt(world, at, AI.defendTiles, raiders) : 0,
+      guard: at ? strengthOn(world, p, [...home, ...this.guards(world)], raiders) + this.turretsAt(world, at, AI.defendTiles, raiders) : 0,
       fixes: this.intel.fixes,
       foe: this.foe,
       short: this.mode === 'muster' ? this.waveNeed(world) - armyValue(world, p, home) : Infinity,
@@ -1817,14 +1850,40 @@ export class Bot {
   }
 
   /**
-   * What the bot knows of the base its wave has come to ($): the odds count it all, not just what is in sight from the
-   * gates. 0 = the wave isn't there, or only knows roughly where that is.
+   * What the bot knows of the base its wave has come to: the odds count it all, not just what is in sight from the gates.
+   * Nobody = the wave isn't there, or only knows roughly where that is.
    */
-  private garrison(world: World, p: Player, c: { x: number; y: number }, group: readonly Unit[]): number {
+  private garrison(c: { x: number; y: number }, group: readonly Unit[]): Force {
     const f = this.foe >= 0 ? this.intel.fixes.get(this.foe) : undefined;
-    if (!f || f.r > AI.stageFixTiles * S || dist2(c.x, c.y, f.x, f.y) > ((AI.stageTiles + AI.onGoalTiles) * S) ** 2) return 0;
+    if (!f || f.r > AI.stageFixTiles * S || dist2(c.x, c.y, f.x, f.y) > ((AI.stageTiles + AI.onGoalTiles) * S) ** 2) return { foes: [], turrets: 0 };
     const foes = new Set([...this.fightersAt(c, AI.fightTiles), ...this.fightersAt(f, AI.raidTiles)]);
-    return strength(world, p, [...foes]) + this.theirTurretsAt(f, AI.raidTiles, group);
+    return { foes: [...foes], turrets: this.theirTurretsAt(f, AI.raidTiles, group) };
+  }
+
+  /** What they are worth in a fight ($). */
+  private worth(world: World, p: Player, f: Force): number {
+    return strength(world, p, f.foes) + f.turrets;
+  }
+
+  /** Are enemies worth this much ($) too few to change a group's plans? Even if nobody in it can hit them: they do little harm in time. */
+  private few(world: World, p: Player, worth: number, units: readonly Unit[]): boolean {
+    return worth * 100 <= strength(world, p, units) * AI.fewPct;
+  }
+
+  /** Is a group worth at least `pct` % of them, as far as it can hit them, or are they too few to matter? */
+  private matches(world: World, p: Player, units: readonly Unit[], f: Force, pct: number): boolean {
+    const theirs = this.worth(world, p, f);
+    return this.few(world, p, theirs, units) || strengthOn(world, p, units, f.foes, f.turrets) * 100 >= theirs * pct;
+  }
+
+  /** Those of a group that can do something against a base: anti-air can't. */
+  private forGround(units: readonly Unit[]): Unit[] {
+    return units.filter((u) => !onlyHitsAir(unitDef(u.def)));
+  }
+
+  /** The value ($) a wave is measured by, when it sets out and by what it has lost: that of those who take the base. */
+  private waveValue(world: World, p: Player, units: readonly Unit[]): number {
+    return armyValue(world, p, this.forGround(units));
   }
 
   /** The bot's own Guardians (§10.3). */
@@ -1845,9 +1904,9 @@ export class Bot {
     if (guards.length) this.orderGroup(world, guards, this.alarm(world) ? this.threat! : this.guardPost(world), false);
   }
 
-  /** Strength ($) of the enemies around a point against a group: fighters in sight and the turrets the bot knows of. */
-  private foesAt(world: World, p: Player, at: { x: number; y: number }, tiles: number, group: readonly Unit[]): number {
-    return strength(world, p, this.fightersAt(at, tiles)) + this.theirTurretsAt(at, tiles, group);
+  /** The enemies around a point against a group: fighters in sight and the turrets the bot knows of. */
+  private foesAt(at: { x: number; y: number }, tiles: number, group: readonly Unit[]): Force {
+    return { foes: this.fightersAt(at, tiles), turrets: this.theirTurretsAt(at, tiles, group) };
   }
 
   /** Strength ($) of the enemy turrets the bot knows of around a point, against a group. */
@@ -1875,14 +1934,15 @@ export class Bot {
   }
 
   /**
-   * Do the raiders at home need the wave as well? Not while the guard there is a match for them, and not when the wave is
-   * in an enemy base (then it is a race) or too far away to be back in time.
+   * Do the raiders at home need the wave as well? Not while the guard there is a match for them, and not when the wave
+   * can't hit any of them, is in an enemy base (then it is a race) or too far away to be back in time.
    */
   private recall(world: World, p: Player, guard: readonly Unit[], wave: readonly Unit[]): boolean {
     if (!wave.length) return true;
     const at = this.threat!;
     const raiders = this.fightersAt(at, AI.defendTiles);
-    if ((strength(world, p, [...guard, ...this.guards(world)]) + this.turretsAt(world, at, AI.defendTiles, raiders)) * 100 >= strength(world, p, raiders) * AI.guardPct) return false;
+    if ((strengthOn(world, p, [...guard, ...this.guards(world)], raiders) + this.turretsAt(world, at, AI.defendTiles, raiders)) * 100 >= strength(world, p, raiders) * AI.guardPct) return false;
+    if (!strengthOn(world, p, wave, raiders)) return false;
     const h = this.home(world)!;
     const c = this.centroid(wave);
     if (dist2(c.x, c.y, h.x, h.y) > (AI.recallTiles * S) ** 2) return false;
@@ -1895,7 +1955,7 @@ export class Bot {
     const h = this.home(world)!;
     const near = [...units, ...this.guards(world)].filter((u) => dist2(u.x, u.y, h.x, h.y) <= (AI.recallTiles * S) ** 2);
     const raiders = this.fightersAt(at, AI.defendTiles);
-    const ours = strength(world, p, near) + this.turretsAt(world, at, AI.defendTiles, raiders);
+    const ours = strengthOn(world, p, near, raiders) + this.turretsAt(world, at, AI.defendTiles, raiders);
     return ours * 100 < strength(world, p, raiders) * AI.standPct ? this.toward(world, AI.standTiles, at) : at;
   }
 
@@ -1972,7 +2032,7 @@ export class Bot {
     if (p.relaunch) units = this.clearOut(world, p, units);
     const alarm = this.alarm(world);
     const raiders = alarm ? this.fightersAt(this.threat!, AI.defendTiles) : [];
-    const small = strength(world, p, raiders) * 100 <= strength(world, p, units) * AI.smallRaidPct;
+    const small = this.few(world, p, strength(world, p, raiders), units);
     if (alarm && this.mode !== 'defend') {
       const out = units.filter((u) => this.waveIds.has(u.id) || this.reserves.has(u.id));
       if (!small && (this.mode === 'muster' || (!p.relaunch && this.recall(world, p, units.filter((u) => !out.includes(u)), out)))) {
@@ -2000,8 +2060,8 @@ export class Bot {
     if (this.mode === 'muster') {
       // Launch with those who are here and fit: whoever is still on the way back from the last one isn't.
       const fit = units.filter((u) => !this.hurt(u) && u.order?.k !== 'repair' && dist2(u.x, u.y, m.x, m.y) <= (AI.gatherTiles * S) ** 2);
-      const value = armyValue(world, p, fit);
-      const together = value * 100 >= armyValue(world, p, units) * AI.togetherPct;
+      const value = this.waveValue(world, p, fit);
+      const together = value * 100 >= this.waveValue(world, p, units) * AI.togetherPct;
       const maxed = p.supplyUsed * 100 >= p.supplyCap * AI.maxedSupplyPct && together;
       const weak = this.weak(world);
       const prey = weak.size ? pickFoe(world, this.intel, { ...m, current: this.foe, weak }) : null;
@@ -2011,7 +2071,7 @@ export class Bot {
       const ready = this.readyAt >= 0 && (together || world.tick - this.readyAt >= AI.launchWaitSec * T);
       const fight = world.phase === 'live' ? this.othersFight(world, m) : null;
       const third = fight !== null && value * 100 >= this.waveNeed(world) * AI.smokeWavePct;
-      if (world.phase !== 'live' || !fit.length || !(ready || maxed || third || counter)) {
+      if (world.phase !== 'live' || !value || !(ready || maxed || third || counter)) {
         const detail = alarm ? this.detail(world, p, units, raiders, this.threat!) : [];
         this.orderGroup(world, detail, this.threat ?? m, false);
         this.keepHome(world, p, units.filter((u) => !detail.includes(u)), m);
@@ -2033,31 +2093,34 @@ export class Bot {
     const won = this.foe >= 0 && this.fallenBase(world, this.foe);
     if (won) {
       this.foe = -1;
-      this.launchValue = armyValue(world, p, wave);
+      this.launchValue = this.waveValue(world, p, wave);
     }
-    const now = strength(world, p, wave);
+    const fighters = this.forGround(wave);
+    const now = strength(world, p, fighters);
     const coming = units.filter((u) => this.reserves.has(u.id));
-    const total = now + strength(world, p, coming);
+    const total = now + strength(world, p, this.forGround(coming));
     const tired = won && total * 100 < this.waveNeed(world) * this.patience(world, AI.goOnPct);
     // The odds where it stands: everybody of its own around, against every enemy it knows of there.
     const around = units.filter((u) => dist2(u.x, u.y, c.x, c.y) <= (AI.fightTiles * S) ** 2);
-    const theirs = this.foesAt(world, p, c, AI.fightTiles, around);
-    const here = strength(world, p, around);
+    const met = this.foesAt(c, AI.fightTiles, around);
+    const theirs = this.worth(world, p, met);
     // At the gates of a base: everybody who is on the way there, against all that waits inside.
-    const inside = this.garrison(world, p, c, wave);
+    const inside = this.garrison(c, wave);
+    const all = [...wave, ...coming];
     const flee = this.patience(world, AI.fleePct);
-    const beaten = theirs >= AI.fightMin && here * 100 < theirs * flee;
-    const outmatched = (beaten && total * 100 < theirs * flee) || total * 100 < inside * flee;
+    const beaten = theirs >= AI.fightMin && !this.matches(world, p, around, met, flee);
+    const outmatched = (beaten && !this.matches(world, p, all, met, flee)) || !this.matches(world, p, all, inside, flee);
     const siege = this.siegePlan(world, p, wave);
-    const winning = here * 100 >= Math.max(theirs, inside) * AI.upperHandPct && this.inBase(c);
+    const winning = this.inBase(c) && this.matches(world, p, around, met, AI.upperHandPct) && this.matches(world, p, around, inside, AI.upperHandPct);
     const worn = this.launchValue * this.patience(world, this.level.retreatPct);
     const spent = !winning && total * 100 < worn && !this.wayOpen(world, p, wave, total, c);
     // A Core that is about to fall is worth more than the wave (§13.4): it stays for that, whatever the odds.
-    if (!wave.length || (!siege?.race && (tired || outmatched || spent))) {
+    if (!fighters.length || (!siege?.race && (tired || outmatched || spent))) {
       const back = units.filter((u) => this.waveIds.has(u.id) || this.reserves.has(u.id));
       if (back.length && !won && this.tokens < 1000) return; // out of breath: they turn back as soon as it can tell them to
       if (!won) this.wave = Math.min(AI.maxWaves, this.wave + 1);
-      if (this.foe >= 0 && Math.max(theirs, inside) >= AI.fightMin) this.grudge = { foe: this.foe, worth: Math.max(theirs, inside), tick: world.tick };
+      const worth = Math.max(theirs, this.worth(world, p, inside));
+      if (this.foe >= 0 && worth >= AI.fightMin) this.grudge = { foe: this.foe, worth, tick: world.tick };
       this.mode = 'muster';
       this.target = null;
       this.lastOrder.clear();
@@ -2078,7 +2141,7 @@ export class Bot {
           this.waveIds.delete(id);
           this.lastOrder.set(id, world.tick);
         }
-        this.launchValue = Math.max(0, this.launchValue - armyValue(world, p, hurt));
+        this.launchValue = Math.max(0, this.launchValue - this.waveValue(world, p, hurt));
       }
     }
     // Reserves that have caught up are part of the wave now, and of what it can lose. Once it has gone in they gather
@@ -2086,12 +2149,12 @@ export class Bot {
     const near = (u: Unit, at: { x: number; y: number }, tiles: number) => dist2(u.x, u.y, at.x, at.y) <= (tiles * S) ** 2;
     const st = this.stage;
     const camp = st?.over ? units.filter((u) => this.reserves.has(u.id) && near(u, st, AI.gatherTiles)) : [];
-    const strong = camp.length > 0 && armyValue(world, p, camp) >= Math.max(AI.reinforceValue, Math.floor((now * AI.reservePct) / 100));
+    const strong = camp.length > 0 && this.waveValue(world, p, camp) >= Math.max(AI.reinforceValue, Math.floor((now * AI.reservePct) / 100));
     for (const u of units) {
       if (!this.reserves.has(u.id) || !(near(u, c, AI.joinTiles) || (strong && camp.includes(u)))) continue;
       this.reserves.delete(u.id);
       this.waveIds.add(u.id);
-      this.launchValue += armyValue(world, p, [u]);
+      this.launchValue += this.waveValue(world, p, [u]);
     }
     wave = units.filter((u) => this.waveIds.has(u.id));
     // New ones set out as a group, unless home needs them or the wave is about finished: then they wait for the next one.
@@ -2100,7 +2163,7 @@ export class Bot {
       const close = dist2(c.x, c.y, m.x, m.y) <= (AI.reserveTiles * S) ** 2;
       const need = close ? Math.max(AI.reinforceValue, Math.floor((now * AI.reservePct) / 100)) : this.waveNeed(world);
       const at = this.stage ?? goal;
-      if (gathered.length && armyValue(world, p, gathered) >= need && this.cmd({ t: 'move', units: gathered.map((u) => u.id), x: at.x, y: at.y, attackMove: true, formation: true })) {
+      if (gathered.length && this.waveValue(world, p, gathered) >= need && this.cmd({ t: 'move', units: gathered.map((u) => u.id), x: at.x, y: at.y, attackMove: true, formation: true })) {
         for (const u of gathered) {
           this.reserves.add(u.id);
           this.lastOrder.set(u.id, world.tick);
@@ -2149,7 +2212,7 @@ export class Bot {
     this.goalKey = -1; // afterwards it is a new attack
   }
 
-  /** Enough to deal with a few enemies: whoever has set itself up near them, then those nearest to them. */
+  /** Enough to deal with a few enemies: of those who can hit them whoever has set itself up near them, then the nearest. */
   private detail(world: World, p: Player, units: readonly Unit[], foes: readonly Sight[], at: { x: number; y: number }): Unit[] {
     const need = Math.max(1, Math.floor((strength(world, p, foes) * AI.detailPct) / 100));
     const out: Unit[] = [];
@@ -2157,8 +2220,10 @@ export class Bot {
     const rank = (u: Unit) => (staysPut(u) ? 0 : 1);
     for (const u of [...units].sort((a, b) => rank(a) - rank(b) || dist2(a.x, a.y, at.x, at.y) - dist2(b.x, b.y, at.x, at.y) || a.id - b.id)) {
       if (worth >= need) break;
+      const able = strengthOn(world, p, [u], foes);
+      if (!able) continue;
       out.push(u);
-      worth += strength(world, p, [u]);
+      worth += able;
     }
     return out;
   }
@@ -2224,13 +2289,13 @@ export class Bot {
     const here = wave.filter((u) => dist2(u.x, u.y, c.x, c.y) <= (AI.fightTiles * S) ** 2);
     // Their army may be waiting at the Core instead of coming out to meet the wave.
     const foes = [...new Set([...this.fightersAt(c, AI.focusTiles), ...this.fightersAt(core, AI.focusTiles)])];
-    const ours = Math.max(1, strength(world, p, here));
     const army = strength(world, p, foes);
-    const first = fightLossPct(Math.floor(((army + this.theirTurretsAt(core, AI.focusTiles, here)) * 100) / ours));
+    const turrets = this.theirTurretsAt(core, AI.focusTiles, here);
+    const first = fightLossPct(Math.floor(((army + turrets) * 100) / Math.max(1, strengthOn(world, p, here, foes, turrets))));
     // One it has never seen is taken to be like its own.
     const hp = core.id === PLACE ? world.structures.get(p.coreId)!.maxHp : (world.vision[p.team].ghosts.get(core.id)?.hp ?? 0);
     const race = known !== null && this.raceLossPct(world, here, foes, core, hp) <= Math.min(AI.racePct, first + AI.raceEdgePct);
-    return { to: (race ? null : this.worstTurret(here)) ?? core, race, fight: !race && army * 100 >= ours * AI.focusPct, foes: race ? [] : foes };
+    return { to: (race ? null : this.worstTurret(here)) ?? core, race, fight: !race && army * 100 >= strength(world, p, here) * AI.focusPct, foes: race ? [] : foes };
   }
 
   /** An enemy's Core where the bot has seen it, or where pings have pinned it down (`PLACE`: nobody can take aim at it yet). */
@@ -2293,6 +2358,9 @@ export class Bot {
       if (sent.length) this.engage(world, sent, foes);
       wave = wave.filter((u) => !detail.includes(u));
     }
+    // Anti-air attack-moves there: that way it stays with those who shoot (D-BEHAV-18).
+    this.orderGroup(world, wave.filter((u) => onlyHitsAir(unitDef(u.def))), to, false);
+    wave = this.forGround(wave);
     const [bw, bh] = structureDef(to.def).size;
     const shoot: number[] = [];
     const close: number[] = [];
@@ -2375,7 +2443,7 @@ export class Bot {
     this.waveIds = new Set(units.map((u) => u.id));
     this.reserves.clear();
     this.readyAt = -1;
-    this.launchValue = armyValue(world, p, units);
+    this.launchValue = this.waveValue(world, p, units);
     if (this.foe >= 0 && this.fallenBase(world, this.foe)) this.foe = -1; // a new enemy, not the one that is gone
     this.target = null;
     this.siege = 0;
@@ -2529,9 +2597,9 @@ export class Bot {
         this.scoutAfter = world.tick + AI.scoutRetrySec * T;
       }
       if (world.tick < this.scoutAfter) return;
-      // Fastest idle army unit becomes the scout, but not one that is a wall or a fortress in a fight.
+      // Fastest idle army unit becomes the scout, but no anti-air, and nobody who is a wall or a fortress in a fight.
       let best: Unit | undefined;
-      for (const o of this.armyUnits(world).filter((v) => !unitDef(v.def).deploy)) if (!best || o.speed > best.speed || (o.speed === best.speed && o.id < best.id)) best = o;
+      for (const o of this.forGround(this.armyUnits(world)).filter((v) => !unitDef(v.def).deploy)) if (!best || o.speed > best.speed || (o.speed === best.speed && o.id < best.id)) best = o;
       if (!best) return;
       this.scoutId = best.id;
       u = best;

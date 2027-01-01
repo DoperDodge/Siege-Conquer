@@ -282,6 +282,9 @@ export const AI = {
    *  longer: they never leave their base. */
   sightMemorySec: 15,
   guardMemorySec: 300,
+  /** Anti-air that hits nothing else (the Rook, the Arclight): worth `pct` % of the strongest enemy's aircraft, as far as the
+   *  bot has seen them within `memorySec` and hasn't seen them fall; beyond a pair no more than the rest of its army. */
+  antiAir: { pct: 40, memorySec: 300, pair: 2 },
   /** The next wave against whoever beat the last one is worth at least this % of what did it, for this long (seconds). */
   grudgePct: 125,
   grudgeSec: 300,
@@ -307,9 +310,9 @@ export const AI = {
   /** Bots retreat less and less as a match runs past its expected length (minutes, by map size, §13.1): from the
    *  first number on, and not at all after the second. */
   patienceMin: { S: [20, 30], M: [30, 45], L: [45, 60], XL: [60, 80] } as Record<string, readonly [number, number]>,
-  /** Raiders worth up to this % of the army at home (a scout, say) are met by those nearest to them, worth `detailPct` %
-   *  of them. The others go on getting ready for the next wave. */
-  smallRaidPct: 25,
+  /** Enemies worth up to this % of an army don't change its plans, whoever can hit them: a wave goes on, and raiders (a
+   *  scout, say) are met by those nearest to them who can, worth `detailPct` % of them. */
+  fewPct: 25,
   /** Raiders at home are left to the guard there while it is worth this % of them, its turrets included. Otherwise the
    *  wave comes home, unless it is in an enemy base or more than `recallTiles` away. */
   guardPct: 120,

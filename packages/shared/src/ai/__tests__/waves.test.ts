@@ -227,6 +227,27 @@ describe('in an enemy base', () => {
     expect(w.structures.has(far.id)).toBe(false);
   });
 
+  it('goes past the guns around it, too, when silencing them first would cost more', () => {
+    const plan = (lasers: number, hp: number) => {
+      const b = war();
+      const tanks = army(b.sim, 0, 'battle_tank', 14, b.fx - 11, b.fy - 1);
+      for (let i = 0; i < lasers; i++) placeBuilt(b.w, 'pulse_laser', 1, b.fx + 4 + 2 * (i % 2), b.fy - 8 + 2 * Math.floor(i / 2));
+      b.far.hp = hp;
+      send(b, tanks);
+      see(b.w);
+      const bot = peek(b.bot);
+      bot.perceive(b.w, b.w.players[0]);
+      return { loss: bot.raceLossPct(b.w, tanks, [], bot.coreOf(b.w, 1), hp) as number, race: bot.siegePlan(b.w, b.w.players[0], tanks).race as boolean };
+    };
+    const many = plan(12, 1000);
+    expect(many.loss).toBeGreaterThan(AI.raceEdgePct + 5);
+    expect(many.race).toBe(true);
+    // A few are cheaper to take first, if the Core takes long.
+    const few = plan(4, 8000);
+    expect(few.loss).toBeLessThan(AI.racePct);
+    expect(few.race).toBe(false);
+  });
+
   it('allows for what is put back into a Core meanwhile: by its owner, by a Mender, and half as much again by Bulwark', () => {
     const sec = (faction: FactionId, mender = false): number => {
       const { sim, bot, w, far, fx, fy } = war('normal', [PLAIN, faction]);
@@ -334,8 +355,8 @@ describe('getting at the defenders', () => {
     const { sim, far, fx, fy } = b;
     far.hp = far.maxHp = 90_000;
     const tanks = army(sim, 0, 'battle_tank', 6, fx - 10, fy - 1);
-    const rockets = army(sim, 0, 'rocket_trooper', 6, fx - 10, fy + 2);
-    army(sim, 1, 'gunship', 6, fx - 4, fy + 6);
+    const rockets = army(sim, 0, 'rocket_trooper', 12, fx - 10, fy + 2);
+    army(sim, 1, 'gunship', 3, fx - 4, fy + 6);
     send(b, [...tanks, ...rockets]);
     run(sim, 2 * THINK);
     expect(alive(rockets).some(fighting)).toBe(true);

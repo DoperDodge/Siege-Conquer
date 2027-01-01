@@ -117,11 +117,12 @@ describe('weighing a fight', () => {
     const far = core(sim, 1);
     const [fx, fy] = [Math.floor(far.x / S), Math.floor(far.y / S)];
     const mine = army(sim, 0, 'battle_tank', 4, 60, 70);
-    const before = peek(bot).foesAt(w, p, far, 14, mine) as number;
+    const worth = (f: unknown) => peek(bot).worth(w, p, f) as number;
+    const before = worth(peek(bot).foesAt(far, 14, mine));
     army(sim, 1, 'warden_mech', 6, fx - 6, fy - 5);
     army(sim, 0, 'scout_bike', 1, fx - 14, fy - 5);
     see(w);
     peek(bot).perceive(w, p);
-    expect(peek(bot).foesAt(w, p, far, 14, mine)).toBeGreaterThan(before + 1000);
+    expect(worth(peek(bot).foesAt(far, 14, mine))).toBeGreaterThan(before + 1000);
   });
 });
