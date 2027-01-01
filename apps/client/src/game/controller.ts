@@ -19,7 +19,7 @@ import { entitiesInRect } from './hittest';
 import type { AbilitySlot, Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
-import { canGetIn, canMend, captureRefusal, capturers, isKindFor } from './orders';
+import { attackRefusal, canGetIn, canMend, captureRefusal, capturers, isKindFor } from './orders';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, pushAlert, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
@@ -1135,6 +1135,14 @@ export class GameController {
     // Whoever has set up goes nowhere before it has packed up (§15.6, D-BEHAV-16); it can shoot from there.
     const stay = units.every((u) => this.staysPut(u));
     const refuse = (why = 'PACK UP FIRST') => pushAlert(st, { kind: why, x: 0, y: 0, tick: c.view!.tick, time: c.now() });
+    /** By force (on your own, on what nobody would shoot at, on the ground), or the reason why none of them can. */
+    const forceFire = () => {
+      const why = attackRefusal(units, tu ?? ts ?? null);
+      if (why) return refuse(why);
+      if (target) c.send({ t: 'attack', units: ids, target, queue, force: true });
+      else c.send({ t: 'attack_ground', units: ids, x, y, queue });
+      this.marker('attack', i.x, i.y);
+    };
     /** Some have their order; true when nobody is left for the next one. */
     const sent = (done: readonly UnitView[]): boolean => {
       units = units.filter((u) => !done.includes(u) && u.id !== target);
@@ -1152,11 +1160,8 @@ export class GameController {
       if (mode === 'attack_move') {
         c.send({ t: 'move', units: ids, x, y, queue, attackMove: true, formation: ids.length > 1 });
         this.marker('attack_move', i.x, i.y);
-      } else if (mode === 'force_fire') {
-        if (target) c.send({ t: 'attack', units: ids, target, queue, force: true });
-        else c.send({ t: 'attack_ground', units: ids, x, y, queue });
-        this.marker('attack', i.x, i.y);
-      } else if (mode === 'patrol') {
+      } else if (mode === 'force_fire') forceFire();
+      else if (mode === 'patrol') {
         c.send({ t: 'patrol', units: ids, x, y, queue });
         this.marker('patrol', i.x, i.y);
       } else {
@@ -1182,12 +1187,7 @@ export class GameController {
       return;
     }
 
-    if (i.forceFire) {
-      if (target) c.send({ t: 'attack', units: ids, target, queue, force: true });
-      else c.send({ t: 'attack_ground', units: ids, x, y, queue });
-      this.marker('attack', i.x, i.y);
-      return;
-    }
+    if (i.forceFire) return forceFire();
     // Engineers take over a building of an enemy's or of nobody's (§11.3); the others do what they would do without them.
     let taken = false;
     if (ts && !i.forceMove && (rel === 'enemy' || ts.owner < 0)) {
@@ -1224,9 +1224,13 @@ export class GameController {
     // Without a weapon among them they go there: the simulation gives nobody an order to attack who can't.
     const armed = units.some((u) => hasUnitDef(u.def) && unitDef(u.def).weapons.length > 0);
     if (target && hostile && armed && !i.forceMove && !(taken && rel === 'neutral')) {
-      c.send({ t: 'attack', units: ids, target, queue });
-      this.marker('attack', i.x, i.y);
-      return;
+      const why = attackRefusal(units, tu ?? ts!);
+      if (!why) {
+        c.send({ t: 'attack', units: ids, target, queue });
+        this.marker('attack', i.x, i.y);
+        return;
+      }
+      if (!this.pickupAt(i.x, i.y)) return refuse(why);
     }
     if (stay) return refuse();
     // A Repair Depot (or, for aircraft, an Airpad): the hurt ones go there and stay until they are whole (§9.2).

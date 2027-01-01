@@ -69,7 +69,18 @@ export interface UnitArt {
   box: Rect;
   /** Has a 'die' animation (infantry / beasts) for corpses. */
   die: boolean;
+  /** Where its gun ends; null if it has none that turns. */
+  muzzle: Muzzle | null;
   setUp: SetUpArt | null;
+}
+
+/** Where a unit fires from: px ahead of its middle, to its right, and above the ground. */
+export interface Muzzle {
+  f: number;
+  r: number;
+  z: number;
+  /** It is the glass of a lamp that lightning comes out of, not a barrel. */
+  glass: boolean;
 }
 
 /** What a unit sets itself up as (§11.6). */
@@ -133,6 +144,11 @@ function sheetBounds(sheet: SpriteSheet): Rect {
 /** A number that the picture brings along; 0 if it doesn't. */
 const num = (sheet: SpriteSheet, key: string): number => (typeof sheet.meta?.[key] === 'number' ? sheet.meta[key] : 0);
 
+function muzzleArt(sheet: SpriteSheet | undefined): Muzzle | null {
+  if (typeof sheet?.meta?.muzzleF !== 'number') return null;
+  return { f: sheet.meta.muzzleF, r: num(sheet, 'muzzleR'), z: num(sheet, 'muzzleZ'), glass: sheet.meta.glass === true };
+}
+
 function setUpArt(key: string, sheet: SpriteSheet | undefined): SetUpArt | null {
   if (!sheet) return null;
   const steps = sheet.anims.setup ?? 0;
@@ -178,6 +194,7 @@ export class ArtKeys {
         blip: commander ? 'commander' : air ? 'aircraft' : def.armor === 'infantry' || sheet.anims.walk !== undefined ? 'infantry' : 'vehicle',
         box: sheetBounds(sheet),
         die: sheet.anims.die !== undefined,
+        muzzle: muzzleArt(this.lib.sheet(turret)),
         setUp: setUpArt(unitDeployedKey(defId), this.lib.sheet(unitDeployedKey(defId))),
       };
     }

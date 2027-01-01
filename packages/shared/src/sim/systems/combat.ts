@@ -22,7 +22,7 @@ import { mainGridPower, mainSatisfaction, satisfactionOf, workRate } from '../gr
 import { healBase, mendTick, repairPct } from '../repair';
 import { isAegis, shieldsOver, strikeAt } from '../shields';
 import { forUnitsInRadius } from '../spatial';
-import { applyStatus, canAct, firePct, statusTick, workPct } from '../status';
+import { applyStatus, canAct, firePct, hasStatus, statusTick, workPct } from '../status';
 import { storeOf } from '../store';
 import { dist2ToRect, findTarget, firePos, fromEdge, inWeaponRange, isAirborne, isValidTarget, overBarriers, pointInWeaponRange, weaponCanHit, weaponRangeSub, weaponsOf } from '../targeting';
 import { modifyStat } from '../traits';
@@ -151,7 +151,8 @@ function impact(world: World, h: Hit, target: Entity | null, x: number, y: numbe
       at: h.at,
       onHit: h.onHit ? (e) => applyOnHit(world, h, e) : undefined,
     });
-    emit(world, { t: 'fx', id: 'boom', x: h.at?.x ?? x, y: h.at?.y ?? y, r: h.splash, owner: h.owner });
+    // What only hits aircraft bursts up there among them.
+    emit(world, { t: 'fx', id: h.ground ? 'boom' : 'air_burst', x: h.at?.x ?? x, y: h.at?.y ?? y, r: h.splash, owner: h.owner });
     return;
   }
   let t = target;
@@ -318,6 +319,17 @@ function spawnProjectile(world: World, h: Hit, w: WeaponDef, key: string, x: num
   });
 }
 
+/** How much stronger others of its owner's make a unit that stands among them (the Arclight, D-FAC-43), in percent. */
+function fedPct(world: World, u: Unit): number {
+  const f = unitDef(u.def).fedBy!;
+  let n = 0;
+  forUnitsInRadius(world, u.x, u.y, f.radius * SUB_PER_TILE, (v) => {
+    if (v.owner !== u.owner || v.def === u.def || !canAct(v) || hasStatus(v, 'drained')) return;
+    if (unitDef(v.def).weapons.some((w) => w.damageType === f.type)) n++;
+  });
+  return Math.min(f.maxPct, n * f.pct);
+}
+
 /** Unit damage multiplier (percent): veterancy × faction stat hooks × Guardian power satisfaction. */
 export function unitDamagePct(world: World, u: Unit): number {
   let pct = rankDamagePct(u);
@@ -329,6 +341,7 @@ export function unitDamagePct(world: World, u: Unit): number {
     const { perPU, maxPct } = d.surplusBoost;
     pct = Math.floor((pct * (100 + clamp(Math.floor((g.gen - g.demand) / (perPU * MILLI)), 0, maxPct))) / 100);
   }
+  if (d.fedBy) pct = Math.floor((pct * (100 + fedPct(world, u))) / 100);
   // Guardians fight at × Main Grid satisfaction (§10.3).
   if (d.flags?.includes('guardian')) pct = Math.floor((pct * mainSatisfaction(world, u.owner)) / PPM);
   return pct;

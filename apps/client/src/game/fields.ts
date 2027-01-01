@@ -1,9 +1,9 @@
 // Where the machines of the Voltwrights have power (§15.5 Electric Army), which lines between nodes hurt their enemies (Live
-// Wires), what a surplus is worth to them, and how far nodes and the Build Area reach, worked out from the view. The rules are the
-// simulation's (sim/fields.ts, sim/wires.ts, sim/factions/voltwrights.ts, sim/systems/combat.ts, sim/grid.ts, sim/buildarea.ts);
-// which nodes have power on them the view says (SF.LIVE).
-import { CORE_RADIUS_TIER_MULT, MILLI, PX_PER_TILE, SUB_PER_PX, clamp, factionStructureId, hasStructureDef, hasUnitDef, structureDef, unitDef, type FactionId, type StructureDef } from '@fallpoint/shared';
-import { SF, UF, type StructureView } from '@fallpoint/shared/net/index';
+// Wires), what a surplus is worth to them, who feeds their Arclights (D-FAC-43), and how far nodes and the Build Area reach,
+// worked out from the view. The rules are the simulation's (sim/fields.ts, sim/wires.ts, sim/factions/voltwrights.ts,
+// sim/systems/combat.ts, sim/grid.ts, sim/buildarea.ts); which nodes have power on them the view says (SF.LIVE).
+import { CORE_RADIUS_TIER_MULT, MILLI, PX_PER_TILE, SUB_PER_PX, SUB_PER_TILE, clamp, factionStructureId, hasStructureDef, hasUnitDef, structureDef, unitDef, type FactionId, type StructureDef } from '@fallpoint/shared';
+import { SF, STATUS_BITS, UF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { dataStat, traitParams } from '@fallpoint/shared/sim/traits';
 import { worksOf, type AimWorld } from './aim';
 import type { GameClient } from './client';
@@ -84,6 +84,26 @@ export function surplusPay(w: FieldWorld): { now: number; max: number; pu: numbe
 export function surplusBoost(w: FieldWorld, def: string): number {
   const b = hasUnitDef(def) ? unitDef(def).surplusBoost : undefined;
   return b ? clamp(Math.floor(spare(w) / b.perPU), 0, b.maxPct) : -1;
+}
+
+/** Knocked out, or nothing left in its battery: of no use to an Arclight. */
+const POWERLESS = (['stun', 'frozen', 'emp', 'drained'] as const).reduce((m, id) => m | (1 << STATUS_BITS.indexOf(id)), 0);
+
+/** Who makes a unit stronger by standing near it (an Arclight's comrades, D-FAC-43), the nearest first; no more than it has use for. */
+export function feeders(w: FieldWorld, u: UnitView): UnitView[] {
+  const f = hasUnitDef(u.def) ? unitDef(u.def).fedBy : undefined;
+  if (!f) return [];
+  const far = (v: UnitView) => (v.x - u.x) ** 2 + (v.y - u.y) ** 2;
+  const feeds = (v: UnitView) =>
+    v.owner === u.owner && v.def !== u.def && !v.inside && !(v.status & POWERLESS) && far(v) <= (f.radius * SUB_PER_TILE) ** 2 &&
+    hasUnitDef(v.def) && unitDef(v.def).weapons.some((g) => g.damageType === f.type);
+  return w.view!.units.filter(feeds).sort((a, b) => far(a) - far(b)).slice(0, Math.ceil(f.maxPct / f.pct));
+}
+
+/** How much more damage they give it, in %; −1 for a unit that nobody can feed. */
+export function fedBoost(w: FieldWorld, u: UnitView): number {
+  const f = hasUnitDef(u.def) ? unitDef(u.def).fedBy : undefined;
+  return f ? Math.min(f.maxPct, feeders(w, u).length * f.pct) : -1;
 }
 
 /** How far a building's own ability goes (a Capacitor Bank's Discharge), in tiles; 0 = it has none. */

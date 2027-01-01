@@ -9,14 +9,14 @@ import { nodeRangeOf } from '@fallpoint/shared/sim/grid';
 import { applyStatus } from '@fallpoint/shared/sim/status';
 import { unitDamagePct } from '@fallpoint/shared/sim/systems/combat';
 import { link, placeBuilt } from '@fallpoint/shared/sim/systems/construction';
-import type { Structure, World } from '@fallpoint/shared/sim/types';
+import type { Structure, Unit, World } from '@fallpoint/shared/sim/types';
 import { addRevealer } from '@fallpoint/shared/sim/visibility';
 import { PLAIN, core, madeUp, player, run, see, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
 import { FX, FY, dummy, openField, unit } from '@fallpoint/shared/sim/__tests__/plunder_helpers';
 import { describe, expect, it } from 'vitest';
 import { setup } from '../../input/__tests__/helpers';
 import { aimState } from '../aim';
-import { buildRadius, liveWire, nodeTiles, powerFields, showsFields, surplusBoost, surplusPay } from '../fields';
+import { buildRadius, fedBoost, feeders, liveWire, nodeTiles, powerFields, showsFields, surplusBoost, surplusPay } from '../fields';
 import { setSelection, type PlacementState } from '../state';
 
 const VOLT: FactionId = 'voltwrights';
@@ -189,6 +189,52 @@ describe('what a surplus of power is worth (§15.5)', () => {
     }
     expect(got).toEqual([1, 0, 18, 6, 0]);
     expect([surplusBoost(look(w), 'tesla_tank'), surplusBoost(look(w), 'core')]).toEqual([-1, -1]);
+  });
+});
+
+describe('an Arclight and its comrades (D-FAC-43)', () => {
+  it('is as much stronger as in the simulation, whoever stands by it, and nobody else is', () => {
+    const { sim, w } = openField([VOLT, VOLT, VOLT]);
+    w.players[2].team = 0;
+    const still = (u: Unit) => ([u.stance, u.fx.scripted] = ['hold_fire', true], u);
+    const [lamp, lifter] = [still(unit(w, 'arclight', 0)), still(unit(w, 'skylifter', 0, 20))];
+    const feeds = new Set<string>();
+    for (const def of ['coil_rover', 'arc_trooper', 'linesman', 'tesla_tank', 'stormcrow', 'thunder_walker', 'arclight', 'rifleman', 'skylifter', 'spark_drone']) {
+      for (const pid of [0, 1, 2]) {
+        for (const how of ['', 'emp', 'stun', 'frozen', 'drained', 'slow', 'aboard', 'far'] as const) {
+          const u = still(unit(w, def, pid, how === 'far' ? 3.2 : 2.9));
+          if (how === 'aboard') u.inside = lifter.id;
+          else if (how && how !== 'far') applyStatus(w, u, how, 1, T);
+          sim.step();
+          see(w);
+          const at = look(w);
+          const [v, other] = [lamp, u].map((x) => at.view.units.find((q) => q.id === x.id));
+          expect(100 + fedBoost(at, v!), `${def} of ${pid} ${how}`).toBe(unitDamagePct(w, lamp));
+          if (fedBoost(at, v!)) feeds.add(`${def} ${pid} ${how}`.trim());
+          if (other && def !== 'arclight') expect(fedBoost(at, other), def).toBe(-1);
+          w.units.delete(u.id);
+        }
+      }
+    }
+    for (const yes of ['coil_rover 0', 'arc_trooper 0', 'arc_trooper 0 emp', 'tesla_tank 0 slow', 'stormcrow 0', 'spark_drone 0']) expect(feeds).toContain(yes);
+    for (const no of ['coil_rover 1', 'coil_rover 2', 'coil_rover 0 emp', 'coil_rover 0 drained', 'arc_trooper 0 stun', 'arc_trooper 0 aboard', 'coil_rover 0 far', 'arclight 0', 'linesman 0', 'thunder_walker 0']) expect(feeds).not.toContain(no);
+  });
+
+  it('five of them are all it has use for', () => {
+    const { sim, w } = openField([VOLT, PLAIN]);
+    const lamp = unit(w, 'arclight', 0);
+    const says: number[] = [];
+    for (let n = 1; n <= 7; n++) {
+      unit(w, n % 2 ? 'coil_rover' : 'arc_trooper', 0, Math.cos(n) * 2, Math.sin(n) * 2);
+      for (const u of w.units.values()) u.fx.scripted = true;
+      sim.step();
+      const at = look(w);
+      const v = at.view.units.find((u) => u.id === lamp.id)!;
+      says.push(fedBoost(at, v));
+      expect(100 + says.at(-1)!).toBe(unitDamagePct(w, lamp));
+      expect(feeders(at, v)).toHaveLength(Math.min(n, 5));
+    }
+    expect(says).toEqual([20, 40, 60, 80, 100, 100, 100]);
   });
 });
 

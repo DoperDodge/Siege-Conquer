@@ -138,6 +138,27 @@ function sapper({ img, d, y, anim }: FigureFrame): void {
 
 // ================================================================================================== vehicles
 
+/** Rook: the top of a castle's tower on tracks, a tooth on each corner; behind its shield a pair of barrels that look up at the sky. */
+function rook(def: UnitDef): UnitModel {
+  const v = voxels(9, 8, 7);
+  treads(v, 0, 9, 0, 2, 2);
+  treads(v, 0, 9, 6, 8, 2);
+  vbox(v, 1, 2, 0, 8, 6, 2, mat(P.slate));
+  vbox(v, 1, 1, 2, 8, 7, 4, mat(T2));
+  vbox(v, 2, 2, 3, 7, 6, 4, mat(P.steel));
+  for (const x of [1, 6]) for (const y of [1, 5]) vbox(v, x, y, 4, x + 2, y + 2, 5, mat(P.mist));
+  const turret = voxels(9, 8, 7);
+  vbox(turret, 1, 2, 4, 5, 6, 5, mat(T2));
+  vbox(turret, 2, 2, 5, 4, 6, 6, mat(T3));
+  return {
+    size: def.sprite.size || 20,
+    body: () => v,
+    bodyAnims: { move: 2 },
+    turret,
+    barrels: [-1, 1].map((r) => ({ f0: 1, len: 4, r, z: 4.5, rise: 3, color: P.mist, tip: P.amber })),
+  };
+}
+
 /** Rampart Walker: a hull on four legs that carries a piece of wall before it, battlements and all; its gun looks over the top. */
 function rampartWalker(def: UnitDef): UnitModel {
   const bodyAt = (stride: number): Voxels => {
@@ -390,7 +411,7 @@ export const BULWARK_LOOKS: FactionLooks = {
     mortar_team: { helmet: P.steel, pack: P.slate, pants: P.slate, weapon: 'none', wear: mortarCrew },
     sapper: { helmet: T2, pack: P.crimson, weapon: 'none', wear: sapper },
   },
-  models: { rampart_walker: rampartWalker, siege_crawler: siegeCrawler, bastion_colossus: bastionColossus, gyro_observer: gyroObserver },
+  models: { rook, rampart_walker: rampartWalker, siege_crawler: siegeCrawler, bastion_colossus: bastionColossus, gyro_observer: gyroObserver },
   buildings: {
     bastion_copper_wall: bastion(METAL.copper),
     bastion_large_copper_wall: bastion(METAL.copper),

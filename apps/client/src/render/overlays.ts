@@ -538,6 +538,9 @@ export class OverlayLayer {
       const far = client.relation(m.owner) === 'enemy' ? P.brightRed : P.mist;
       // Where a Discharge would reach (§15.5): for the bank that is selected, too, as phones have nothing to point with.
       if (m.structure && (m.id === hover || st.selection.has(m.id)) && client.structures.get(m.id)?.state === 'active') this.ring(m.cx, m.cy, abilityTiles(m.def) * PX_PER_TILE, far, true);
+      // How close its comrades have to be to an Arclight to make it stronger (D-FAC-43).
+      const fed = !m.structure && (m.id === hover || (st.selection.size === 1 && st.selection.has(m.id))) && far === P.mist && hasUnitDef(m.def) ? unitDef(m.def).fedBy : undefined;
+      if (fed) this.ring(m.cx, m.cy, fed.radius * PX_PER_TILE, P.foam, true);
       if (!(all && st.selection.has(m.id)) && m.id !== hover) continue;
       // What a shield would cover: while it is up its bubble shows that (shield.ts).
       const shield = m.structure && hasStructureDef(m.def) ? structureDef(m.def).shield : undefined;

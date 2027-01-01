@@ -1,5 +1,5 @@
 // BULWARK's units (§15.6): Shieldwall Trooper, Mortar Team, Sapper, Rampart Walker, Siege Crawler, Bastion Colossus and the
-// Gyro Observer.
+// Gyro Observer, and the Rook (D-FAC-42).
 import { describe, expect, it } from 'vitest';
 import { COMMON_ROSTER, GENERIC_ROSTER, GUARDIAN_ROSTER, allStructureDefs, factionUnitId, ownRoster, rosterFor, unitDef } from '../../data/registry';
 import { T } from '../../data/terrain';
@@ -15,13 +15,13 @@ import { placeBuilt } from '../systems/construction';
 import type { Unit } from '../types';
 import { teamSeesUnit } from '../vision/query';
 import { removeStructure } from '../world';
-import { PLAIN, rich, run, see, testSim, wire } from './helpers';
+import { PLAIN, collect, rich, run, see, testSim, wire } from './helpers';
 import { FX, FY, TILE, at, dummy, openField as field, shot, unit, until } from './plunder_helpers';
 
 const BULWARK: FactionId = 'bulwark';
 
 describe('the garrison', () => {
-  it('is the seven of the plan, in their factories, at their prices', () => {
+  it('is the seven of the plan, in their factories, at their prices, and the Rook', () => {
     const TABLE: [string, string, number, number, string, string][] = [
       ['shieldwall', 'light_inf', 1, 140, 'barracks', 'foot'],
       ['mortar_team', 'special_inf', 1, 300, 'barracks', 'foot'],
@@ -31,7 +31,7 @@ describe('the garrison', () => {
       ['bastion_colossus', 't3', 3, 3800, 'war_factory', 'tracked'],
       ['gyro_observer', 'scout_air', 1, 400, 'airpad', 'air'],
     ];
-    expect(ownRoster(BULWARK)).toEqual(TABLE.map(([id]) => id));
+    expect(ownRoster(BULWARK)).toEqual(['shieldwall', 'mortar_team', 'sapper', 'rook', 'rampart_walker', 'siege_crawler', 'bastion_colossus', 'gyro_observer']);
     for (const [id, archetype, tier, cash, producedAt, move] of TABLE) {
       const d = unitDef(id);
       expect(d, id).toMatchObject({ faction: 'bulwark', archetype, tier, cost: { cash }, producedAt, move });
@@ -56,8 +56,50 @@ describe('the garrison', () => {
   it('can be picked from the build list, each with a letter of its own', () => {
     const { w } = field([BULWARK, PLAIN]);
     const mine = buildView(w, 0).you.buildables.filter((b) => ownRoster(BULWARK).includes(b.id));
-    expect(mine).toHaveLength(7);
+    expect(mine).toHaveLength(8);
     for (const b of mine) expect(b.hotkey, b.id).toBe(unitDef(b.id).hotkey);
+  });
+});
+
+describe('Rook', () => {
+  it('is on tracks, as fast as a Rampart Walker, and there before the first Gunship', () => {
+    const base = ARCHETYPES.aa_veh;
+    const d = unitDef('rook');
+    expect(d).toMatchObject({ faction: 'bulwark', archetype: 'aa_veh', tier: 1, cost: { cash: 600 }, producedAt: 'war_factory', move: 'tracked', speed: unitDef('rampart_walker').speed });
+    expect([d.armor, d.hp, d.vision, d.supply, d.buildTimeSec, weaponDps(d.weapons[0]!), d.weapons[0]!.range]).toEqual([base.armor, base.hp, base.vision, base.supply, base.build, base.dps, base.range]);
+    expect(unitDef('gunship').tier).toBe(2);
+  });
+
+  it('shoots at aircraft only, from farther away than a Gunship can answer; its flak hits whoever is close by as well', () => {
+    const { sim, w } = field([BULWARK, PLAIN]);
+    const rook = unit(w, 'rook', 0);
+    const [ship, close, off, buggy] = [dummy(w, 'gunship', 7.9), dummy(w, 'gunship', 7.9, 0.8), dummy(w, 'gunship', 7.9, 2.5), dummy(w, 'gun_buggy', 7, 0.2)];
+    see(w);
+    run(sim, 2 * TICK_RATE);
+    expect(rook.targetId).toBe(ship.id);
+    expect([ship, close, off, buggy].map((u) => u.hp < u.maxHp)).toEqual([true, true, false, false]);
+    expect(unitDef('gunship').weapons[0]!.range).toBeLessThan(unitDef('rook').weapons[0]!.range);
+  });
+
+  it('its flak bursts in the air, a Flak Array\'s too; a shell that hits the ground goes up there', () => {
+    const { sim, w } = field([BULWARK, PLAIN]);
+    const bursts = (by: Unit, at: Unit) => {
+      by.fx.scripted = true;
+      by.targetId = at.id;
+      see(w);
+      const ids = collect(sim, 30, (e) => e.t === 'fx' && (e.id === 'boom' || e.id === 'air_burst')) as { id: string; x: number; y: number; r: number; owner: number }[];
+      by.targetId = 0;
+      run(sim, 20);
+      return ids[0];
+    };
+    const [ship, man] = [dummy(w, 'gunship', 6), dummy(w, 'rifleman', 0, 8)];
+    expect(bursts(unit(w, 'rook', 0), ship)).toMatchObject({ id: 'air_burst', x: ship.x, y: ship.y, r: TILE, owner: 0 });
+    expect(bursts(unit(w, 'titan_walker', 0, 0, 2), man)).toMatchObject({ id: 'boom', x: man.x, y: man.y });
+    const array = wire(w, placeBuilt(w, 'flak_array', 0, FX + 2, FY + 2));
+    wire(w, placeBuilt(w, 'geothermal_tap', 0, 30, 30));
+    see(w);
+    expect(collect(sim, 40, (e) => e.t === 'fx' && e.id === 'air_burst')[0]).toMatchObject({ owner: 0 });
+    expect(array.hp).toBeGreaterThan(0);
   });
 });
 

@@ -7,7 +7,7 @@ import { SF, STATUS_BITS, UF, type StructureView, type UnitView, type ViewEvent,
 import { afterAll, describe, expect, it } from 'vitest';
 import { BARRACKS, COMMANDER, HARVESTER, RIFLE_A } from '../../input/__tests__/helpers';
 import { CACHE_SHAKE, EffectsLayer } from '../effects';
-import { artFor, fx, paint, renderSetup, structOf } from './helpers';
+import { artFor, fx, paint, play as playFx, renderSetup, structOf } from './helpers';
 import { structureDef, unitDef } from '@fallpoint/shared';
 
 const lib = artFor(['core', 'barracks', 'rifleman', 'harvester', 'commander_t1', 'tesla_tank', 'tesla_coil', 'arc_coil'], true);
@@ -19,28 +19,7 @@ function around(p: ReturnType<typeof paint>, x: number, y: number) {
   const all = [...p.px].map(([k, c]) => ({ at: k.split(',').map(Number), c }));
   return { n: all.length, volts: all.every(({ c }) => VOLTS.includes(c)), far: Math.max(0, ...all.map(({ at }) => Math.hypot(at[0] - x, at[1] - y))) };
 }
-/** Something happens; then the picture so many ms after it. */
-function play(ev: ViewEvent, edit: (v: ViewSnapshot) => void = () => {}, cull = { x0: -4000, y0: -4000, x1: 4000, y1: 4000 }) {
-  const f = renderSetup(lib);
-  const e = new EffectsLayer();
-  f.rc.cull = cull;
-  f.push((v) => {
-    edit(v);
-    v.events = [ev];
-  });
-  e.draw(f.rc, [], 0);
-  let t = 0;
-  return {
-    f,
-    at: (ms: number) => {
-      for (; t < ms; t += 20) {
-        f.frame(20);
-        e.draw(f.rc, [], 0);
-      }
-      return paint(e.layer.container);
-    },
-  };
-}
+const play = (...[ev, edit, cull]: Parameters<typeof playFx> extends [unknown, ...infer R] ? R : never) => playFx(lib, ev, edit, cull);
 
 describe('where lightning comes from', () => {
   const [X, Y] = [320, 320];

@@ -1,6 +1,6 @@
 // What a click on something means for the units that are selected (§11.3, §11.9, §15.5, D-CLIENT-58): Engineers capture, infantry
-// mans buildings and rides along, Linesmen mend. The rules are checked against the simulation itself, the orders as the
-// controller gives them.
+// mans buildings and rides along, Linesmen mend, and nobody is sent to shoot at what it can't hit (D-CLIENT-69). The rules are
+// checked against the simulation itself, the orders as the controller gives them.
 import '@fallpoint/shared';
 import { SUB_PER_TILE, allStructureDefs, allUnitDefs, registerFaction, unitDef } from '@fallpoint/shared';
 import { reskin } from '@fallpoint/shared/data/structures';
@@ -10,10 +10,10 @@ import type { Structure, StructureState, Unit } from '@fallpoint/shared/sim/type
 import { addStructure, spawnUnit } from '@fallpoint/shared/sim/world';
 import { PLAIN, benchCommander, placeUnit, see, testSim, weaponsFree } from '@fallpoint/shared/sim/__tests__/helpers';
 import { describe, expect, it } from 'vitest';
-import { CORE, ENEMY_BARRACKS, HARVESTER, RIFLE_A, RIFLE_B, setup } from '../../input/__tests__/helpers';
+import { BARRACKS, CORE, ENEMY_BARRACKS, HARVESTER, RIFLE_A, RIFLE_B, setup } from '../../input/__tests__/helpers';
 import { alertText } from '../../hud/model';
 import type { IntentOf } from '../intents';
-import { captureRefusal, canGetIn, canMend, type OrderWorld } from '../orders';
+import { attackRefusal, captureRefusal, canGetIn, canMend, type OrderWorld } from '../orders';
 
 const [ENGINEER, TANK, BUGGY, SKYLIFTER] = [10, 11, 12, 13];
 const ALLY = 2;
@@ -209,10 +209,10 @@ describe('getting into things (§11.9)', () => {
     // Whoever is in another one takes no room in this one.
     const second = field((v) => v.units.push(f0.unit(30, 'skylifter'), f0.unit(31, 'gun_buggy', { inside: 30, flags: UF.OWN | UF.INSIDE })));
     expect([30, SKYLIFTER].map((id) => second.click([RIFLE_A], id))).toEqual([['NO ROOM ABOARD'], [['enter', RIFLE_A]]]);
-    // An ally's: what is in it only the ally knows. An enemy's is a target.
-    const theirs = (owner: number) => field((v) => v.units.push(f0.unit(30, 'skylifter', { owner, flags: UF.AIR, inside: 0 })));
+    // An ally's: what is in it only the ally knows. An enemy's is a target for whoever can hit it.
+    const theirs = (owner: number) => field((v) => v.units.push(f0.unit(30, 'skylifter', { owner, flags: UF.AIR, inside: 0 }), f0.unit(31, 'rocket_trooper')));
     expect(theirs(ALLY).click([RIFLE_A], 30)).toEqual([['enter', RIFLE_A]]);
-    expect(theirs(1).click([RIFLE_A], 30)).toEqual([['attack', RIFLE_A]]);
+    expect(theirs(1).click([RIFLE_A, 31], 30)).toEqual([['attack', RIFLE_A, 31]]);
   });
 
   it('by the same rules as the simulation, for every kind of unit and every place', () => {
@@ -311,6 +311,88 @@ describe('getting into things (§11.9)', () => {
     expect(yes).toBeGreaterThan(20);
     const self = { ...c.units.get(men[2].id)!, hp: 1 };
     expect([canMend(c, self, self), canMend(c, self, { ...self, id: 999 })]).toEqual([false, true]);
+  });
+
+  it('nobody is sent to shoot at what none of them can hit: the player is told why', () => {
+    const [ROOK, CROW, SHIP, FOE] = [30, 31, 32, 33];
+    const f = field((v) => v.units.push(
+      f0.unit(ROOK, 'rook'), f0.unit(CROW, 'stormcrow', { flags: UF.OWN | UF.SELECTABLE | UF.AIR }),
+      f0.unit(SHIP, 'gunship', { owner: 1, flags: UF.HOSTILE | UF.AIR }), f0.unit(FOE, 'battle_tank', { owner: 1, flags: UF.HOSTILE }),
+    ));
+    for (const more of [{}, { queue: true }, { forceFire: true }]) {
+      expect(f.click([TANK, RIFLE_A, CROW], SHIP, more)).toEqual(["CAN'T HIT AIRCRAFT"]);
+      expect([f.click([ROOK], FOE, more), f.click([ROOK], ENEMY_BARRACKS, more)]).toEqual([['ONLY HITS AIRCRAFT'], ['ONLY HITS AIRCRAFT']]);
+      expect(f.click([CROW], ENEMY_BARRACKS, more)).toEqual(["CAN'T HIT BUILDINGS"]);
+      // With somebody who can, all of them have the order: the simulation sees to who goes along.
+      for (const [ids, target] of [[[ROOK], SHIP], [[TANK, ROOK], SHIP], [[TANK, ROOK], FOE], [[CROW], FOE], [[CROW, ROOK, RIFLE_A], ENEMY_BARRACKS]] as const) {
+        expect(f.click([...ids], target, more)).toEqual([['attack', ...ids]]);
+      }
+    }
+    // Sent there on purpose, they go; and what lies under it they fetch.
+    expect(f.click([TANK], SHIP, { forceMove: true })).toEqual([['move', TANK]]);
+    f.push((v) => {
+      const s = v.units.find((u) => u.id === SHIP)!;
+      v.pickups = [{ id: 200, kind: 'wreck', x: s.x, y: s.y, beacon: false, relic: false, claim: 0, landTick: 0 }];
+    });
+    expect([f.click([TANK], SHIP), f.click([ROOK], SHIP)]).toEqual([[['claim', TANK]], [['attack', ROOK]]]);
+    f.push((v) => (v.pickups = []));
+    // So with the button or the key for it, on the ground too; then the mode is over, as when they fire.
+    const fire = (ids: number[], target: number) => {
+      f.client.intents.emit({ t: 'SetMode', mode: 'force_fire' });
+      const says = f.click(ids, target);
+      return [...says, f.st.mode];
+    };
+    expect([fire([TANK], SHIP), fire([ROOK], FOE), fire([TANK], FOE)]).toEqual([["CAN'T HIT AIRCRAFT", 'normal'], ['ONLY HITS AIRCRAFT', 'normal'], [['attack', TANK], 'normal']]);
+    const ground = (ids: number[]) => {
+      f.st.selection = new Set(ids);
+      f.transport.sent.length = f.st.alerts.length = 0;
+      f.client.intents.emit({ t: 'Command', x: 500, y: 500, forceFire: true });
+      return [...f.transport.sent.map((c) => c.t), ...f.st.alerts.map((a) => alertText(a.kind))];
+    };
+    expect([ground([ROOK]), ground([TANK, ROOK]), ground([CROW]), ground([HARVESTER])]).toEqual([['ONLY HITS AIRCRAFT'], ['attack_ground'], ['attack_ground'], ['UNARMED']]);
+    // On your own by force, whatever is the matter with it.
+    f.push((v) => (v.structures = v.structures.map((s) => (s.id === BARRACKS ? { ...s, flags: s.flags | SF.PRIMARY } : s))));
+    expect(f.click([TANK], BARRACKS, { forceFire: true })).toEqual([['attack', TANK]]);
+  });
+
+  it('by the same rules as the simulation, for every kind of unit and of target', () => {
+    const sim = testSim({ factions: ['voltwrights', 'plunder'] });
+    const w = sim.world;
+    weaponsFree(w);
+    const stand = (def: string, owner: number, x: number, y: number) => {
+      const u = spawnUnit(w, def, owner, 0, 0);
+      placeUnit(u, x, y);
+      u.fx.scripted = true;
+      return u;
+    };
+    const own = allUnitDefs().filter((d) => !d.flags?.includes('commander')).map((d, i) => stand(d.id, 0, 100 + 2 * (i % 20), 104 + 2 * Math.floor(i / 20)));
+    const at = (def: string, x: number) => addStructure(w, def, 1, x, 116, 0, 'active');
+    const targets: (Structure | Unit)[] = [
+      ...['gunship', 'stormcrow', 'strike_jet', 'rifleman', 'gun_buggy', 'battle_tank', 'commander_t1'].map((def, i) => stand(def, 1, 100 + 3 * i, 113)),
+      at('barracks', 100), at('copper_wall', 106), at('tank_trap', 110),
+    ];
+    for (const t of targets) t.hp = t.maxHp = 90_000;
+    see(w);
+    const c = world(buildView(w, 0, createViewerState(w, 0)), [0, 1]);
+    const seen = { yes: 0, no: new Set<string>() };
+    for (const t of targets) {
+      const v = c.units.get(t.id) ?? c.structures.get(t.id);
+      if (!v) throw new Error(`${t.def} isn't in sight`);
+      for (const u of own) {
+        u.order = null;
+        u.queue.length = 0;
+        sim.command(0, { t: 'attack', units: [u.id], target: t.id, queue: false });
+      }
+      sim.step();
+      for (const u of own) {
+        const why = attackRefusal([c.units.get(u.id)!], v);
+        expect(why === '', `${u.def} at ${t.def}: ${why}`).toBe((u.order as { k: string } | null)?.k === 'attack');
+        if (why) seen.no.add(why);
+        else seen.yes++;
+      }
+    }
+    expect(seen.yes).toBeGreaterThan(200);
+    expect([...seen.no].sort()).toEqual(["CAN'T HIT AIRCRAFT", "CAN'T HIT BUILDINGS", 'ONLY HITS AIRCRAFT', 'UNARMED']);
   });
 
   it('units without a weapon go there: an order to attack would mean nothing to them', () => {

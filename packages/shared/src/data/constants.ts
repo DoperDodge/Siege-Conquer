@@ -262,6 +262,8 @@ export const GUARDIAN = {
 export const BEHAVIOR = {
   /** Units without a target look for one this often (staggered by unit id). */
   acquireTicks: 5,
+  /** Who stops for what others fight (D-BEHAV-18): whoever is this near to them. */
+  standByTiles: 8,
   /** A chase re-issues its move at most this often (also the re-path cadence for escorts and approaches). */
   chaseRepathTicks: 10,
   /**

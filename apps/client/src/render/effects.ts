@@ -44,16 +44,23 @@ import { SF, STATUS_BITS, UF, rampartOf, type StructureView, type UnitView, type
 import type { IndexedImage } from '@fallpoint/shared/art/index';
 import type { Texture } from 'pixi.js';
 import { indexedTexture } from '../assets/art';
+import { feeders } from '../game/fields';
 import { loopFrame, phaseOf, sheetDir } from './anim';
 import { CORE_CHARGE_MS, blastFrame, type CoreBlast } from './blast';
-import type { RenderCtx } from './context';
+import type { Muzzle, RenderCtx } from './context';
 import type { Beam } from './entities';
 import { annulusRuns, annulusRunsClipped, lineRuns, stringImage } from './shapes';
 import { SpriteLayer, type Swatches } from './sprites';
 import { tileHash } from './tiles';
 
-/** Altitude (px) to lift a weapon's muzzle by: the sprite altitude of the air units carrying it (0 = ground). */
-const weaponLiftMap = new Map<string, number>();
+/** Where a weapon fires from (by id): the end of the gun in the picture of whoever has it. */
+const muzzleMap = new Map<string, Muzzle>();
+/** How high what is shot at aircraft flies, and bursts where none is any more, px. */
+const SKY = 7;
+/** What a weapon may hit. */
+type Hits = Pick<WeaponDef, 'targetsAir' | 'targetsGround'>;
+const ANYBODY: Hits = { targetsAir: true, targetsGround: true };
+const AIRCRAFT: Hits = { targetsAir: true, targetsGround: false };
 /** Electric weapons that a coil may fire: how far above its middle a building's ball is, px; −1 = units make a coil of themselves for it; 0 = guns. */
 const coilMap = new Map<string, number>();
 
@@ -402,7 +409,7 @@ export class EffectsLayer {
   private theftMs = 0;
   private empMs = 0;
   private overMs = 0;
-  private readonly projArt = new Map<string, { key: string; anim: string; bundle: boolean }>();
+  private readonly projArt = new Map<string, { key: string; anim: string; bundle: boolean; up: number }>();
   private readonly rand = new Rand();
   private readonly pos = { x: 0, y: 0 };
   /** This frame's time on the effects' clock (ms, RenderCtx.fx). */
@@ -574,24 +581,54 @@ export class EffectsLayer {
     return Math.max(x0, x1) > c.x0 - margin && Math.min(x0, x1) < c.x1 + margin && Math.max(y0, y1) > c.y0 - margin && Math.min(y0, y1) < c.y1 + margin;
   }
 
-  /** How high above the ground (px) that weapon fires from: aircraft in the air, a fortress's guns on its towers. */
-  private weaponLift(ctx: RenderCtx, id: string): number {
-    let lift = weaponLiftMap.get(id);
-    if (lift === undefined) {
+  /** Where that weapon fires from: where the gun ends in the picture, else 5 px ahead; aircraft do it up in the air, a fortress's guns on its towers. */
+  private muzzle(ctx: RenderCtx, id: string): Muzzle {
+    let m = muzzleMap.get(id);
+    if (!m) {
       let air = -1;
       let ground = false;
       let gun = 0;
+      let own: Muzzle | null = null;
       for (const d of allUnitDefs()) {
         if (d.deploy?.guns?.weapon.id === id) gun = ctx.art.unit(d.id)?.setUp?.gunZ ?? 0;
         if (!d.weapons.some((w) => w.id === id)) continue;
         const a = ctx.art.unit(d.id);
+        own ??= a?.muzzle ?? null;
         if (a?.air) air = Math.max(air, a.altitude);
         else ground = true;
       }
-      lift = air > 0 && !ground ? air : gun;
-      weaponLiftMap.set(id, lift);
+      const lift = air > 0 && !ground ? air : gun;
+      m = own ? { ...own, z: own.z + lift } : { f: 5, r: 0, z: lift, glass: false };
+      muzzleMap.set(id, m);
     }
-    return lift;
+    return m;
+  }
+
+  /** How high above the ground (px) what is hit there flies: whoever is or was just now nearest to the place, of those that may be hit. */
+  private aloft(ctx: RenderCtx, x: number, y: number, by: Hits = ANYBODY): number {
+    if (!by.targetsAir) return 0;
+    let best = HALF_TILE;
+    let up = by.targetsGround ? 0 : SKY;
+    for (const v of [ctx.client.view, ctx.client.prevView]) {
+      for (const u of v?.units ?? []) {
+        const d = Math.abs(u.x - x * SUB_PER_PX) + Math.abs(u.y - y * SUB_PER_PX);
+        const a = d < best ? ctx.art.unit(u.def) : null;
+        if (!a || (!a.air && !by.targetsGround)) continue;
+        best = d;
+        up = a.air ? a.altitude : 0;
+      }
+    }
+    return up;
+  }
+
+  /** What runs to the glass of a lamp from whoever feeds it as it strikes (an Arclight, D-FAC-43). */
+  private feed(ctx: RenderCtx, w: WeaponDef, x: number, y: number, mx: number, my: number): void {
+    const lamp = ctx.client.view!.units.find((u) => Math.abs(u.x - x * SUB_PER_PX) + Math.abs(u.y - y * SUB_PER_PX) < HALF_TILE && unitDef(u.def).weapons.some((g) => g.id === w.id));
+    if (!lamp) return;
+    for (const u of feeders(ctx.client, lamp)) {
+      const a = ctx.art.unit(u.def);
+      this.addLine(u.x / SUB_PER_PX, u.y / SUB_PER_PX - (a?.air ? a.altitude : 3), mx, my, this.clock, 110, P.foam, P.sky, true);
+    }
   }
 
   /** How far above the middle of whoever fired it the ball is that this lightning jumps from (§15.5), px; 0 = out of a gun. */
@@ -699,14 +736,26 @@ export class EffectsLayer {
           this.addScorch(x, y, big ? 3 : 1, now);
           break;
         }
-        case 'impact':
-          this.fx(ctx, 'fx/hit_spark', x, y, now);
-          this.burst(x, y, 3, SPARK, 50, 220);
+        case 'impact': {
+          const up = this.aloft(ctx, x, y);
+          this.fx(ctx, 'fx/hit_spark', x, y - up, now);
+          this.burst(x, y - up, 3, SPARK, 50, 220);
           break;
-        case 'chain':
-          this.addLine(x, y, x2, y2, now, 140, P.white, P.skyLight, true);
-          if (hits) this.fx(ctx, 'fx/zap', x2, y2, now);
+        }
+        // Flak among aircraft: dark puffs up there, all around the target (on it they would hide it), and a spark on it.
+        case 'air_burst': {
+          const up = this.aloft(ctx, x, y, AIRCRAFT);
+          const [a, d] = [this.rand.range(0, 2 * Math.PI), this.rand.range(9, 13)];
+          this.fx(ctx, 'fx/flak', x + Math.cos(a) * d, y - up + Math.sin(a) * d, now);
+          this.fx(ctx, 'fx/hit_spark', x, y - up, now);
           break;
+        }
+        case 'chain': {
+          const [from, to] = [this.aloft(ctx, x, y), this.aloft(ctx, x2, y2)];
+          this.addLine(x, y - (ev.cut === 'from' ? to : from), x2, y2 - (hits ? to : from), now, 140, P.white, P.skyLight, true);
+          if (hits) this.fx(ctx, 'fx/zap', x2, y2 - to, now);
+          break;
+        }
         case 'beam':
           this.addLine(x, y, x2, y2, now, 180, P.white, P.sky, false);
           if (hits) this.burst(x2, y2, 4, SHIELD, 50, 250);
@@ -1016,24 +1065,26 @@ export class EffectsLayer {
     let [mx, my] = [x0, y0 - ball];
     if (ball) this.fx(ctx, 'fx/zap', mx, my, now);
     else if (cut !== 'from') {
-      const dx = x1 - x0;
-      const dy = y1 - y0;
-      const len = Math.hypot(dx, dy) || 1;
-      mx += (dx / len) * 5;
-      my += (dy / len) * 5 - this.weaponLift(ctx, w.id);
-      if (!w.melee) this.fx(ctx, 'fx/muzzle', mx, my, now);
+      const m = this.muzzle(ctx, w.id);
+      const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+      const [dx, dy] = [(x1 - x0) / len, (y1 - y0) / len];
+      mx += dx * m.f - dy * m.r;
+      my += dy * m.f + dx * m.r - m.z;
+      if (!w.melee) this.fx(ctx, m.glass ? 'fx/zap' : 'fx/muzzle', mx, my, now);
+      if (m.glass) this.feed(ctx, w, x0, y0, mx, my);
     }
     // Projectiles are in the view and the rail draws on its 'beam' event; instant weapons hit now.
     if (w.projectile || w.pierce) return;
+    const ty = y1 - this.aloft(ctx, x1, y1, w);
     if (!w.melee) {
       const [c0, c1] = tracerColors(w.damageType);
-      this.addLine(mx, my, x1, y1, now, w.damageType === 'bullet' || w.damageType === 'flak' ? 50 : 110, c0, c1, w.damageType === 'electric');
+      this.addLine(mx, my, x1, ty, now, w.damageType === 'bullet' || w.damageType === 'flak' ? 50 : 110, c0, c1, w.damageType === 'electric');
     }
     if (cut === 'to') return;
-    if (w.damageType === 'electric') this.fx(ctx, 'fx/zap', x1, y1, now);
+    if (w.damageType === 'electric') this.fx(ctx, 'fx/zap', x1, ty, now);
     else if (!w.splashRadius) {
-      this.fx(ctx, 'fx/hit_spark', x1, y1, now);
-      this.burst(x1, y1, 2, w.damageType === 'fire' ? FIRE : SPARK, 40, 200);
+      this.fx(ctx, 'fx/hit_spark', x1, ty, now);
+      this.burst(x1, ty, 2, w.damageType === 'fire' ? FIRE : SPARK, 40, 200);
     }
   }
 
@@ -1221,12 +1272,13 @@ export class EffectsLayer {
     lineRuns(x0, y0, x1, y1, this.run, dash, phase);
   }
 
-  private projectileArt(id: string): { key: string; anim: string; bundle: boolean } {
+  /** `up`: how high it flies, px, if it doesn't come down in an arc. */
+  private projectileArt(id: string): { key: string; anim: string; bundle: boolean; up: number } {
     let a = this.projArt.get(id);
     if (!a) {
       const cargo = bundleCargo(id);
       const w = weaponById(id);
-      a = cargo ? { key: BUNDLE_KEY, anim: cargo, bundle: true } : { key: w ? projectileKey(w) : 'fx/proj/bullet', anim: 'fly', bundle: false };
+      a = cargo ? { key: BUNDLE_KEY, anim: cargo, bundle: true, up: 0 } : { key: w ? projectileKey(w) : 'fx/proj/bullet', anim: 'fly', bundle: false, up: w?.targetsAir && !w.targetsGround ? SKY : 0 };
       this.projArt.set(id, a);
     }
     return a;
@@ -1318,14 +1370,15 @@ export class EffectsLayer {
       for (const pr of view.projectiles) {
         if (!ctx.client.interpolatedProjectilePos(pr.id, ctx.now, p)) continue;
         if (p.x < c.x0 || p.x > c.x1 || p.y < c.y0 || p.y > c.y1 + 32 + pr.arcH) continue;
-        const { key, anim, bundle } = this.projectileArt(pr.weapon);
+        const { key, anim, bundle, up } = this.projectileArt(pr.weapon);
+        const h = pr.arcH || up;
         const n = ctx.frames.frames(key, anim) || 1;
         const f = ctx.frames.get(key, anim, bundle ? 0 : pr.dir, loopFrame(n, 12, now, phaseOf(pr.id)), bundle ? ctx.ramp(pr.owner) : null);
         if (bundle) {
           layer.tex(ctx.swatch.get(P.night), Math.round(p.x) - 3, Math.round(p.y), 6, 1);
           layer.tex(ctx.swatch.get(P.night), Math.round(p.x) - 2, Math.round(p.y) + 1, 4, 1);
-        } else if (pr.arcH > 0) layer.tex(ctx.swatch.get(P.night), Math.round(p.x), Math.round(p.y), 1, 1);
-        if (f) layer.frame(f, p.x, p.y - pr.arcH);
+        } else if (h > 0) layer.tex(ctx.swatch.get(P.night), Math.round(p.x), Math.round(p.y), 1, 1);
+        if (f) layer.frame(f, p.x, p.y - h);
       }
     }
 

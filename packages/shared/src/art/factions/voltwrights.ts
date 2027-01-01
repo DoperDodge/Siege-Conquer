@@ -72,6 +72,27 @@ function coilRover(def: UnitDef): UnitModel {
   return { size: def.sprite.size || 16, body: () => v, bodyAnims: { move: 2 } };
 }
 
+/** Arclight: a flatbed with a lamp as tall as a soldier that looks up at the sky, its glass white-hot, copper at its back. */
+function arclight(def: UnitDef): UnitModel {
+  const v = voxels(11, 8, 4);
+  for (const x of [0, 8]) for (const y of [0, 7]) wheel(v, x, y);
+  vbox(v, 0, 1, 1, 11, 7, 2, mat(T2));
+  vbox(v, 9, 2, 1, 11, 6, 2, mat(T1));
+  vbox(v, 2, 2, 2, 8, 6, 3, mat(NAVY));
+  const turret = voxels(11, 8, 10);
+  for (let y = 0; y < 8; y++) {
+    for (let z = 2; z < 9; z++) {
+      const d = Math.hypot(y + 0.5 - 4, z + 0.5 - 5.5);
+      if (d > 3.7) continue;
+      const back = 3 - Math.round((z - 5) * 0.4); // it leans back
+      const glass = d > 2.9 ? T3 : d > 1.5 ? P.foam : P.white;
+      vbox(turret, back, y, z, back + 2, y + 1, z + 1, mat(d > 2 ? P.copper : P.rust));
+      vbox(turret, back + 2, y, z, back + 4, y + 1, z + 1, mat(glass));
+    }
+  }
+  return { size: def.sprite.size || 20, body: () => v, bodyAnims: { move: 2 }, turret, glass: { f: 1, z: 5.5 } };
+}
+
 /** Tesla Tank: a round turret wound in copper with a light in the middle, a barrel of rings with a ball at its end. */
 function teslaTank(def: UnitDef): UnitModel {
   const v = voxels(14, 10, 4);
@@ -279,6 +300,6 @@ export const VOLTWRIGHT_LOOKS: FactionLooks = {
     arc_trooper: { helmet: P.copper, skin: P.foam, pants: T0, pack: P.copper, gun: P.rust, tip: P.foam, flared: true, wear: arcTrooper },
     linesman: { helmet: P.white, brim: true, pants: T0, weapon: 'none', wear: linesman },
   },
-  models: { coil_rover: coilRover, tesla_tank: teslaTank, stormcrow, thunder_walker: thunderWalker },
+  models: { coil_rover: coilRover, arclight, tesla_tank: teslaTank, stormcrow, thunder_walker: thunderWalker },
   buildings: { conductor_tower: conductorTower, tesla_coil: teslaCoil, capacitor_bank: capacitorBank },
 };

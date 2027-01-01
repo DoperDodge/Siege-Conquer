@@ -67,6 +67,13 @@ export const BULWARK: FactionContent = {
       desc: 'Walls, traps and mines wherever you need them. Its charges do three times the damage to walls and gates.',
     }),
     U({
+      id: 'rook', faction: 'bulwark', archetype: 'aa_veh', tier: 1, name: 'Rook', hotkey: 'K',
+      cost: { cash: 600 }, buildTimeSec: 14, supply: 2, producedAt: 'war_factory',
+      armor: 'light', move: 'tracked', hp: 500, speed: 1.6, vision: 9,
+      weapons: [weapon('rook_flak', 'flak', 18, 8, { cooldownTicks: 10, air: true, ground: false, splash: 1, projectile: { speedTilesPerSec: 20 } })],
+      desc: 'Anti-air that keeps up with your army. Its flak bursts among aircraft; it can\'t hit anything on the ground.',
+    }),
+    U({
       id: 'rampart_walker', faction: 'bulwark', archetype: 'main', tier: 2, name: 'Rampart Walker', hotkey: 'R',
       cost: { cash: 1100 }, buildTimeSec: 20, supply: 3, producedAt: 'war_factory',
       armor: 'heavy', move: 'tracked', hp: 750, speed: 1.6, vision: 8,
@@ -135,7 +142,7 @@ export const BULWARK: FactionContent = {
     }),
   ],
   patch: {
-    roster: ['shieldwall', 'mortar_team', 'sapper', 'rampart_walker', 'siege_crawler', 'bastion_colossus', 'gyro_observer'],
+    roster: ['shieldwall', 'mortar_team', 'sapper', 'rook', 'rampart_walker', 'siege_crawler', 'bastion_colossus', 'gyro_observer'],
     traits: [
       {
         id: 'fortify',

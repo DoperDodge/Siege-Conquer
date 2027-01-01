@@ -180,6 +180,37 @@ describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
   });
 });
 
+describe('how close an Arclight\'s comrades have to be (D-FAC-43)', () => {
+  const lib = artFor(['arclight', 'coil_rover', 'rifleman'], true);
+  const ID = 80;
+  /** Is its ring there, 3 tiles around it? */
+  function ring(def: string, o: { owner?: number; pointed?: boolean; selected?: number[] }): boolean {
+    const f = renderSetup(lib);
+    f.push((v) => v.units.push({ ...v.units.find((u) => u.id === RIFLE_A)!, id: ID, def, owner: o.owner ?? 0, x: 31.5 * 4096, y: 31.5 * 4096 }), 20);
+    f.push(undefined, 2);
+    f.frame(500);
+    if (o.pointed) f.st.hover.entityId = ID;
+    for (const id of o.selected ?? []) f.st.selection.add(id);
+    const [e, layer] = [new EntityLayers(), new OverlayLayer()];
+    e.draw(f.rc);
+    layer.draw(f.rc);
+    const p = paint(layer.layer.container);
+    layer.destroy();
+    e.destroy();
+    const [x, y] = [31.5 * 16 - 3 * 16, 31.5 * 16];
+    const lit = p.within(x - 1, y - 16, x + 2, y + 16, [P.foam]);
+    expect(lit).toBeLessThan(25); // of 33: it is dotted
+    return lit > 5;
+  }
+
+  it('shows when it is pointed at, or the only one selected', () => {
+    expect([ring('arclight', { pointed: true }), ring('arclight', { selected: [ID] })]).toEqual([true, true]);
+    // Not in a group, nor round anybody else, nor an enemy's.
+    expect([ring('arclight', {}), ring('arclight', { selected: [ID, RIFLE_A] }), ring('arclight', { selected: [RIFLE_A] })]).toEqual([false, false, false]);
+    expect([ring('coil_rover', { pointed: true }), ring('arclight', { pointed: true, owner: 1 })]).toEqual([false, false]);
+  });
+});
+
 describe('how much is left in a battery (§15.5, D-CLIENT-65)', () => {
   const lib = artFor(['tesla_tank', 'rifleman'], true);
   const ID = 80;

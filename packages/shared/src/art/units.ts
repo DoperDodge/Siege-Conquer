@@ -770,11 +770,18 @@ function modelFor(def: UnitDef, cls: UnitClass): UnitModel {
   }
 }
 
+/** Where it fires from, in model px: ahead of its middle, to its right, and above the ground (between the barrels of a pair). */
+function muzzleOf(m: UnitModel): SpriteSheet['meta'] {
+  if (m.glass) return { muzzleF: m.glass.f, muzzleR: 0, muzzleZ: m.glass.z, glass: true };
+  const b = m.barrels?.[0];
+  return b && { muzzleF: b.f0 + b.len, muzzleR: Math.abs(b.r) > 1.5 ? b.r : 0, muzzleZ: b.z + (b.rise ?? 0) };
+}
+
 function drawBarrels(img: IndexedImage, barrels: readonly Barrel[], angle: number, ax: number, ay: number, recoil: boolean, flash: boolean): void {
   for (const b of barrels) {
     const len = recoil ? b.len - 1 : b.len;
     const a = projectPoint(angle, b.f0, b.r, b.z);
-    const e = projectPoint(angle, b.f0 + len, b.r, b.z);
+    const e = projectPoint(angle, b.f0 + len, b.r, b.z + (b.rise ? (b.rise * len) / b.len : 0));
     const x0 = Math.round(ax + a.x - 0.5);
     const y0 = Math.round(ay + a.y - 0.5);
     const x1 = Math.round(ax + e.x - 0.5);
@@ -855,8 +862,7 @@ function vehicleSheets(def: UnitDef, cls: UnitClass): SpriteSheet[] {
           anims: { idle: 1, shoot: 1 },
           anchor: { x: ax, y: ay },
           fps: 10,
-          // Muzzle position in model px: forward distance from the pivot and height (screen lift).
-          meta: barrels.length ? { muzzleF: barrels[0].f0 + barrels[0].len, muzzleZ: barrels[0].z } : undefined,
+          meta: muzzleOf(m),
         },
         (anim, dir) => {
           const angle = angleOf(dir);

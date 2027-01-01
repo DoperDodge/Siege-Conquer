@@ -818,6 +818,22 @@ describe('what a unit runs on (§15.5, D-CLIENT-65)', () => {
     expect(at(520, 100, 2).slice(1)).toEqual(['']);
   });
 
+  it('how much harder an Arclight hits because of its comrades (D-FAC-43)', () => {
+    const at = (owner: number, ...others: [def: string, tx: number, owner?: number][]) => {
+      const { f, p } = says('arclight', { charge: 100 }, {}, owner);
+      const lamp = f.client.units.get(80)!;
+      push(f, (v) => v.units.push(lamp, ...others.map(([def, tx, o = owner], i) => unit(81 + i, o, def, tx, 30))));
+      f.frame();
+      const card = entitySpec(f.hud.ctx, f.client.units.get(80)!, true).lines!.filter((l) => /^\+\d+% DAMAGE/.test(l.text));
+      return [p['info'].text, p['more'].text, ...card.flatMap((l) => [l.text, l.color])];
+    };
+    const about = 'DAMAGE: 20% FOR EVERY OTHER ELECTRIC UNIT WITHIN 3 TILES, 100% AT MOST';
+    expect(at(0)).toEqual(['HP 320/320  BATTERY 100%', '+0% DAMAGE', `+0% ${about}`, INK.dim]);
+    expect(at(0, ['coil_rover', 31], ['arc_trooper', 28], ['tesla_tank', 33], ['coil_rover', 34], ['linesman', 30], ['coil_rover', 29, 1]).slice(1)).toEqual(['+60% DAMAGE', `+60% ${about}`, INK.good]);
+    // An enemy's, or an ally's: that is theirs to know.
+    expect(at(1, ['coil_rover', 31]).slice(1)).toEqual(['']);
+  });
+
   it('what doesn\'t fit beside it goes on in the row of the icons, clear of them and of the buttons', () => {
     for (const on of [['desktop', 1280, 720, 1], ['tablet', 1180, 820, 2]] as Parameters<typeof open>[]) {
       const { f, p } = says('tesla_tank', { charge: 100, flags: UF.OWN | UF.SELECTABLE | UF.DEPLOYED, rank: 2, status: 1 << STATUS_BITS.indexOf('overcharged') }, {}, 0, on);

@@ -1,10 +1,10 @@
 // What a click on something means for the units that are selected (D-CLIENT-58): who gets into it (§11.9), who captures it
-// (§11.3), and why not; who mends it (§15.5). The controller gives its orders by these rules, and the taps of tablets and phones
-// go by them too (input/). The simulation decides (sim/systems/behavior.ts canBoard, canCaptureStructure, canMend); this says
-// the same beforehand.
-import { BEHAVIOR, SUB_PER_TILE, hasStructureDef, hasUnitDef, structureRole, unitDef } from '@fallpoint/shared';
+// (§11.3), and why not; who mends it (§15.5); whether anybody can shoot at it (§11.4, D-CLIENT-69). The controller gives its
+// orders by these rules, and the taps of tablets and phones go by them too (input/). The simulation decides
+// (sim/systems/behavior.ts canBoard, canCaptureStructure, canMend, canHit); this says the same beforehand.
+import { BEHAVIOR, SUB_PER_TILE, hasStructureDef, hasUnitDef, structureRole, unitDef, type WeaponDef } from '@fallpoint/shared';
 import { inClass } from '@fallpoint/shared/data/classes';
-import { sideOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { UF, sideOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { garrisonCap, type ActionWorld } from './actions';
 import type { Relation } from './client';
 
@@ -39,6 +39,18 @@ export function captureRefusal(w: OrderWorld, s: StructureView): string {
     return s.hp * 100 < s.maxHp * BEHAVIOR.captureBelowPct ? '' : `CAPTURE BELOW ${BEHAVIOR.captureBelowPct}% HP`;
   }
   return guarded(w, s) ? 'DEFEAT THE GUARDS FIRST' : '';
+}
+
+// ------------------------------------------------------------------------------------------ attacking
+/** Why none of these can shoot at that, or at the ground (null); '' = somebody can. */
+export function attackRefusal(units: readonly UnitView[], t: UnitView | StructureView | null): string {
+  const guns = units.flatMap((u): readonly WeaponDef[] => (hasUnitDef(u.def) ? unitDef(u.def).weapons : []));
+  const building = !!t && 'men' in t;
+  if (!guns.length) return 'UNARMED';
+  if (!building && t && t.flags & UF.AIR) return guns.some((w) => w.targetsAir) ? '' : "CAN'T HIT AIRCRAFT";
+  if (!guns.some((w) => w.targetsGround)) return 'ONLY HITS AIRCRAFT';
+  // (A weapon that hits everybody around hits no buildings.)
+  return building && !guns.some((w) => w.targetsGround && !w.everybody) ? "CAN'T HIT BUILDINGS" : '';
 }
 
 // ------------------------------------------------------------------------------------------ mending

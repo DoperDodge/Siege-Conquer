@@ -183,6 +183,9 @@ export interface UnitDef {
   mends?: { hpPerSec: number; on: string };
   /** EXT: 1% more damage for every so many PU/s that nobody on its owner's Main Grid needs, up to `maxPct`. */
   surplusBoost?: { perPU: number; maxPct: number };
+  /** EXT: so much more damage for every other unit of its owner's within `radius` tiles whose weapon does this kind of
+   *  damage and that has power in it, up to `maxPct`. Units of its own kind don't count. */
+  fedBy?: { type: DamageType; radius: number; pct: number; maxPct: number };
   /** EXT: Pre-requisite structures beyond tier gating. */
   requires?: string[];
 }

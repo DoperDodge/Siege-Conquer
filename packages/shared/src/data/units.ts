@@ -18,7 +18,7 @@ export const U = (d: Omit<UnitDef, 'faction' | 'sprite' | 'abilities'> & Partial
   sprite: {
     sheet: d.id,
     directions: d.armor === 'infantry' ? 8 : 16,
-    size: d.archetype === 't3' ? 32 : d.armor === 'infantry' ? 12 : d.armor === 'air' || d.archetype === 'main' || d.archetype === 'artillery' ? 20 : 16,
+    size: d.archetype === 't3' ? 32 : d.armor === 'infantry' ? 12 : d.armor === 'air' || ['main', 'artillery', 'aa_veh'].includes(d.archetype) ? 20 : 16,
   },
   ...d,
 });
@@ -34,6 +34,8 @@ export const ARCHETYPES = {
   light_air: { armor: 'air', hp: 250, speed: 3.5, range: 6, dps: 20, vision: 10, cost: 1000, build: 18, supply: 3, move: 'air' },
   heavy_air: { armor: 'air', hp: 600, speed: 2.4, range: 7, dps: 45, vision: 10, cost: 1600, build: 26, supply: 4, move: 'air' },
   t3: { armor: 'heavy', hp: 3200, speed: 1.0, range: 8, dps: 110, vision: 10, cost: 3200, build: 45, supply: 8, move: 'tracked' },
+  /** Not in the plan's table: anti-air that keeps up with an army (D-FAC-42). */
+  aa_veh: { armor: 'light', hp: 500, speed: 1.6, range: 8, dps: 18, vision: 9, cost: 600, build: 14, supply: 2, move: 'tracked' },
 } as const;
 export type ArchetypeId = keyof typeof ARCHETYPES;
 

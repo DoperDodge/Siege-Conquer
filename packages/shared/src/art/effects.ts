@@ -211,6 +211,31 @@ function explosionSheet(key: string, size: number, frames: number, seed: number,
   );
 }
 
+/** Flak: a flash, then a dark cloud made of lobes ([x, y, r] in shares of its radius) that grows (% of that) and thins out (0..16). */
+const FLAK_SIZE = 13;
+const FLAK_LOBES = [[0, 0, 0.62], [0.45, 0.18, 0.54], [-0.03, 0.48, 0.62], [-0.47, 0.12, 0.46], [-0.26, -0.41, 0.54], [0.31, -0.37, 0.62]] as const;
+const FLAK_GROWN = [55, 75, 90, 95, 100, 100];
+const FLAK_THICK = [16, 16, 16, 12, 8, 4];
+
+function flakFrame(f: number): IndexedImage {
+  const img = createImage(FLAK_SIZE, FLAK_SIZE);
+  const c = FLAK_SIZE / 2;
+  const R = ((c - 0.5) * FLAK_GROWN[f]) / 100;
+  const cloud = (x: number, y: number) => FLAK_LOBES.some(([lx, ly, r]) => (x + 0.5 - c - lx * R) ** 2 + (y + 0.5 - c - ly * R) ** 2 <= (r * R) ** 2);
+  for (let y = 0; y < FLAK_SIZE; y++) {
+    for (let x = 0; x < FLAK_SIZE; x++) {
+      if (!cloud(x, y) || !dither(x, y, FLAK_THICK[f])) continue;
+      const d = Math.sqrt((x + 0.5 - c) ** 2 + (y + 0.5 - c) ** 2) / R;
+      let color: number = !cloud(x - 1, y - 1) ? P.slate : !cloud(x + 1, y + 1) ? P.ink : P.night;
+      if (f === 0) color = d < 0.45 ? P.white : d < 0.8 ? P.amber : P.orange;
+      else if (f === 1 && d < 0.55) color = d < 0.3 ? P.white : P.amber;
+      else if (f === 2 && d < 0.3) color = P.orange;
+      setPx(img, x, y, color);
+    }
+  }
+  return img;
+}
+
 const FIRE = { core: P.white, hot: P.paleYellow, mid: P.yellow, cool: P.orange, smoke: P.slate };
 const FIRE_DEEP = { core: P.paleYellow, hot: P.yellow, mid: P.orange, cool: P.redOrange, smoke: P.slate };
 
@@ -445,6 +470,7 @@ function effectSheets(): SpriteSheet[] {
     explosionSheet('fx/explosion_air', 12, 5, 37, { core: P.white, hot: P.yellow, mid: P.orange, cool: P.slate, smoke: P.night }),
     explosionSheet('fx/explosion_plasma', 16, 6, 41, { core: P.white, hot: P.pinkPale, mid: P.lavender, cool: P.violet, smoke: P.plumDark }),
     explosionSheet('fx/explosion_acid', 12, 5, 53, { core: P.paleLime, hot: P.leaf, mid: P.brightGreen, cool: P.green, smoke: P.forest }),
+    buildSheet({ key: 'fx/flak', kind: 'explosion', w: FLAK_SIZE, h: FLAK_SIZE, dirs: 1, mirror: false, anims: { play: FLAK_THICK.length }, anchor: { x: FLAK_SIZE >> 1, y: FLAK_SIZE >> 1 }, fps: 12 }, (_a, _d, f) => flakFrame(f)),
     ringSheet('fx/shockwave', 32, 6, [P.white, P.mist, P.steel]),
     ringSheet('fx/move_marker', 12, 4, [P.brightGreen, P.leaf, P.green]),
     ringSheet('fx/attack_marker', 12, 4, [P.brightRed, P.red, P.bloodDark]),

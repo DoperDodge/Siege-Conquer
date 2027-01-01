@@ -11,7 +11,7 @@ import { barrierTrouble } from '../game/barriers';
 import { surgeStage } from '../game/br';
 import type { GameClient } from '../game/client';
 import { driverState, holdings } from '../game/drivers';
-import { LOW_BATTERY, factionOf, surplusBoost, surplusPay } from '../game/fields';
+import { LOW_BATTERY, factionOf, fedBoost, surplusBoost, surplusPay } from '../game/fields';
 import { holds } from '../game/orders';
 import { fmtClock, fmtInt, powerModel } from './model';
 import { INK } from './panel';
@@ -109,12 +109,19 @@ export function batteryNote(client: GameClient, u: UnitView): Note | null {
   return { text: 'BATTERY EMPTY', full: `BATTERY EMPTY: ${loss}% SLOWER TO MOVE AND FIRE UNTIL IT IS BACK IN A POWER FIELD`, color: INK.bad };
 }
 
-/** How much harder a Thunder Walker of yours hits because of your surplus (§15.5). */
+/** How much harder a Thunder Walker of yours hits because of your surplus (§15.5), or an Arclight because of its comrades (D-FAC-43). */
 export function boostNote(client: GameClient, u: UnitView): Note | null {
-  const pct = u.owner === client.me ? surplusBoost(client, u.def) : -1;
-  if (pct < 0) return null;
-  const { perPU, maxPct } = unitDef(u.def).surplusBoost!;
-  return { text: `+${pct}% DAMAGE`, full: `+${pct}% DAMAGE: 1% FOR EVERY ${perPU} PU/S OF SURPLUS POWER, ${maxPct}% AT MOST`, color: pct ? INK.good : INK.dim };
+  if (u.owner !== client.me) return null;
+  const note = (pct: number, each: string, max: number): Note => ({ text: `+${pct}% DAMAGE`, full: `+${pct}% DAMAGE: ${each}, ${max}% AT MOST`, color: pct ? INK.good : INK.dim });
+  const surplus = surplusBoost(client, u.def);
+  if (surplus >= 0) {
+    const { perPU, maxPct } = unitDef(u.def).surplusBoost!;
+    return note(surplus, `1% FOR EVERY ${perPU} PU/S OF SURPLUS POWER`, maxPct);
+  }
+  const fed = fedBoost(client, u);
+  if (fed < 0) return null;
+  const { type, radius, pct, maxPct } = unitDef(u.def).fedBy!;
+  return note(fed, `${pct}% FOR EVERY OTHER ${type.toUpperCase()} UNIT WITHIN ${radius} TILES`, maxPct);
 }
 
 /** What the power readout says when it is read: what your Main Grid makes, needs and stores, and what the rest brings in. */

@@ -8,6 +8,7 @@ import { ArtLibrary } from '../../assets/art';
 import { setup as inputSetup, type Fixture, type FixtureOptions } from '../../input/__tests__/helpers';
 import { CoreBlasts, FxClock } from '../blast';
 import { ArtKeys, MarkList, RingCache, rampForOwner, type RenderCtx } from '../context';
+import { EffectsLayer } from '../effects';
 import { Garrisons } from '../garrison';
 import { DitherCache, FrameCache, Swatches } from '../sprites';
 import { createViewGeom } from '../view';
@@ -70,6 +71,31 @@ export function renderSetup(lib: ArtLibrary, o: FixtureOptions = {}): RenderFixt
       frame();
       return v;
     },
+  };
+}
+
+/** Something happens; then the picture of it so many ms after it, and the marks it leaves on the ground. */
+export function play(lib: ArtLibrary, ev: ViewEvent | ViewEvent[], edit: (v: ViewSnapshot) => void = () => {}, cull = { x0: -4000, y0: -4000, x1: 4000, y1: 4000 }) {
+  const f = renderSetup(lib);
+  const e = new EffectsLayer();
+  f.rc.cull = cull;
+  f.push((v) => {
+    edit(v);
+    v.events = [ev].flat();
+  });
+  e.draw(f.rc, [], 0);
+  let t = 0;
+  return {
+    f,
+    e,
+    at: (ms: number) => {
+      for (; t < ms; t += 20) {
+        f.frame(20);
+        e.draw(f.rc, [], 0);
+      }
+      return paint(e.layer.container);
+    },
+    ground: () => paint(e.decals.container),
   };
 }
 

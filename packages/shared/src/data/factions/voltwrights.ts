@@ -38,6 +38,14 @@ export const VOLTWRIGHTS: FactionContent = {
       desc: 'A power field on wheels: parked for a second, it feeds your vehicles, aircraft and Guardians within 8 tiles.',
     }),
     U({
+      id: 'arclight', faction: 'voltwrights', archetype: 'aa_veh', tier: 1, name: 'Arclight', hotkey: 'A',
+      cost: { cash: 700 }, buildTimeSec: 14, supply: 2, producedAt: 'war_factory',
+      armor: 'light', move: 'wheeled', hp: 320, speed: 1.6, vision: 10,
+      weapons: [weapon('arc_lamp', 'electric', 24, 9, { cooldownTicks: 20, air: true, ground: false, chain: { bounces: 2, falloffPct: 25 } })],
+      fedBy: { type: 'electric', radius: 3, pct: 20, maxPct: 100 },
+      desc: 'Anti-air: lightning that jumps on to 2 more aircraft. 20% stronger for every other electric unit within 3 tiles, 100% at most.',
+    }),
+    U({
       id: 'tesla_tank', faction: 'voltwrights', archetype: 'main', tier: 2, name: 'Tesla Tank', hotkey: 'T',
       cost: { cash: 1000 }, buildTimeSec: 20, supply: 3, producedAt: 'war_factory',
       armor: 'heavy', move: 'tracked', hp: 750, speed: 1.6, vision: 8,
@@ -98,7 +106,7 @@ export const VOLTWRIGHTS: FactionContent = {
     }),
   ],
   patch: {
-    roster: ['arc_trooper', 'linesman', 'coil_rover', 'tesla_tank', 'stormcrow', 'thunder_walker'],
+    roster: ['arc_trooper', 'linesman', 'coil_rover', 'arclight', 'tesla_tank', 'stormcrow', 'thunder_walker'],
     traits: [
       {
         id: 'overcurrent',

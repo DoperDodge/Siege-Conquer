@@ -1,4 +1,5 @@
-// The VOLTWRIGHTS' six units (§15.5): Arc Trooper, Linesman, Coil Rover, Tesla Tank, Stormcrow, Thunder Walker.
+// The VOLTWRIGHTS' six units (§15.5), Arc Trooper, Linesman, Coil Rover, Tesla Tank, Stormcrow and Thunder Walker, and the
+// Arclight (D-FAC-42).
 import { describe, expect, it } from 'vitest';
 import { COMMON_ROSTER, GENERIC_ROSTER, GUARDIAN_ROSTER, factionUnitId, ownRoster, rosterFor, unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
@@ -22,7 +23,7 @@ const field = (factions: FactionId[] = [VOLT, PLAIN]) => openField(factions);
 const lost = (u: { maxHp: number; hp: number }) => u.maxHp - u.hp;
 
 describe('the guild', () => {
-  it('is the six of the plan, in their factories, at their prices', () => {
+  it('is the six of the plan, in their factories, at their prices, and the Arclight', () => {
     const TABLE: [string, ArchetypeId, number, number, string, string][] = [
       ['arc_trooper', 'light_inf', 1, 150, 'barracks', 'foot'],
       ['linesman', 'special_inf', 1, 200, 'barracks', 'foot'],
@@ -31,7 +32,7 @@ describe('the guild', () => {
       ['stormcrow', 'heavy_air', 2, 1500, 'airpad', 'air'],
       ['thunder_walker', 't3', 3, 3400, 'war_factory', 'tracked'],
     ];
-    expect(ownRoster(VOLT)).toEqual(TABLE.map(([id]) => id));
+    expect(ownRoster(VOLT)).toEqual(['arc_trooper', 'linesman', 'coil_rover', 'arclight', 'tesla_tank', 'stormcrow', 'thunder_walker']);
     for (const [id, archetype, tier, cash, producedAt, move] of TABLE) {
       const d = unitDef(id);
       expect(d, id).toMatchObject({ faction: VOLT, archetype, tier, cost: { cash }, producedAt, move });
@@ -57,7 +58,7 @@ describe('the guild', () => {
   it('can be picked from the build list, each with a letter of its own', () => {
     const { w } = field();
     const mine = buildView(w, 0).you.buildables.filter((b) => ownRoster(VOLT).includes(b.id));
-    expect(mine).toHaveLength(6);
+    expect(mine).toHaveLength(7);
     for (const b of mine) expect(b.hotkey, b.id).toBe(unitDef(b.id).hotkey);
   });
 });
@@ -254,6 +255,70 @@ describe('Coil Rover', () => {
   });
 });
 
+describe('Arclight', () => {
+  const FRIENDS = ['arc_trooper', 'coil_rover', 'tesla_tank', 'stormcrow', 'arc_trooper', 'warden_mech', 'spark_drone'];
+  /** What a shot of it takes off an aircraft with these around it. */
+  const beside = (...more: ((w: World) => void)[]) => {
+    const { sim, w } = field([VOLT, PLAIN, VOLT]);
+    const lamp = unit(w, 'arclight', 0);
+    for (const add of more) add(w);
+    see(w);
+    return shot(sim, lamp, dummy(w, 'gunship', 7));
+  };
+  /** One of P0's (or another's) that stands 2 tiles from it, or wherever. */
+  const near = (def: string, i = 0, tiles = 2, pid = 0) => (w: World) => {
+    const p = [[0, -1], [0, 1], [-1, 0], [-0.7, 0.7], [-0.7, -0.7], [0.7, 0.7], [0.7, -0.7]][i]!;
+    return dummy(w, def, p[0]! * tiles, p[1]! * tiles, pid);
+  };
+
+  it('is on wheels, as fast as a Tesla Tank, and there before the first Gunship', () => {
+    expect(unitDef('arclight')).toMatchObject({ faction: VOLT, archetype: 'aa_veh', tier: 1, cost: { cash: 700 }, producedAt: 'war_factory', armor: 'light', move: 'wheeled', supply: 2, hp: 320, speed: unitDef('tesla_tank').speed });
+    expect(unitDef('gunship').tier).toBe(2);
+  });
+
+  it('shoots at aircraft only, from farther away than a Gunship can answer', () => {
+    const { sim, w } = field();
+    const lamp = unit(w, 'arclight', 0);
+    const ship = dummy(w, 'gunship', 8.9);
+    const buggy = dummy(w, 'gun_buggy', 3);
+    see(w);
+    run(sim, 2 * T);
+    expect(lamp.targetId).toBe(ship.id);
+    expect([ship, buggy].map((u) => lost(u) > 0)).toEqual([true, false]);
+    expect(unitDef('gunship').weapons[0]!.range).toBeLessThan(8);
+    expect(unitDef('arclight').vision).toBeGreaterThan(unitDef('arclight').weapons[0]!.range);
+  });
+
+  it('its lightning jumps on to two more aircraft, a quarter weaker each time, and to nobody on the ground', () => {
+    const { sim, w } = field();
+    const row = [4, 6, 8, 10].map((x) => dummy(w, 'gunship', x));
+    const man = dummy(w, 'rifleman', 5);
+    expect(shot(sim, unit(w, 'arclight', 0), row[0]!)).toBe(19);
+    expect(row.map(lost)).toEqual([19, 14, 10, 0]);
+    expect(lost(man)).toBe(0);
+  });
+
+  it('every other electric unit within 3 tiles makes it a fifth stronger, twice as strong at most', () => {
+    const alone = beside();
+    const by = (n: number) => beside(...FRIENDS.slice(0, n).map((def, i) => near(def, i))) / alone;
+    expect([1, 2, 3, 4, 5, 7].map((n) => Number(by(n).toFixed(1)))).toEqual([1.2, 1.4, 1.6, 1.8, 2, 2]);
+  });
+
+  it.each<[string, (w: World) => unknown]>([
+    ['another Arclight', near('arclight')],
+    ['a Linesman, who has no gun', near('linesman')],
+    ['a Thunder Walker: its cannon is none of that kind', near('thunder_walker')],
+    ["an ally's", (w) => ((w.players[2]!.team = 0), near('arc_trooper', 0, 2, 2)(w))],
+    ["an enemy's", near('arc_trooper', 0, 2, 2)],
+    ['one that is farther away', near('arc_trooper', 0, 3.3)],
+    ['one that is aboard something', (w) => void ((near('arc_trooper')(w) as Unit).inside = 9999)],
+    ['one under an EMP', (w) => applyStatus(w, near('coil_rover')(w), 'emp', 1, 100, 0)],
+    ['one whose battery is empty', (w) => applyStatus(w, near('coil_rover')(w), 'drained', 1, 100, 50)],
+  ])('%s adds nothing', (_, add) => {
+    expect(beside(add as never)).toBe(beside());
+  });
+});
+
 describe('Tesla Tank', () => {
   it('its lightning jumps on to two more', () => {
     const { sim, w } = field();
@@ -299,7 +364,7 @@ describe('Stormcrow', () => {
     expect(new Set(first.map((e) => (e as { x2?: number }).x2))).toEqual(new Set([a.x, b.x, c.x]));
   });
 
-  it('flies over whoever it is after; an order to attack a building it doesn\'t take', () => {
+  it('flies over whoever it is after; it can\'t attack a building, but it goes along with those who do', () => {
     const { sim, w } = field();
     const crow = unit(w, 'stormcrow', 0, -8);
     const foe = dummy(w, 'gun_buggy', 2);
@@ -312,9 +377,12 @@ describe('Stormcrow', () => {
     crow.order = null;
     expect(buildView(w, 0).structures.some((s) => s.id === hut.id)).toBe(true);
     const lancer = unit(w, 'arc_trooper', 0, 1, 3);
+    sim.command(0, { t: 'attack', units: [crow.id], target: hut.id });
+    run(sim, 1);
+    expect(crow.order).toBeNull();
     sim.command(0, { t: 'attack', units: [crow.id, lancer.id], target: hut.id });
     run(sim, 1);
-    expect([crow, lancer].map((u) => u.order?.k)).toEqual([undefined, 'attack']);
+    expect([crow, lancer].map((u) => u.order?.k)).toEqual(['attack', 'attack']);
   });
 });
 

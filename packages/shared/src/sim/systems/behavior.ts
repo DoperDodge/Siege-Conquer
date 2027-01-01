@@ -39,7 +39,7 @@ import { inMendRange, mends, repairPct } from '../repair';
 import { addCash } from '../resources';
 import { forUnitsInRadius } from '../spatial';
 import { applyStatus, canAct, hasStatus, removeStatus, workPct } from '../status';
-import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inRangeOf, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
+import { behindBarrier, dist2ToRect, dist2ToTarget, findTarget, fromEdge, inRangeOf, isAirborne, isValidTarget, maxWeaponRangeSub, pointInWeaponRange, weaponCanHit, weaponsOf } from '../targeting';
 import type { Entity, Order, Pickup, PickupKind, Structure, Unit, World } from '../types';
 import { teamCanSee, tileVisible } from '../visibility';
 import { areEnemies, emit, getEntity, markStructuresChanged, pvpAllowed, removeUnit, teamOf, vox, weaponsHot } from '../world';
@@ -82,6 +82,7 @@ function resetOrderState(world: World, u: Unit): void {
   delete fx.forceTarget;
   delete fx.groundTarget;
   delete fx.resume;
+  delete fx.standBy;
   delete fx.chasing;
   delete fx.chaseAt;
   delete fx.breach;
@@ -249,6 +250,9 @@ function moveGoal(world: World, u: Unit, x: number, y: number): Pt {
 }
 
 // ------------------------------------------------------------------------------------------ targeting helpers
+/** Has it a weapon for this kind of target at all? */
+const canHit = (u: Unit, t: Entity): boolean => weaponsOf(u).some((w) => weaponCanHit(w, t));
+
 /**
  * Is `t` worth picking as a target: some weapon can hit it, it is outside that weapon's minimum range (artillery
  * can't fire point-blank), and no enemy's Energy Barrier stands in between (its emitters are targets themselves)?
@@ -362,6 +366,7 @@ function fight(world: World, u: Unit, t: Entity, chase: boolean): boolean {
 function resumeMove(world: World, u: Unit, x: number, y: number, cap = 0): boolean {
   if (!u.fx.resume) return false;
   delete u.fx.resume;
+  delete u.fx.standBy;
   delete u.fx.chasing;
   delete u.fx.leash;
   u.targetId = 0;
@@ -962,6 +967,11 @@ function tauntTick(world: World, u: Unit): boolean {
   return true;
 }
 
+/** How far a unit on its way looks for a fight. */
+function lookout(world: World, u: Unit, vision: number): number {
+  return Math.max(maxWeaponRangeSub(world, u), tiles(vision));
+}
+
 /** Attack-move / patrol: fight anything seen on the way (leashed to where the fight started). */
 function advanceEngage(world: World, u: Unit, vision: number): boolean {
   if (!weaponsOf(u).length) return false;
@@ -974,15 +984,42 @@ function advanceEngage(world: World, u: Unit, vision: number): boolean {
   }
   if (!t) t = retaliationTarget(world, u);
   // Right after a kill (resume pending) look again at once, so the group doesn't lurch forward between fights.
-  if (!t && (u.fx.resume || due(world, u, BEHAVIOR.acquireTicks))) t = acquire(world, u, u.x, u.y, Math.max(maxWeaponRangeSub(world, u), tiles(vision)));
+  if (!t && ((u.fx.resume && !u.fx.standBy) || due(world, u, BEHAVIOR.acquireTicks))) t = acquire(world, u, u.x, u.y, lookout(world, u, vision));
   if (!t) return false;
+  delete u.fx.standBy;
   if (!leash) u.fx.leash = { x: u.x, y: u.y };
   return engage(world, u, t, true);
 }
 
+/** Is somebody of its side near by at something within `r` of it that it can't hit itself, shooting or on the way there? */
+function othersFight(world: World, u: Unit, r: number): boolean {
+  let found = false;
+  forUnitsInRadius(world, u.x, u.y, tiles(BEHAVIOR.standByTiles), (v) => {
+    if (found || !v.targetId || v.isCommander || teamOf(world, v.owner) !== teamOf(world, u.owner)) return;
+    const t = getEntity(world, v.targetId);
+    found = !!t && !canHit(u, t) && dist2ToTarget(u.x, u.y, t) <= r * r && (isMoving(v) || inRangeOf(world, v, t));
+  });
+  return found;
+}
+
+/**
+ * On the way with others (D-BEHAV-18): a unit that has nothing to shoot at stops where it would have for a target of its
+ * own as long as others fight something there that it can't hit: anti-air behind the tanks, tanks with the anti-air.
+ */
+function standBy(world: World, u: Unit, vision: number): boolean {
+  if (due(world, u, BEHAVIOR.acquireTicks)) {
+    if (othersFight(world, u, lookout(world, u, vision))) u.fx.standBy = true;
+    else delete u.fx.standBy;
+  }
+  if (!u.fx.standBy) return false;
+  if (isMoving(u)) stopMoving(world, u);
+  u.fx.resume = true;
+  return true;
+}
+
 /** An attack-move to where there is no way breaks through. True while that keeps the unit busy. */
 function breakThrough(world: World, u: Unit, x: number, y: number): boolean {
-  if (!weaponsOf(u).length) return false;
+  if (!weaponsOf(u).some((w) => w.targetsGround)) return false;
   const s = breach(world, u, 0, x, y);
   return s === null || (!!s && fight(world, u, s, true));
 }
@@ -996,6 +1033,40 @@ function fireOnTheMove(world: World, u: Unit): void {
   u.targetId = t ? t.id : 0;
 }
 
+/** Does it go along with an attack on `t` that it can't hit: what shoots at aircraft only, and whoever mends? */
+function goesAlong(u: Unit, t: Entity): boolean {
+  const d = unitDef(u.def);
+  return !isAirborne(t) && (d.weapons.length > 0 || !!d.mends);
+}
+
+/** The nearest of its owner's who attack `t` by order, or are going to, and can hit it. */
+function attackerOf(world: World, u: Unit, t: Entity): Unit | undefined {
+  const meant = (o: Order | null) => o?.k === 'attack' && o.target === t.id;
+  let best: Unit | undefined;
+  let bd = Infinity;
+  for (const v of world.units.values()) {
+    if (v.owner !== u.owner || !canHit(v, t) || !(meant(v.order) || v.queue.some(meant))) continue;
+    const dd = d2(u.x, u.y, v.x, v.y);
+    if (dd >= bd) continue;
+    best = v;
+    bd = dd;
+  }
+  return best;
+}
+
+/**
+ * Along with those who attack `t` (D-BEHAV-18): by the side of the nearest, shooting at whatever it can and mending what is
+ * hurt. Done when they are.
+ */
+function goAlong(world: World, u: Unit, t: Entity): void {
+  fireOnTheMove(world, u);
+  if (unitDef(u.def).mends && lookAfter(world, u, u, guardRadius(u))) return;
+  if (!due(world, u, BEHAVIOR.chaseRepathTicks)) return;
+  const lead = attackerOf(world, u, t);
+  if (lead) escort(world, u, lead);
+  else finishOrder(world, u);
+}
+
 function attackTick(world: World, u: Unit, target: number, force: boolean): void {
   const t = getEntity(world, target);
   if (!t || t.hp <= 0 || (t.kind === 'unit' && world.units.get(t.id) !== t) || (t.kind === 'structure' && world.structures.get(t.id) !== t)) {
@@ -1003,8 +1074,9 @@ function attackTick(world: World, u: Unit, target: number, force: boolean): void
     return;
   }
   const forced = force || t.owner < 0;
-  if (!weaponsOf(u).some((w) => weaponCanHit(w, t))) {
-    finishOrder(world, u);
+  if (!canHit(u, t)) {
+    if (goesAlong(u, t)) goAlong(world, u, t);
+    else finishOrder(world, u);
     return;
   }
   const team = teamOf(world, u.owner);
@@ -1050,14 +1122,30 @@ function attackGroundTick(world: World, u: Unit, x: number, y: number): void {
   }
 }
 
+/** Stay by the side of a unit, or within half the guard radius of a building. */
+function escort(world: World, u: Unit, g: Entity, gr = 0): void {
+  const isUnit = g.kind === 'unit';
+  const keep = isUnit ? tiles(BEHAVIOR.escortTiles) : gr >> 1;
+  const dd = isUnit ? d2(u.x, u.y, g.x, g.y) : dist2ToRect(u.x, u.y, g);
+  if (dd > keep * keep) {
+    const last = (u.fx.chaseAt as number | undefined) ?? -1000;
+    if (u.fx.resume || world.tick - last >= BEHAVIOR.chaseRepathTicks) {
+      delete u.fx.resume;
+      delete u.fx.chasing;
+      const p = moveGoal(world, u, g.x, g.y);
+      issueMove(world, u, p.x, p.y, { arriveRange: isUnit ? keep : 0 });
+      u.fx.chaseAt = world.tick;
+    }
+  } else if (u.fx.chasing && isMoving(u)) stopMoving(world, u);
+}
+
 function guardTick(world: World, u: Unit, target: number): void {
   const g = getEntity(world, target);
   if (!g || g.hp <= 0 || g.owner < 0 || teamOf(world, g.owner) !== teamOf(world, u.owner) || (g.kind === 'unit' && world.units.get(g.id) !== g)) {
     finishOrder(world, u);
     return;
   }
-  const isUnit = g.kind === 'unit';
-  const gr = guardRadius(u) + (isUnit ? 0 : Math.max(g.w, g.h) * (SUB_PER_TILE >> 1));
+  const gr = guardRadius(u) + (g.kind === 'unit' ? 0 : Math.max(g.w, g.h) * (SUB_PER_TILE >> 1));
   if (weaponsOf(u).length && u.stance !== 'hold_fire') {
     let t = currentTarget(world, u);
     const leash = gr + tiles(BEHAVIOR.leashExtraTiles);
@@ -1074,19 +1162,7 @@ function guardTick(world: World, u: Unit, target: number): void {
     u.fx.resume = true;
     return;
   }
-  // Escort: stay close to a unit; stay within half the guard radius of a structure.
-  const keep = isUnit ? tiles(BEHAVIOR.escortTiles) : gr >> 1;
-  const dd = isUnit ? d2(u.x, u.y, g.x, g.y) : dist2ToRect(u.x, u.y, g);
-  if (dd > keep * keep) {
-    const last = (u.fx.chaseAt as number | undefined) ?? -1000;
-    if (u.fx.resume || world.tick - last >= BEHAVIOR.chaseRepathTicks) {
-      delete u.fx.resume;
-      delete u.fx.chasing;
-      const p = moveGoal(world, u, g.x, g.y);
-      issueMove(world, u, p.x, p.y, { arriveRange: isUnit ? keep : 0 });
-      u.fx.chaseAt = world.tick;
-    }
-  } else if (u.fx.chasing && isMoving(u)) stopMoving(world, u);
+  escort(world, u, g, gr);
 }
 
 function unitTick(world: World, u: Unit, d: UnitDef): void {
@@ -1105,6 +1181,7 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
           u.fx.resume = true;
           return;
         }
+        if (standBy(world, u, d.vision)) return;
       } else if (!o.force) fireOnTheMove(world, u);
       else u.targetId = 0;
       if (resumeMove(world, u, o.x, o.y, o.cap ?? 0)) return;
@@ -1112,7 +1189,7 @@ function unitTick(world: World, u: Unit, d: UnitDef): void {
       return;
     }
     case 'patrol': {
-      if (advanceEngage(world, u, d.vision)) return;
+      if (advanceEngage(world, u, d.vision) || standBy(world, u, d.vision)) return;
       const bx = o.leg ? o.ax : o.bx;
       const by = o.leg ? o.ay : o.by;
       if (resumeMove(world, u, bx, by)) return;
@@ -1276,8 +1353,10 @@ defineCommand('attack', (world, pid, cmd) => {
   const t = getEntity(world, cmd.target);
   const force = !!cmd.force || (!!t && t.owner < 0);
   if (!attackAllowed(world, pid, t, force)) return;
-  for (const u of army(world, pid, cmd.units)) {
-    if (!weaponsOf(u).some((w) => weaponCanHit(w, t))) continue;
+  const units = army(world, pid, cmd.units);
+  if (!units.some((u) => canHit(u, t))) return;
+  for (const u of units) {
+    if (!canHit(u, t) && !goesAlong(u, t)) continue;
     const o: Order = { k: 'attack', target: t.id };
     if (force) o.force = true;
     assign(world, u, o, !!cmd.queue);

@@ -69,6 +69,8 @@ export interface Barrel {
   /** Lateral offset (right +). */
   r: number;
   z: number;
+  /** How much higher its tip is than where it starts: it looks up at the sky. */
+  rise?: number;
   color: number;
   tip: number;
 }
@@ -87,6 +89,8 @@ export interface UnitModel {
   bodyAnims: Record<string, number>;
   turret?: Voxels;
   barrels?: Barrel[];
+  /** It has no barrel: lightning comes out of the turret here, px ahead of its middle and above the ground. */
+  glass?: { f: number; z: number };
   /**
    * What it sets itself up as (§11.6): the steps on the way there, the last one when it is; how high its extra guns stand, or the
    * ball of the coil it is then (it has no turret meanwhile), px.
