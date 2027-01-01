@@ -886,16 +886,16 @@ function vehicleSheets(def: UnitDef, cls: UnitClass): SpriteSheet[] {
     sheets.push(shadowSheet);
   }
   centerCrop(sheets, S, S);
-  if (m.setUp) sheets.push(deployedSheet(def.id, m.setUp.steps, m.setUp.gunZ));
+  if (m.setUp) sheets.push(deployedSheet(def.id, m.setUp));
   return sheets;
 }
 
 /** Much larger than the unit on the move, so with a canvas of its own (§19.2 has none for it): three tiles and what stands on them. */
-function deployedSheet(id: string, steps: readonly Voxels[], gunZ = 0): SpriteSheet {
+function deployedSheet(id: string, { steps, gunZ = 0, fireZ }: NonNullable<UnitModel['setUp']>): SpriteSheet {
   const W = 64;
   const [ax, ay] = [W / 2, 37];
   return buildSheet(
-    { key: unitDeployedKey(id), kind: 'deployed', w: W, h: W, dirs: 16, mirror: true, anims: { setup: steps.length - 1, idle: 1 }, anchor: { x: ax, y: ay }, meta: { gunZ } },
+    { key: unitDeployedKey(id), kind: 'deployed', w: W, h: W, dirs: 16, mirror: true, anims: { setup: steps.length - 1, idle: 1 }, anchor: { x: ax, y: ay }, meta: { gunZ, ...(fireZ ? { fireZ } : {}) } },
     (anim, dir, f) => outline(renderStack(steps[anim === 'idle' ? steps.length - 1 : f], dir * 64, { w: W, h: W, ax, ay, remap: frameRemap('move', 0) })),
   );
 }

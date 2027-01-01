@@ -433,6 +433,9 @@ const barrier: Builder = (b) => {
   b.letter = null;
 };
 
+/** Where the ball is on the coil that barrelSheet() puts on a turret base. */
+const COIL_BALL_Z = 9;
+
 /** Turret base: low armoured ring + team rim; the barrel layer is a separate sheet. */
 function turretBase(b: Build, def: StructureDef): void {
   const w = def.turret!;
@@ -457,7 +460,7 @@ function turretBase(b: Build, def: StructureDef): void {
     headR: Math.max(2, Math.round(size / 6)),
     style,
   };
-  if (style === 'coil') b.barrel.len = 0;
+  if (style === 'coil') [b.barrel.len, b.fireZ] = [0, COIL_BALL_Z];
   if (style === 'mortar') b.barrel.len = Math.round(size / 4);
   // Style-specific base furniture so same-size turrets differ in silhouette, not just barrel.
   if (b.W > 16) {
@@ -768,7 +771,7 @@ function structureForRotation(def: StructureDef, rot: number): RenderedStructure
       anchor: { x: 0, y: oh },
       fps: 8,
       // Neutral map sites (relics, ruins, …) are never owned: no team ramp by design (§15).
-      meta: { footprintW: fw, footprintH: fh, overhang: oh, rotation: rot, ...(def.category === 'special' && def.hidden ? { neutralSite: true } : {}) },
+      meta: { footprintW: fw, footprintH: fh, overhang: oh, rotation: rot, ...(b.fireZ ? { fireZ: b.fireZ } : {}), ...(def.category === 'special' && def.hidden ? { neutralSite: true } : {}) },
     },
     (anim, _dir, f) => {
       if (anim === 'idle') return base(f);

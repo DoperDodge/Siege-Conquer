@@ -75,6 +75,13 @@ export function fitSegments(segments: readonly TextSegment[], maxW: number, font
   return segments.map((s) => ({ text: line.slice(at, (at += s.text.length)), color: s.color })).filter((s) => s.text);
 }
 
+/** The pieces of a line that fit, and the others for a second one. (A first one that is too long by itself is cut.) */
+export function flowSegments(segments: readonly TextSegment[], maxW: number, font: FontId = 'body'): [TextSegment[], TextSegment[]] {
+  let n = 1;
+  while (n < segments.length && textWidth(segments.slice(0, n + 1).map((s) => s.text).join(''), font) <= maxW) n++;
+  return [fitSegments(segments.slice(0, n), maxW, font), segments.slice(n).map((s, i) => (i ? s : { ...s, text: s.text.trimStart() }))];
+}
+
 export type Align = 'left' | 'center' | 'right';
 
 export interface PixelTextOptions {

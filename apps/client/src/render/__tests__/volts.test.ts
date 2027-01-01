@@ -1,5 +1,6 @@
-// Electricity that goes off, and what it does while it lasts (§15.5, D-CLIENT-62): the wave of a Discharge, the bolt of an Overcharge,
-// the shock of a live wire, sparks from whatever an EMP has knocked out and from whatever is overcharged.
+// Electricity that goes off, and what it does while it lasts (§15.5, D-CLIENT-64): the wave of a Discharge, the bolt of an
+// Overcharge, the shock of a live wire, sparks from whatever an EMP has knocked out and from whatever is overcharged. And where
+// the lightning of a coil starts (D-CLIENT-66).
 import '@fallpoint/shared';
 import { P } from '@fallpoint/shared/data/palette';
 import { SF, STATUS_BITS, UF, type StructureView, type UnitView, type ViewEvent, type ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -7,8 +8,9 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { BARRACKS, COMMANDER, HARVESTER, RIFLE_A } from '../../input/__tests__/helpers';
 import { CACHE_SHAKE, EffectsLayer } from '../effects';
 import { artFor, fx, paint, renderSetup, structOf } from './helpers';
+import { structureDef, unitDef } from '@fallpoint/shared';
 
-const lib = artFor(['core', 'barracks', 'rifleman', 'harvester', 'commander_t1', 'tesla_tank'], true);
+const lib = artFor(['core', 'barracks', 'rifleman', 'harvester', 'commander_t1', 'tesla_tank', 'tesla_coil', 'arc_coil'], true);
 afterAll(() => lib.destroy());
 
 const VOLTS: number[] = [P.white, P.foam, P.skyLight, P.sky, P.aquaLight];
@@ -40,6 +42,52 @@ function play(ev: ViewEvent, edit: (v: ViewSnapshot) => void = () => {}, cull = 
   };
 }
 
+describe('where lightning comes from', () => {
+  const [X, Y] = [320, 320];
+  /**
+   * Something fires that weapon from there to a target far to the east: how high above its middle the lightning starts (px),
+   * and whether a gun's muzzle flashes at it, where a gun has one.
+   */
+  function shot(weapon: string, o: { edit?: (v: ViewSnapshot) => void; owner?: number; cut?: 'from' } = {}) {
+    const { at } = play({ t: 'fx', id: weapon, x: X * 256, y: Y * 256, x2: (X + 160) * 256, y2: Y * 256, owner: o.owner ?? 0, ...(o.cut ? { cut: o.cut } : {}) } as ViewEvent, o.edit);
+    const p = at(20);
+    const up = [...Array(40).keys()].filter((z) => p.within(X - 2, Y - z, X + 1, Y - z) > 0);
+    const muzzle = p.within(X + 3, Y - 2, X + 7, Y + 2, [P.yellow]) > 0;
+    expect(p.count(P.yellow) > 0).toBe(muzzle); // (nor anywhere else)
+    return { from: up.length ? up[up.length >> 1] : 0, muzzle };
+  }
+  const tank = (flags: number, o: Partial<UnitView> = {}) => (v: ViewSnapshot) => {
+    v.units.push({ ...v.units.find((u) => u.id === RIFLE_A)!, id: 90, def: 'tesla_tank', x: X * 256, y: Y * 256, flags, ...o });
+  };
+  /** (The spark round the ball isn't the same all round.) */
+  const near = (z: number, key: string) => Math.abs(z - (lib.sheet(key)!.meta!.fireZ as number)) <= 3;
+
+  it('from the ball of a Tesla Coil and an Arc Coil', () => {
+    for (const def of ['tesla_coil', 'arc_coil']) {
+      const { from, muzzle } = shot(structureDef(def).turret!.id);
+      expect([near(from, `s/${def}`), muzzle], `${def}: ${from}`).toEqual([true, false]);
+    }
+  });
+
+  it('from the ball of a Tesla Tank that has grounded itself, from the barrel of one that is on the move', () => {
+    const cannon = unitDef('tesla_tank').weapons[0].id;
+    const up = shot(cannon, { edit: tank(UF.OWN | UF.DEPLOYED) });
+    expect([near(up.from, 'u/tesla_tank#deployed'), up.muzzle]).toEqual([true, false]);
+    const gun = { from: 0, muzzle: true };
+    expect(shot(cannon, { edit: tank(UF.OWN) })).toEqual(gun);
+    // Not from the coil of somebody else, nor of one that stands elsewhere, nor out of sight.
+    expect(shot(cannon, { edit: tank(UF.OWN | UF.DEPLOYED), owner: 1 })).toEqual(gun);
+    expect(shot(cannon, { edit: tank(UF.OWN | UF.DEPLOYED, { x: (X + 14) * 256 }) })).toEqual(gun);
+    expect(shot(cannon)).toEqual(gun);
+    // One that is still at it hasn't got a ball yet; one that packs up has none any more.
+    for (const flags of [UF.DEPLOYING, UF.DEPLOYING | UF.DEPLOYED]) expect(shot(cannon, { edit: tank(UF.OWN | flags) })).toEqual(gun);
+  });
+
+  it('out of the fog, where it comes from is not shown', () => {
+    expect(shot(structureDef('tesla_coil').turret!.id, { cut: 'from' })).toEqual({ from: 0, muzzle: false });
+  });
+});
+
 describe('what goes off', () => {
   it('a Discharge: a wave with lightning in it runs out as far as it knocks things out, and the ground shakes', () => {
     const { f, at } = play({ ...fx('discharge', 20, 20), r: 8 } as ViewEvent);
@@ -53,13 +101,22 @@ describe('what goes off', () => {
     expect(f.st.shake).toMatchObject(CACHE_SHAKE);
   });
 
+  it('there is lightning in it, on its way ahead of the wave', () => {
+    const { at } = play({ ...fx('discharge', 20, 20), r: 8 } as ViewEvent);
+    const p = at(180);
+    // What lies on neither of its two rings (all sparks are still nearer to the bank).
+    const far = [...p.px].map(([k]) => k.split(',').map(Number)).map(([x, y]) => Math.round(Math.hypot(x - 320, y - 320))).filter((d) => d > 40);
+    const on = (d: number) => far.filter((o) => Math.abs(o - d) <= 1).length;
+    expect(far.filter((d) => on(d) < 2 * d).length).toBeGreaterThan(30);
+  });
+
   it('its wave runs through your view though the bank is beyond its edge', () => {
     const { at } = play({ ...fx('discharge', 20, 20), r: 8 } as ViewEvent, undefined, { x0: 420, y0: 250, x1: 600, y1: 400 });
     expect(at(380).within(420, 250, 600, 400)).toBeGreaterThan(20);
   });
 
   it('an Overcharge: a bolt from the ship to what it speeds up', () => {
-    const cast = (ship: boolean) => play(fx('overcharge', 20, 20), (v) => {
+    const cast = (ship: boolean, by = 0) => play(fx('overcharge', 20, 20, by), (v) => {
       const u = v.units.find((x) => x.id === COMMANDER)!;
       Object.assign(u, { x: 10 * 4096, y: 20 * 4096 });
       if (!ship) v.units = v.units.filter((x) => x !== u);
@@ -70,8 +127,9 @@ describe('what goes off', () => {
     for (const x of [190, 230, 270]) expect(now.within(x, 290, x + 20, 336), `${x}`).toBeGreaterThan(5);
     expect(now.within(300, 300, 340, 340)).toBeGreaterThan(20);
     expect(at(500).within(160, 280, 280, 340)).toBe(0);
-    // Out of an ally's ship that you don't see comes nothing.
+    // Out of a ship that you don't see comes nothing, and nothing out of one that it isn't from.
     expect(cast(false).at(40).within(0, 0, 280, 1000)).toBe(0);
+    expect(cast(true, 1).at(40).within(0, 0, 280, 1000)).toBe(0);
   });
 
   it('a live wire: a shock on whoever touches it', () => {

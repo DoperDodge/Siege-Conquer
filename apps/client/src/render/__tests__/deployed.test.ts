@@ -1,5 +1,5 @@
 // Units that have set themselves up (§11.6, §15.6): a Rampart Walker is drawn as the wall it closes, a Bastion Colossus as its
-// fortress, and both on the way there and back.
+// fortress, a Tesla Tank as a coil (§15.5), and all of them on the way there and back.
 import '@fallpoint/shared';
 import { unitDef } from '@fallpoint/shared';
 import { createImage, findFrame, resolveDir, setPx, unitDeployedKey } from '@fallpoint/shared/art/index';
@@ -12,7 +12,7 @@ import { CACHE_SHAKE, EffectsLayer } from '../effects';
 import { EntityLayers } from '../entities';
 import { artFor, paint, renderSetup, type Painted, type RenderFixture } from './helpers';
 
-const lib = artFor(['rampart_walker', 'bastion_colossus', 'rifleman'], true);
+const lib = artFor(['rampart_walker', 'bastion_colossus', 'tesla_tank', 'rifleman'], true);
 afterAll(() => lib.destroy());
 
 const ID = 70;
@@ -236,6 +236,30 @@ describe('a unit that sets itself up', () => {
     expect(step(p, C, SOUTH)).toBe('up');
     expect(width(p)).toBeGreaterThan(1.5 * rolls);
     expect(p.at(MID, MID - 8)).toBe(s.go(0).at(MID, MID - 8));
+  });
+});
+
+describe('a Tesla Tank that grounds itself', () => {
+  const T = 'tesla_tank';
+  const gun = (s: Scene, flags: number, n = 1) => [SOUTH, EAST].map((turret) => s.go(flags, n, { turret }).region(MID - 32, MID - 32, MID + 32, MID + 32));
+
+  it('has no turret any more: it is a coil, wherever it aims', () => {
+    const s = scene(T, SOUTH);
+    const [a, b] = gun(s, 0, 3);
+    expect(a).not.toBe(b);
+    for (const flags of [UNFOLDS, SET_UP, FOLDS]) {
+      const [c, d] = gun(s, flags);
+      expect(c).toBe(d);
+    }
+    // Exactly the picture of it, light and all.
+    const p = s.go(SET_UP);
+    const sheet = lib.sheet(unitDeployedKey(T))!;
+    const { img } = findFrame(sheet, 'idle', SOUTH, 0)!;
+    const same = [...img.px].every((c, i) => c === 255 || c >= 64 || p.at(MID + (i % img.w) - sheet.anchor.x, MID + Math.floor(i / img.w) - sheet.anchor.y) === c);
+    expect(same).toBe(true);
+    // And afterwards it is a tank as before.
+    const [e, f] = gun(s, 0);
+    expect([e, f]).toEqual([a, b]);
   });
 });
 

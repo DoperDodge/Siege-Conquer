@@ -132,14 +132,14 @@ describe('selection marks', () => {
 describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
   const lib = artFor(['keep', 'skylifter', 'rifleman'], true);
   const ID = 80;
-  /** The row of pips over the thing with this id, from left to right: '#' = taken, '.' = free; '' = there is none. */
-  function pips(o: { keep?: Partial<StructureView>; lifter?: number; men?: string[]; pointed?: boolean }): string {
+  /** The row of pips over the thing with this id, from left to right: '#' = taken, '.' = free; '' = there is none. Over a battery it is 2 px higher. */
+  function pips(o: { keep?: Partial<StructureView>; lifter?: number; men?: string[]; pointed?: boolean; charge?: number }): string {
     const f = renderSetup(lib);
     f.client.info!.players.push({ ...f.client.info!.players[1], id: 2, team: f.client.info!.players[0].team });
     f.push((v) => {
       const man = v.units.find((u) => u.id === RIFLE_A)!;
       if (o.keep) v.structures.push({ ...v.structures.find((s) => s.id === CORE)!, id: ID, def: 'keep', owner: 0, tx: 30, ty: 30, w: 3, h: 3, holder: -1, men: 0, ...o.keep });
-      else v.units.push({ ...man, id: ID, def: 'skylifter', owner: o.lifter!, x: 31.5 * 4096, y: 31.5 * 4096 });
+      else v.units.push({ ...man, id: ID, def: 'skylifter', owner: o.lifter!, x: 31.5 * 4096, y: 31.5 * 4096, charge: o.charge ?? -1 });
       v.units.push(...(o.men ?? []).map((def, i): UnitView => ({ ...man, id: 90 + i, def, inside: ID, flags: UF.OWN | UF.INSIDE })));
     }, 20);
     f.push(undefined, 2);
@@ -153,7 +153,8 @@ describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
     layer.destroy();
     e.destroy();
     // The row sits on the health bar, two px high, framed in ink.
-    const row = (y: number) => Array.from({ length: 64 }, (_, i) => p.at(Math.round(m.cx) - 32 + i, Math.round(m.y0) + y)).map((c) => (c === P.white ? '#' : c === P.slate ? '.' : c === P.ink ? '|' : ' ')).join('').trim();
+    const up = o.charge === undefined ? 0 : 2;
+    const row = (y: number) => Array.from({ length: 64 }, (_, i) => p.at(Math.round(m.cx) - 32 + i, Math.round(m.y0) + y - up)).map((c) => (c === P.white ? '#' : c === P.slate ? '.' : c === P.ink ? '|' : ' ')).join('').trim();
     expect(row(-5)).toBe(row(-6));
     if (row(-6)) expect([row(-7), row(-4).length >= row(-6).length]).toEqual(['|'.repeat(row(-6).length), true]);
     return row(-6).replaceAll('##', '#').replaceAll('..', '.').replaceAll('|', '');
@@ -164,6 +165,7 @@ describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
     expect(pips({ keep: { men: 0 } })).toBe('..........');
     expect(pips({ keep: { men: 10 } })).toBe('##########');
     expect(pips({ lifter: 0, men: ['rifleman', 'rifleman'] })).toBe('##......');
+    expect(pips({ lifter: 0, men: ['rifleman', 'rifleman'], charge: 80 })).toBe('##......');
   });
 
   it('only when it is selected or pointed at, and only of your side or nobody\'s', () => {
@@ -175,5 +177,65 @@ describe('how full a building or a transport is (§11.9, D-CLIENT-58)', () => {
     expect(pips({ keep: { owner: 1, flags: SF.MANNED } })).toBe('');
     expect(pips({ keep: { owner: -1, holder: 1, flags: SF.MANNED } })).toBe('');
     expect(pips({ lifter: 2 })).toBe('');
+  });
+});
+
+describe('how much is left in a battery (§15.5, D-CLIENT-65)', () => {
+  const lib = artFor(['tesla_tank', 'rifleman'], true);
+  const ID = 80;
+  /**
+   * The bar on top of the health bar of a unit: from left to right '#' = lit, '.' = not, in its frame; which colour is lit, and the
+   * frame's; '' = there is none.
+   */
+  function bar(charge: number, o: { how?: 'selected' | 'pointed'; hp?: number; at?: number; calm?: boolean } = {}): [string, number, number] {
+    const f = renderSetup(lib);
+    f.st.settings = { ...f.st.settings, reduceFlashing: !!o.calm };
+    f.push((v) => v.units.push({ ...v.units.find((u) => u.id === RIFLE_A)!, id: ID, def: 'tesla_tank', x: 31.5 * 4096, y: 31.5 * 4096, hp: o.hp ?? 750, maxHp: 750, charge }), 20);
+    f.push(undefined, 2);
+    f.frame(500 + (o.at ?? 0));
+    if (o.how === 'pointed') f.st.hover.entityId = ID;
+    else if (o.how) f.st.selection.add(ID);
+    const [e, layer] = [new EntityLayers(), new OverlayLayer()];
+    e.draw(f.rc);
+    layer.draw(f.rc);
+    const m = f.rc.marks.items.slice(0, f.rc.marks.n).find((x) => x.id === ID)!;
+    const p = paint(layer.layer.container);
+    layer.destroy();
+    e.destroy();
+    const w = Math.max(6, Math.min(16, m.x1 - m.x0));
+    const [x, y] = [Math.round(m.cx - w / 2), Math.round(m.y0) - 5];
+    const frame = p.at(x - 1, y);
+    if (frame < 0 || p.at(x - 1, y - 1) !== frame || p.at(x + w, y) !== frame) return ['', -1, -1];
+    expect([p.at(x + w, y - 1), p.at(x - 1, y + 1), p.at(x + w + 1, y)]).toEqual([frame, frame, frame]); // with the knob of a battery
+    const row = Array.from({ length: w }, (_, i) => p.at(x + i, y));
+    const lit = row.find((c) => c !== P.ink) ?? -1;
+    return [row.map((c) => (c === lit ? '#' : c === P.ink ? '.' : '?')).join(''), lit, frame];
+  }
+  const share = (s: string) => Math.round((100 * [...s].filter((c) => c === '#').length) / s.length);
+
+  it('shows over a unit that is selected or pointed at', () => {
+    for (const how of ['selected', 'pointed'] as const) {
+      expect(bar(100, { how })).toEqual(['#'.repeat(16), P.sky, P.ink]);
+      const [row, color] = bar(50, { how });
+      expect([share(row), row.startsWith('#'), color]).toEqual([50, true, P.sky]);
+    }
+    expect(bar(1, { how: 'selected' })[0]).toMatch(/^#\.+$/); // never quite empty before it is
+    expect(bar(-1, { how: 'selected' })[0]).toBe('');
+  });
+
+  it('over any that is running low', () => {
+    expect(bar(26)[0]).toBe('');
+    expect(bar(26, { hp: 300 })[0]).toBe(''); // (a damaged one has its health bar, no more)
+    for (const hp of [750, 300]) {
+      const [row, color, frame] = bar(25, { hp });
+      expect([share(row), color, frame]).toEqual([25, P.amber, P.ink]);
+    }
+  });
+
+  it('an empty one blinks in red, or is just red with "Reduce flashing"', () => {
+    const over = (calm: boolean) => Array.from({ length: 10 }, (_, i) => bar(0, { at: i * 100, calm }));
+    expect(over(false).every(([row]) => row === '.'.repeat(16))).toBe(true);
+    expect(new Set(over(false).map(([, , frame]) => frame))).toEqual(new Set([P.brightRed, P.ink]));
+    expect(new Set(over(true).map(([, , frame]) => frame))).toEqual(new Set([P.brightRed]));
   });
 });

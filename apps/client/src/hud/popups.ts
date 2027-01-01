@@ -14,7 +14,7 @@ import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
 import { toHud, type Rect } from './layout';
 import { fmtInt } from './model';
-import { buildingNote, holdingsText, menNote } from './notes';
+import { batteryNote, boostNote, buildingNote, holdingsText, menNote } from './notes';
 import { INK, STYLE, drawPanel } from './panel';
 import { Z_POPUP, type Region, type TooltipSpec } from './regions';
 import { FONT_METRICS, PixelText, fitWidth, wrapWidth } from './text';
@@ -229,6 +229,7 @@ export function entitySpec(ctx: HudCtx, x: UnitView | StructureView, isUnit: boo
   if (isUnit) {
     const u = x as UnitView;
     if (u.rank > 0) lines.push({ text: `VETERAN RANK ${u.rank}`, color: INK.accent });
+    for (const n of [batteryNote(c, u), boostNote(c, u)]) if (n) lines.push({ text: n.full, color: n.color });
   } else {
     const s = x as StructureView;
     if (s.state === 'plan') lines.push({ text: 'PLAN', color: INK.info });

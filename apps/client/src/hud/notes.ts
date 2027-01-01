@@ -1,16 +1,21 @@
 // What a building of yours says about itself beyond its state: why an Energy Barrier emitter holds no beam (§10.1), what a
 // Mass Driver is doing (§8.5.7), what an isolated Grid holds (§8.5.3); and, whoever has it, how strong a Shield Projector's
 // shield is (§10.2) and what a Derrick pays during a surge (docs/IDEAS.md #1); how much is in a Capacitor Bank (§15.5).
-// Short for the selection panel, in full for the info card. And how full a building or a transport is.
-import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE, hasStructureDef, structureDef } from '@fallpoint/shared';
+// Short for the selection panel, in full for the info card. And how full a building or a transport is, how full a unit's battery,
+// how much harder it hits because of your surplus, and what your power readout says (§15.5).
+import { DEFENSES, ECON, MASS_DRIVER, SURGE, TICK_RATE, hasStructureDef, structureDef, unitDef } from '@fallpoint/shared';
 import { SF, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
+import { ELECTRIC_ARMY } from '@fallpoint/shared/sim/fields';
+import { traitParams } from '@fallpoint/shared/sim/traits';
 import { barrierTrouble } from '../game/barriers';
 import { surgeStage } from '../game/br';
 import type { GameClient } from '../game/client';
 import { driverState, holdings } from '../game/drivers';
+import { LOW_BATTERY, factionOf, surplusBoost, surplusPay } from '../game/fields';
 import { holds } from '../game/orders';
-import { fmtClock, fmtInt } from './model';
+import { fmtClock, fmtInt, powerModel } from './model';
 import { INK } from './panel';
+import type { TooltipSpec } from './regions';
 import { textWidth } from './text';
 
 export interface Note {
@@ -93,6 +98,39 @@ export function menNote(client: GameClient, x: StructureView | UnitView): Omit<N
   const building = 'men' in x;
   if (h) return { text: `${building ? 'GARRISON' : 'ABOARD'} ${h.used}/${h.cap}`, color: INK.text };
   return building && x.flags & SF.MANNED ? { text: 'MANNED', color: INK.warn } : null;
+}
+
+/** What is left in a unit's battery (§15.5). Of an enemy's nobody tells you. */
+export function batteryNote(client: GameClient, u: UnitView): Note | null {
+  if (u.charge < 0) return null;
+  const left = `BATTERY ${u.charge}%`;
+  if (u.charge > 0) return { text: left, full: `${left}: FILLS UP IN YOUR POWER FIELDS`, color: u.charge > LOW_BATTERY ? INK.info : INK.warn };
+  const loss = traitParams(factionOf(client, u.owner), ELECTRIC_ARMY)?.lossPct;
+  return { text: 'BATTERY EMPTY', full: `BATTERY EMPTY: ${loss}% SLOWER TO MOVE AND FIRE UNTIL IT IS BACK IN A POWER FIELD`, color: INK.bad };
+}
+
+/** How much harder a Thunder Walker of yours hits because of your surplus (§15.5). */
+export function boostNote(client: GameClient, u: UnitView): Note | null {
+  const pct = u.owner === client.me ? surplusBoost(client, u.def) : -1;
+  if (pct < 0) return null;
+  const { perPU, maxPct } = unitDef(u.def).surplusBoost!;
+  return { text: `+${pct}% DAMAGE`, full: `+${pct}% DAMAGE: 1% FOR EVERY ${perPU} PU/S OF SURPLUS POWER, ${maxPct}% AT MOST`, color: pct ? INK.good : INK.dim };
+}
+
+/** What the power readout says when it is read: what your Main Grid makes, needs and stores, and what the rest brings in. */
+export function powerReadout(client: GameClient): TooltipSpec {
+  const p = client.view?.you.power;
+  if (!p) return { title: 'POWER' };
+  const k = (milli: number) => Math.round(milli / 1000);
+  const { state } = powerModel(p, 1);
+  const lines: { text: string; color: number }[] = [
+    { text: `GEN ${k(p.gen)} PU/S`, color: INK.good },
+    { text: `USE ${k(p.demand)} PU/S`, color: state === 'ok' ? INK.text : state === 'low' ? INK.warn : INK.bad },
+  ];
+  if (p.cap > 0) lines.push({ text: `BATTERY ${k(p.stored)}/${k(p.cap)}`, color: INK.info });
+  const pay = surplusPay(client);
+  if (pay) lines.push({ text: `SURPLUS SOLD: ${pay.filling ? 'ONCE THE BATTERIES ARE FULL' : `$${Math.round(pay.now * 10) / 10}/S ($${pay.max} AT MOST)`}`, color: pay.now ? INK.gain : INK.dim });
+  return { title: `POWER ${Math.round(p.satisfaction / 10)}%`, lines };
 }
 
 /** "HOLDS 120 IRON, 30 COPPER" for a building on an isolated Grid of yours, else ''. Within `w` px: the rest is counted. */

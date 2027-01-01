@@ -44,7 +44,7 @@ export const VOLTWRIGHTS: FactionContent = {
       weapons: [weapon('tesla_cannon', 'electric', 35, 6, { cooldownTicks: 30, chain: { bounces: 2, falloffPct: 25 } })],
       deploy: { setupSec: 1, packSec: 1, rangePct: 50 },
       abilities: [{
-        id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {},
+        id: 'deploy', hotkeySlot: 'Z', cooldownSec: 0, targeting: 'self', params: {}, icon: 'ground_out',
         name: 'Ground Out', desc: 'Becomes a static coil: 50% more range, but it stays where it is.',
       }],
       desc: 'Its lightning jumps on to 2 more. Grounds itself for 50% more range: takes 1 s, and 1 s to pack up.',

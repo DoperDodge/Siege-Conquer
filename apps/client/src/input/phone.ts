@@ -19,7 +19,7 @@
 // in. One-finger drag still pans.
 // Taps go through your own ship: it follows the camera, so it hovers over whatever you look at. A finger
 // held on it opens its info card.
-import { isHostile, isOreAt, isOwnProducer, isOwnUnit, isTargetingMode, relationOf, shiftHeld, takesSelected, targetAt, type Mods } from './context';
+import { isForSelected, isHostile, isOreAt, isOwnProducer, isOwnUnit, isTargetingMode, relationOf, shiftHeld, targetAt, type Mods } from './context';
 import { TouchScheme } from './scheme';
 
 export class PhoneScheme extends TouchScheme {
@@ -46,12 +46,12 @@ export class PhoneScheme extends TouchScheme {
     if (st.mode === 'command') {
       if (id && isOwnUnit(client, id)) {
         if (count === 2) return emit({ t: 'SelectType', id, scope: 'screen', add: true });
-        if (!takesSelected(client, id)) return emit({ t: 'Select', id, add: true });
+        if (!isForSelected(client, id)) return emit({ t: 'Select', id, add: true });
       }
       return emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue });
     }
     // Normal mode: the commander, unless a tap has just selected somebody who can get in there.
-    if (id && takesSelected(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue });
+    if (id && isForSelected(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue });
     if (id && relationOf(client, id) === 'own') return emit({ t: 'Select', id });
     if (id && isHostile(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue });
     if (isOreAt(client, wx, wy) && (count === 2 || !st.settings.doubleTapToMine)) return emit({ t: 'Command', x: wx, y: wy, queue });

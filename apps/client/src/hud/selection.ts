@@ -30,10 +30,10 @@ import { actionTooltip, leadLine, type LeadLines } from './actions';
 import { defName, type HudCtx } from './context';
 import { cellAt, cellRect, rowRects, type DesktopLayout, type GridSpec, type Rect, type SelectionLayout } from './layout';
 import { cooldownFrac, fmtInt, orderSelection, wipeStep, type SelectionEntry } from './model';
-import { buildingNote, holdingsText, menNote } from './notes';
+import { batteryNote, boostNote, buildingNote, holdingsText, menNote } from './notes';
 import { INK, STYLE, Solid, drawOutline, drawPanel } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type TooltipSpec } from './regions';
-import { PixelText, fitSegments, fitWidth, textWidth, type TextSegment } from './text';
+import { PixelText, fitSegments, fitWidth, flowSegments, textWidth, type TextSegment } from './text';
 import { STATUS_CHIPS, WIPE_STEPS, abilityIcon, hudIcon, miniCameo, sharedIcon, signatureIcon, wipeTexture } from './textures';
 import { PanelBox, type Button } from './widgets';
 
@@ -217,6 +217,8 @@ class StatusRow {
   readonly view = new Container();
   private readonly chips: { box: Container; bg: Solid; icon: Sprite; letter: PixelText }[] = [];
   private key = -1;
+  /** How far the chips on show reach (px). */
+  width = 0;
 
   constructor(private readonly max: number) {
     this.view.eventMode = 'none';
@@ -248,6 +250,7 @@ class StatusRow {
       if (chip) this.put(n++, chip.icon, chip.letter, chip.color);
     }
     for (let i = n; i < this.max; i++) this.chips[i].box.visible = false;
+    this.width = n * 9;
   }
 
   private put(i: number, icon: string | undefined, letter: string, color: number): void {
@@ -275,6 +278,8 @@ export class SelectionPanel {
   private readonly hp = new Solid(P.brightGreen);
   private readonly name = new PixelText({ color: INK.white });
   private readonly info = new PixelText({ color: INK.text });
+  /** What had no room there, for a unit: beside its status chips. */
+  private readonly more = new PixelText({ color: INK.text });
   private readonly status = new StatusRow(10);
   private readonly stances: Button[];
   private readonly abilities: Button[];
@@ -328,7 +333,7 @@ export class SelectionPanel {
     ctx.layers.base.addChild(this.view);
     this.bg = new PanelBox(ctx.regions, 'selection', STYLE.panel);
     this.view.addChild(this.bg.view, p);
-    p.addChild(this.portraitBack, this.portrait, this.portraitName, this.hpBg, this.hp, this.name, this.info, this.status.view, this.groupCount, this.detail, this.detailBarBg, this.detailBar);
+    p.addChild(this.portraitBack, this.portrait, this.portraitName, this.hpBg, this.hp, this.name, this.info, this.more, this.status.view, this.groupCount, this.detail, this.detailBarBg, this.detailBar);
     const st = ctx.st;
     this.stances = STANCES.map((s) =>
       ctx.button(p, {
@@ -568,7 +573,7 @@ export class SelectionPanel {
     this.portraitName.visible = showSingle;
     this.name.visible = showSingle;
     this.info.visible = showSingle;
-    this.status.view.visible = showSingle && isUnit;
+    this.more.visible = this.status.view.visible = showSingle && isUnit;
     this.hpBg.visible = showSingle;
     this.hp.visible = showSingle;
     if (showSingle && single) this.updateSingle(single, isUnit, single.owner === c.me, s);
@@ -604,8 +609,9 @@ export class SelectionPanel {
     this.hp.setColor(hpColor(frac));
     if (isUnit) this.status.set((x as UnitView).status, (x as UnitView).rank);
     const note = isUnit ? null : buildingNote(c, x as StructureView);
+    const [battery, boost] = isUnit ? [batteryNote(c, x as UnitView), boostNote(c, x as UnitView)] : [null, null];
     const men = menNote(c, x);
-    const notes = `${note?.text ?? ''}|${men?.text ?? ''}`;
+    const notes = [note, battery, boost, men].map((n) => n?.text ?? '').join('|');
     // One that is nobody's is on the side of whoever is in it (§11.9).
     const side = isUnit ? x.owner : sideOf(x as StructureView);
     // Numbers behind the text (and the notes); the rest of it is built only when one of them changes.
@@ -618,7 +624,7 @@ export class SelectionPanel {
       const u = x as UnitView;
       k[4] = u.cargo && (u.cargo.gold > 0 || Object.keys(u.cargo.materials).length > 0) ? 1 : 0;
       k[5] = u.flags & (UF.DEPLOYED | UF.DEPLOYING);
-      k[6] = 0;
+      k[6] = this.status.width;
     } else {
       const st = x as StructureView;
       k[4] = STATES.indexOf(st.state);
@@ -640,6 +646,7 @@ export class SelectionPanel {
     let info = [hp];
     const add = (text: string, color: number = INK.text) => info.push({ text: `  ${text}`, color });
     if (isUnit) {
+      for (const n of [battery, boost]) if (n) add(n.text, n.color);
       if (k[4]) add('CARGO');
       if (k[5]) add(k[5] === UF.DEPLOYED ? 'DEPLOYED' : k[5] === UF.DEPLOYING ? 'DEPLOYING' : 'PACKING UP', INK.info);
     } else {
@@ -660,8 +667,13 @@ export class SelectionPanel {
     this.name.setText(fitWidth(`${rel}${defName(x.def).toUpperCase()}`, s.name.w), own ? INK.white : this.ctx.teamInk(side));
     const at = isUnit ? s.unitInfo : s.info;
     this.info.position.set(this.ox + at.x, this.oy + at.y);
-    const fits = fitSegments(info, 236 - s.info.x - 3);
-    this.info.setSegments(fits, fits.map((l) => `${l.color}:${l.text}`).join('|'));
+    const w = 236 - at.x - 3;
+    const [line, rest] = isUnit ? flowSegments(info, w) : [fitSegments(info, w), []];
+    const show = (t: PixelText, l: TextSegment[]) => t.setSegments(l, l.map((g) => `${g.color}:${g.text}`).join('|'));
+    show(this.info, line);
+    const chips = this.status.width && this.status.width + 3;
+    this.more.position.set(this.ox + s.status.x + chips, this.oy + s.status.y + 1);
+    show(this.more, fitSegments(rest, w - chips));
     this.portraitName.setText(f ? '' : fitWidth(defName(x.def).toUpperCase(), s.portrait.w - 4));
   }
 
@@ -722,7 +734,7 @@ export class SelectionPanel {
       const tight = b.rect.w < 2 * 9 + 10;
       const label = tight ? (badge.length < 2 ? a.key : '') : abilityLabel(a, v, badge, (text) => textWidth(text) <= b.rect.w - 2 * 11);
       b.setHotkey(tight && label ? '' : a.key);
-      b.setIcon(tight || label ? null : abilityIcon(a.def.id));
+      b.setIcon(tight || label ? null : abilityIcon(a.def.icon ?? a.def.id));
       b.setLabel(label);
     });
   }

@@ -1,7 +1,7 @@
 // Pixel-exact shapes (§19.1): Bresenham runs, ordered circle outlines, dotted rings.
 import { TRANSPARENT } from '@fallpoint/shared/data/palette';
 import { describe, expect, it } from 'vitest';
-import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, reachOutline, ringImage, stringImage, unionOutline } from '../shapes';
+import { annulusRuns, annulusRunsClipped, circleOutline, dottedFrameImage, framePerimeter, frameRuns, lineRuns, reachOutline, ringImage, stringImage, UnionCache, unionOutline } from '../shapes';
 
 function pixels(x0: number, y0: number, x1: number, y1: number, dash = 0, phase = 0): Set<string> {
   const s = new Set<string>();
@@ -194,6 +194,14 @@ describe('unionOutline', () => {
     for (let i = 0; i < o.length; i += 2) s.add(`${d.x + o[i]},${d.y + o[i + 1]}`);
     return s;
   };
+
+  it('is worked out once for the same discs, and anew for others', () => {
+    const [a, b] = [{ x: 5, y: -3, r: 9 }, { x: 60, y: 8, r: 14 }];
+    const cache = new UnionCache();
+    const first = cache.get([a]);
+    expect(cache.get([{ ...a }])).toBe(first);
+    for (const discs of [[a, b], [b], [{ ...b, r: 13 }], []]) expect(cache.get(discs)).toEqual(unionOutline(discs));
+  });
 
   it('of one disc is its circle, of two far apart both of them', () => {
     const [a, b] = [{ x: 5, y: -3, r: 9 }, { x: 60, y: 8, r: 14 }];

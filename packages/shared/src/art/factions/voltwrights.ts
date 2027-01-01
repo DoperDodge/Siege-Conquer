@@ -94,7 +94,7 @@ function teslaTank(def: UnitDef): UnitModel {
       { f0: 1, len: 4, r: -1, z: 3.5, color: P.rust, tip: P.aquaLight },
       { f0: 1, len: 4, r: 1, z: 3.5, color: P.rust, tip: P.aquaLight },
     ],
-    setUp: { steps: [[2, 6], [4, 9], [5, 13], [5, 13]].map(([out, h], i) => grounded(out!, h!, i === 3)) },
+    setUp: { steps: [[2, 6], [4, 9], [5, 13], [5, 13]].map(([out, h], i) => grounded(out!, h!, i === 3)), fireZ: 17 },
   };
 }
 
@@ -225,6 +225,7 @@ const conductorTower: Builder = (b) => {
 /** Tesla Coil: a cone of copper on a wide base, under a great ring; the light on top crackles. */
 const teslaCoil: Builder = (b) => {
   b.letter = null;
+  b.fireZ = 16;
   pad(b, 1, P.slate);
   const c = b.W / 2;
   const y = b.H - 11;

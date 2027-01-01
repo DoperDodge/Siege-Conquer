@@ -1,7 +1,7 @@
 // Touch adapters with synthetic pointer sequences and a fake clock: tablet (§17.3), phone (§17.4),
 // the floating joystick and the Pencil. The real GameController runs on the intents so placement
 // ghosts, selection and camera changes can be checked end to end.
-import { UF } from '@fallpoint/shared/net/index';
+import { UF, type UnitView } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { ZOOM_STAY_MS } from '../../game/controller';
 import type { Intent } from '../../game/intents';
@@ -803,6 +803,42 @@ describe('a tap on something of your own sends the selected in, if there is room
     expect(at({ aboard: 8 }).on([RIFLE_A], AT_LIFTER).out).toEqual([['Select', LIFTER, undefined]]);
     // An ally's too, and one that is nobody's.
     expect(at({ owner: -1 }).on([RIFLE_A], AT_KEEP)).toEqual({ out: [['Command', KEEP]], sent: ['enter'] });
+  });
+
+  it('a damaged vehicle gets mended by Linesmen, if nobody else is selected (§15.5); the next tap selects it', () => {
+    const [LINESMAN, SECOND] = [40, 41];
+    const at = (layout: 'tablet' | 'phone', mode: 'normal' | 'command', edit: (hurt: UnitView, man: UnitView) => void = () => {}) => {
+      const t = base(layout);
+      const last = t.client.view!;
+      const rifle = t.client.units.get(RIFLE_A)!;
+      const units = last.units.map((u) => ({ ...u }));
+      const tank = units.find((u) => u.id === TANK)!;
+      Object.assign(tank, { hp: 300, maxHp: 750 });
+      const men = [LINESMAN, SECOND].map((id, i) => ({ ...rifle, id, def: 'linesman', x: (30 + i) * 4096, y: 20 * 4096 }));
+      edit(tank, men[0]);
+      t.transport.views.emit({ ...last, tick: last.tick + 1, units: [...units, ...men] });
+      t.wait(500);
+      if (layout === 'phone') t.client.intents.emit({ t: 'SetMode', mode });
+      return t;
+    };
+    const says = { tablet: false, phone: undefined };
+    for (const [layout, mode] of [['tablet', 'normal'], ['phone', 'normal'], ['phone', 'command']] as const) {
+      const t = at(layout, mode);
+      const looks = [['Select', TANK, mode === 'command' ? true : says[layout]]];
+      for (const sel of [[LINESMAN], [LINESMAN, SECOND]]) expect(t.on(sel, AT_TANK), `${layout} ${mode}`).toEqual({ out: [['Command', TANK]], sent: ['repair'] });
+      // Somebody else among them, or nobody: a look at it.
+      for (const sel of [[], [LINESMAN, RIFLE_A], [RIFLE_A], [BARRACKS]]) expect(t.on(sel, AT_TANK)).toEqual({ out: looks, sent: [] });
+      // It is whole, or on the way of it already.
+      const here = { order: 'repair', orderX: (AT_TANK[0] * 16 + 8) * 256, orderY: (AT_TANK[1] * 16 + 8) * 256 } as const;
+      for (const edit of [
+        (u: UnitView) => void (u.hp = u.maxHp),
+        (u: UnitView) => void (u.flags |= UF.MENDING),
+        (_: UnitView, man: UnitView) => void Object.assign(man, here),
+        (_: UnitView, man: UnitView) => void (man.beam = TANK),
+      ]) expect(at(layout, mode, edit).on([LINESMAN], AT_TANK)).toEqual({ out: looks, sent: [] });
+      // On its way to another one it is sent here all the same.
+      expect(at(layout, mode, (_, man) => void Object.assign(man, { ...here, orderX: here.orderX + 5 * 4096 })).on([LINESMAN], AT_TANK).sent).toEqual(['repair']);
+    }
   });
 
   it('one that is nobody’s is yours as long as your men are in it, and a target while an enemy’s are', () => {

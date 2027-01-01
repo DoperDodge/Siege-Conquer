@@ -7,8 +7,9 @@
 //    Driver's bundle (§8.5.7) is a rolling bale in its material's colours with a strap in its owner's.
 //  - Fire events (id = weapon id): a muzzle flash at the shooter toward the target; instant (hitscan) weapons also
 //    draw a short tracer / laser / zap line and a hit spark at the target. Rail beams, chain lightning and
-//    point-defense intercepts are short-lived 1-px lines. Air weapons start at their sprite altitude. A line of
-//    which you see only one end comes out of the fog or goes on into it: no flash, no hit at the other (D-NET-29).
+//    point-defense intercepts are short-lived 1-px lines. Air weapons start at their sprite altitude, a coil's lightning
+//    at the ball on top of it (§15.5). A line of which you see only one end comes out of the fog or goes on into it: no
+//    flash, no hit at the other (D-NET-29).
 //  - Explosions: pre-drawn sheets at 12 fps (small / large / air) for splash hits, vehicle and aircraft deaths,
 //    structure collapses (staggered, by footprint size). A Core going up (blast.ts) has its own: charges run over its
 //    wreck, then a fireball the size of a base, a ring, debris and smoke.
@@ -36,7 +37,7 @@
 //    on top of the Core's own, in slow motion. Effects run on a clock of their own for that (blast.ts FxClock); the
 //    screen shake doesn't.
 // Events far outside the view are skipped. Muffled (audio-only) and HUD-only events are ignored here.
-import { PX_PER_TILE, SUB_PER_PX, allUnitDefs, unitDef, weaponById, type DamageType, type WeaponDef } from '@fallpoint/shared';
+import { HALF_TILE, PX_PER_TILE, SUB_PER_PX, allStructureDefs, allUnitDefs, unitDef, weaponById, type DamageType, type WeaponDef } from '@fallpoint/shared';
 import { BUNDLE_KEY, CORE_BLAST_CX, CORE_BLAST_CY, CORE_BLAST_FRAMES, CORE_BLAST_H, CORE_BLAST_W, bundleCargo, coreBlastFrame, projectileKey } from '@fallpoint/shared/art/index';
 import { BAYER4, P, TRANSPARENT, type RampDef } from '@fallpoint/shared/data/palette';
 import { SF, STATUS_BITS, UF, rampartOf, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
@@ -53,6 +54,8 @@ import { tileHash } from './tiles';
 
 /** Altitude (px) to lift a weapon's muzzle by: the sprite altitude of the air units carrying it (0 = ground). */
 const weaponLiftMap = new Map<string, number>();
+/** Electric weapons that a coil may fire: how far above its middle a building's ball is, px; −1 = units make a coil of themselves for it; 0 = guns. */
+const coilMap = new Map<string, number>();
 
 // ------------------------------------------------------------------------------------------ pure choices
 /** Explosion sheet for a splash radius in sub-units: large from 1.25 tiles up. */
@@ -591,6 +594,24 @@ export class EffectsLayer {
     return lift;
   }
 
+  /** How far above the middle of whoever fired it the ball is that this lightning jumps from (§15.5), px; 0 = out of a gun. */
+  private ball(ctx: RenderCtx, w: WeaponDef, sx: number, sy: number, owner: number | undefined): number {
+    if (w.damageType !== 'electric') return 0;
+    const has = (list: readonly WeaponDef[]) => list.some((x) => x.id === w.id);
+    let z = coilMap.get(w.id);
+    if (z === undefined) {
+      const s = allStructureDefs().find((d) => d.turret && has([d.turret]));
+      z = (s && ctx.art.struct(s.id)?.fireZ) || (allUnitDefs().some((d) => has(d.weapons) && ctx.art.unit(d.id)?.setUp?.fireZ) ? -1 : 0);
+      coilMap.set(w.id, z);
+    }
+    if (z >= 0) return z;
+    for (const u of ctx.client.view!.units) {
+      if (u.owner !== owner || (u.flags & (UF.DEPLOYED | UF.DEPLOYING)) !== UF.DEPLOYED) continue;
+      if (Math.abs(u.x - sx) < HALF_TILE && Math.abs(u.y - sy) < HALF_TILE && has(unitDef(u.def).weapons)) return ctx.art.unit(u.def)?.setUp?.fireZ ?? 0;
+    }
+    return 0;
+  }
+
   /** Cores going up (blast.ts): the charges over the wreck, the blast once, then its fireball frame by frame. */
   private drawBlasts(ctx: RenderCtx): void {
     const { cull: c } = ctx;
@@ -664,7 +685,7 @@ export class EffectsLayer {
       const w = weaponById(ev.id);
       if (w) {
         const gun = ctx.garrisons.shots.get(ev);
-        this.onFire(ctx, w, gun?.x ?? x, gun?.y ?? y, x2, y2, ev.cut);
+        this.onFire(ctx, w, gun?.x ?? x, gun?.y ?? y, x2, y2, ev.cut, ev.cut === 'from' ? 0 : this.ball(ctx, w, ev.x, ev.y, ev.owner));
         continue;
       }
       // Of a line that goes on in the fog, no hit is seen.
@@ -989,11 +1010,12 @@ export class EffectsLayer {
     return up;
   }
 
-  /** A shot; `cut`: the end that is out of your sight, where the line only goes on into the fog (or comes out of it). */
-  private onFire(ctx: RenderCtx, w: WeaponDef, x0: number, y0: number, x1: number, y1: number, cut?: 'from' | 'to'): void {
+  /** A shot; `cut`: the end that is out of your sight, where the line only goes on into the fog (or comes out of it); `ball`: see ball(). */
+  private onFire(ctx: RenderCtx, w: WeaponDef, x0: number, y0: number, x1: number, y1: number, cut: 'from' | 'to' | undefined, ball: number): void {
     const now = this.clock;
-    let [mx, my] = [x0, y0];
-    if (cut !== 'from') {
+    let [mx, my] = [x0, y0 - ball];
+    if (ball) this.fx(ctx, 'fx/zap', mx, my, now);
+    else if (cut !== 'from') {
       const dx = x1 - x0;
       const dy = y1 - y0;
       const len = Math.hypot(dx, dy) || 1;

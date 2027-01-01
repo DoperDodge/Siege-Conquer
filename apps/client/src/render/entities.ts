@@ -391,7 +391,7 @@ export class EntityLayers {
           list = overSmoke(client.view!.you.clouds, p.x, p.y - lift) ? this.highList : this.airList;
         }
         if (body) list.frame(body, p.x, p.y - lift, sortY);
-        if (a.turret) {
+        if (a.turret && !(s && a.setUp!.fireZ)) {
           const tf = frames.get(a.turret, u.flags & UF.FIRING ? 'shoot' : 'idle', sheetDir(16, u.turret), 0, ramp);
           if (tf) list.frame(tf, p.x, p.y - lift, sortY);
         }

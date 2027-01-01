@@ -1,21 +1,22 @@
 // Where the machines of the Voltwrights have power, which lines hurt, and how far nodes and towers reach (§15.5, §9.1): what the
 // client works out from the view is what the simulation does.
 import '@fallpoint/shared';
-import { FACTION_IDS, SUB_PER_PX, SUB_PER_TILE, TICK_RATE, allStructureDefs, structureDef, unitDef, type FactionId } from '@fallpoint/shared';
+import { FACTION_IDS, MILLI, SUB_PER_PX, SUB_PER_TILE, TICK_RATE, allStructureDefs, structureDef, unitDef, type FactionId } from '@fallpoint/shared';
 import { buildMatchInfo, buildView } from '@fallpoint/shared/net/index';
 import { coreRadiusSub, towerRadiusSub } from '@fallpoint/shared/sim/buildarea';
 import { powerFields as simFields } from '@fallpoint/shared/sim/fields';
 import { nodeRangeOf } from '@fallpoint/shared/sim/grid';
 import { applyStatus } from '@fallpoint/shared/sim/status';
+import { unitDamagePct } from '@fallpoint/shared/sim/systems/combat';
 import { link, placeBuilt } from '@fallpoint/shared/sim/systems/construction';
 import type { Structure, World } from '@fallpoint/shared/sim/types';
 import { addRevealer } from '@fallpoint/shared/sim/visibility';
-import { PLAIN, core, run, see, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
+import { PLAIN, core, madeUp, player, run, see, testSim, weaponsFree, wire } from '@fallpoint/shared/sim/__tests__/helpers';
 import { FX, FY, dummy, openField, unit } from '@fallpoint/shared/sim/__tests__/plunder_helpers';
 import { describe, expect, it } from 'vitest';
 import { setup } from '../../input/__tests__/helpers';
 import { aimState } from '../aim';
-import { buildRadius, liveWire, nodeTiles, powerFields, showsFields } from '../fields';
+import { buildRadius, liveWire, nodeTiles, powerFields, showsFields, surplusBoost, surplusPay } from '../fields';
 import { setSelection, type PlacementState } from '../state';
 
 const VOLT: FactionId = 'voltwrights';
@@ -77,8 +78,9 @@ describe('live wires', () => {
     run(sim, 2);
     const say = () => Object.entries(lines).map(([k, [x, y]]) => [k, ...both(w, sim, x, y, 0), ...both(w, sim, x, y, 1)]);
     expect(say()).toEqual([['nodes', true, true, true, true], ['depot', false, false, false, false], ['tower', true, true, true, true], ['unpowered', false, false, false, false]]);
+    // One end without power is enough.
     applyStatus(w, b, 'emp', 1, 10 * T);
-    expect(say().map(([, ...v]) => v.every(Boolean))).toEqual([false, false, false, false]);
+    expect(say().map(([, ...v]) => v)).toEqual(Array(4).fill(Array(4).fill(false)));
   });
 
   it('not the one from the Core, and not another faction\'s', () => {
@@ -110,8 +112,10 @@ describe('how far things reach', () => {
   });
 
   it('the Core\'s Build Area and that of a tower: a Conductor Tower\'s 20% farther while the Main Grid has all the power it needs', () => {
-    for (const [faction, def, pct] of [[VOLT, 'conductor_tower', 120], ['plunder', 'claim_flag', 100], [PLAIN, 'core_tower', 100]] as const) {
+    const wide = madeUp('wide', { traits: [{ id: 'wide', params: {}, mods: [{ of: ['role:core'], pct: { buildRadiusPct: 130 } }, { of: ['role:core_tower'], pct: { buildRadiusPct: 150 } }] }] });
+    for (const [faction, def, pct, tier] of [[VOLT, 'conductor_tower', 120, 1], [VOLT, 'conductor_tower', 120, 3], ['plunder', 'claim_flag', 100, 1], [PLAIN, 'core_tower', 100, 2], [wide, 'core_tower', 100, 1]] as const) {
       const sim = testSim({ factions: [faction, PLAIN] });
+      player(sim).coreTier = tier;
       const w = sim.world;
       const tower = wire(w, placeBuilt(w, def, 0, 60, 90));
       const says = () => {
@@ -127,6 +131,64 @@ describe('how far things reach', () => {
       for (const [i, r] of does().entries()) expect(short[i], def).toBeCloseTo(r, 2);
       expect(fed[1] / short[1], def).toBeCloseTo(pct / 100, 2);
     }
+  });
+});
+
+describe('what a surplus of power is worth (§15.5)', () => {
+  /** Grids with more and more left over, one after the other: too little, 10, 8, 68 and 188 PU/s. */
+  function* grids(sim: ReturnType<typeof testSim>) {
+    const w = sim.world;
+    yield 10;
+    wire(w, placeBuilt(w, 'barracks', 0, 70, 50));
+    yield 8;
+    const taps = [60, 64, 68].map((ty) => wire(w, placeBuilt(w, 'geothermal_tap', 0, 70, ty)));
+    yield 188;
+    for (const s of taps.slice(1)) s.on = false;
+    yield 68;
+    for (const s of taps) s.on = false;
+    for (let i = 0; i < 4; i++) wire(w, placeBuilt(w, 'silicon_smelter', 0, 80 + 4 * i, 60));
+    yield -8;
+  }
+
+  it('is paid as the simulation pays it, $15 a second at most, and nothing as long as batteries fill up', () => {
+    const sim = testSim({ factions: [VOLT, PLAIN] });
+    const w = sim.world;
+    const both = () => {
+      run(sim, 2);
+      const says = surplusPay(look(w))!;
+      const was = player(sim).cash;
+      run(sim, T);
+      expect(says.now).toBeCloseTo((player(sim).cash - was) / MILLI - 3, 1); // (the Core's $3 a second)
+      return Math.round(says.now * 10) / 10;
+    };
+    const got: number[] = [];
+    for (const spare of grids(sim)) {
+      got.push(both());
+      const { gen, demand } = look(w).view.you.power;
+      expect((gen - demand) / MILLI).toBe(spare);
+    }
+    expect(got).toEqual([1, 0.8, 15, 6.8, 0]);
+    expect(surplusPay(look(w))).toMatchObject({ max: 15, pu: 10 });
+    for (const s of w.structures.values()) s.on = true;
+    const b = wire(w, placeBuilt(w, 'large_battery', 0, 90, 70));
+    expect(both()).toBe(0);
+    b.batteryStored = structureDef('large_battery').batteryPU! * MILLI;
+    expect(both()).toBe(15);
+    expect(surplusPay(look(testSim({ factions: ['bulwark', PLAIN] }).world))).toBeNull();
+  });
+
+  it('gives a Thunder Walker\'s gun as much as in the simulation, and nobody else\'s anything', () => {
+    const sim = testSim({ factions: [VOLT, PLAIN] });
+    const w = sim.world;
+    const walker = unit(w, 'thunder_walker', 0);
+    const got: number[] = [];
+    for (const _ of grids(sim)) {
+      run(sim, 2);
+      got.push(surplusBoost(look(w), 'thunder_walker'));
+      expect(100 + got.at(-1)!).toBe(unitDamagePct(w, walker));
+    }
+    expect(got).toEqual([1, 0, 18, 6, 0]);
+    expect([surplusBoost(look(w), 'tesla_tank'), surplusBoost(look(w), 'core')]).toEqual([-1, -1]);
   });
 });
 

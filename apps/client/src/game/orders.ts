@@ -1,7 +1,9 @@
 // What a click on something means for the units that are selected (D-CLIENT-58): who gets into it (§11.9), who captures it
-// (§11.3), and why not. The controller gives its orders by these rules, and the taps of tablets and phones go by them too
-// (input/). The simulation decides (sim/systems/behavior.ts canBoard, canCaptureStructure); this says the same beforehand.
+// (§11.3), and why not; who mends it (§15.5). The controller gives its orders by these rules, and the taps of tablets and phones
+// go by them too (input/). The simulation decides (sim/systems/behavior.ts canBoard, canCaptureStructure, canMend); this says
+// the same beforehand.
 import { BEHAVIOR, SUB_PER_TILE, hasStructureDef, hasUnitDef, structureRole, unitDef } from '@fallpoint/shared';
+import { inClass } from '@fallpoint/shared/data/classes';
 import { sideOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { garrisonCap, type ActionWorld } from './actions';
 import type { Relation } from './client';
@@ -37,6 +39,18 @@ export function captureRefusal(w: OrderWorld, s: StructureView): string {
     return s.hp * 100 < s.maxHp * BEHAVIOR.captureBelowPct ? '' : `CAPTURE BELOW ${BEHAVIOR.captureBelowPct}% HP`;
   }
   return guarded(w, s) ? 'DEFEAT THE GUARDS FIRST' : '';
+}
+
+// ------------------------------------------------------------------------------------------ mending
+/** Is there something on `t` that `u` can mend (§15.5 Linesman)? */
+export function canMend(w: OrderWorld, u: UnitView, t: UnitView): boolean {
+  const on = hasUnitDef(u.def) ? unitDef(u.def).mends?.on : undefined;
+  return !!on && u.id !== t.id && t.hp < t.maxHp && friendly(w.relation(t.owner)) && hasUnitDef(t.def) && inClass('unit', unitDef(t.def), on);
+}
+
+/** Is it going there to mend it, or at it? */
+export function isMending(u: UnitView, t: UnitView): boolean {
+  return u.beam === t.id || (u.order === 'repair' && Math.abs(u.orderX - t.x) < SUB_PER_TILE && Math.abs(u.orderY - t.y) < SUB_PER_TILE);
 }
 
 // ------------------------------------------------------------------------------------------ getting in

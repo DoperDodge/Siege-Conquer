@@ -19,7 +19,7 @@ import { entitiesInRect } from './hittest';
 import type { AbilitySlot, Intent, IntentOf, IntentType } from './intents';
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_TACTICAL, effectiveScale } from './layout';
 import { medalTurn } from './medals';
-import { canGetIn, captureRefusal, capturers, isKindFor } from './orders';
+import { canGetIn, canMend, captureRefusal, capturers, isKindFor } from './orders';
 import { canRotate, lineOrigins, placementOrigin } from './placement';
 import { ALERT_TTL_MS, MARKER_TTL_MS, cameraAnchor, flightMode, lookOnly, mapStill, putAway, screenCentre, setSelection, pushAlert, type ClientState, type MarkerEntry } from './state';
 import { exileTarget, landingSpotOf } from './status';
@@ -1215,6 +1215,12 @@ export class GameController {
         if (sent(fit)) return;
       }
     }
+    // Linesmen mend a damaged vehicle (§15.5).
+    const menders = tu && !i.forceMove ? units.filter((u) => canMend(c, u, tu)) : [];
+    if (menders.length) {
+      c.send({ t: 'repair', units: menders.map((u) => u.id), target, queue });
+      if (sent(menders)) return;
+    }
     // Without a weapon among them they go there: the simulation gives nobody an order to attack who can't.
     const armed = units.some((u) => hasUnitDef(u.def) && unitDef(u.def).weapons.length > 0);
     if (target && hostile && armed && !i.forceMove && !(taken && rel === 'neutral')) {
@@ -1545,7 +1551,7 @@ export class GameController {
     if (slot === 'Q' || slot === 'E' || slot === 'T') return this.shipAbility(v, slot, at, i.target, hold);
     const units = this.selectedUnits();
     if (!units.length) {
-      for (const a of selectionActions(c, this.st.selection)) if (a.ability?.hotkeySlot === slot && !a.reason) c.intents.emit(a.intent);
+      for (const a of selectionActions(c, this.st.selection)) if (a.ability?.hotkeySlot === slot) c.intents.emit(a.intent);
       return;
     }
     // A button is for one ability, a key for everybody's.

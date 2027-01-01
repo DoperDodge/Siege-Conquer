@@ -118,6 +118,8 @@ export interface AbilityDef {
   on?: string[];
   /** EXT: enemies who look on don't notice that it has been used. */
   quiet?: boolean;
+  /** EXT: its picture on buttons, if not the one with the name of its id. */
+  icon?: string;
 }
 
 /** EXT: what a unit turns into that sets itself up (§11.6 Deploy). It can't move then; the ability `deploy` is its button. */

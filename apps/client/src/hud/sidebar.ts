@@ -13,6 +13,7 @@ import type { HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, type SidebarLayout } from './layout';
 import { powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtCredits, fmtRate, fmtShort, powerModel, tabItems, tickCounter, topMaterials, type CameoItem, type PowerModel } from './model';
+import { powerReadout } from './notes';
 import { INK, STYLE } from './panel';
 import { Radar } from './radar';
 import { Region, Z_BUTTON, Z_POPUP, Z_POPUP_BUTTON, type TooltipSpec } from './regions';
@@ -174,7 +175,7 @@ export class Sidebar {
       this.radar.online
         ? { title: 'RADAR', lines: [{ text: 'Click/drag: move camera. Alt+click: ping.', color: INK.dim }] }
         : { title: 'RADAR OFFLINE', lines: [{ text: 'Needs a Comms Array on a fully powered Grid.', color: INK.bad }] };
-    this.powerRegion = ctx.regions.add(new Region('power', { tooltip: () => this.powerTooltip() }));
+    this.powerRegion = ctx.regions.add(new Region('power', { tooltip: () => powerReadout(ctx.client) }));
     this.powerRegion.z = Z_BUTTON;
   }
 
@@ -377,21 +378,6 @@ export class Sidebar {
       const y = bottom - pm.demand * SEG;
       g.rect(r.x, y, r.w + 1, 1).fill(paletteRGB(P.white));
     }
-  }
-
-  private powerTooltip(): TooltipSpec {
-    const p = this.ctx.client.view?.you.power;
-    if (!p) return { title: 'POWER' };
-    const sat = Math.round(p.satisfaction / 10);
-    const pm = this.pm;
-    return {
-      title: `POWER ${sat}%`,
-      lines: [
-        { text: `GEN ${Math.round(p.gen / 1000)} PU/S`, color: INK.good },
-        { text: `USE ${Math.round(p.demand / 1000)} PU/S`, color: pm.state === 'ok' ? INK.text : pm.state === 'low' ? INK.warn : INK.bad },
-        ...(p.cap > 0 ? [{ text: `BATTERY ${Math.round(p.stored / 1000)}/${Math.round(p.cap / 1000)}`, color: INK.info }] : []),
-      ],
-    };
   }
 
   destroy(): void {

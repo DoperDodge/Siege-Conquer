@@ -25,6 +25,7 @@ import { defName, type HudCtx } from './context';
 import { TABS, clampScroll, maxScroll, phoneCashTap, phoneClockRect, phoneCommandRect, phoneCountAt, relicMenu, rowRects, type PhoneLayout, type Rect } from './layout';
 import { isPowerId, powerReady, spcPowers, type PowerItem } from '../game/powers';
 import { fmtInt, fmtRate, powerModel, powerSegments, tabItems, type CameoItem, type PowerModel } from './model';
+import { powerReadout } from './notes';
 import { INK, STYLE, Solid, drawPanel } from './panel';
 import { Radar } from './radar';
 import { Region, Z_BUTTON, Z_POPUP, Z_POPUP_BUTTON } from './regions';
@@ -197,7 +198,7 @@ export class PhoneHud {
 
     // ---- cash + power ----
     this.cashBg = new PanelBox(ctx.regions, 'cash', STYLE.readout, Z_BUTTON, { tap: () => ctx.emit({ t: 'Trade' }) });
-    this.powerBg = new PanelBox(ctx.regions, 'power', STYLE.panel);
+    this.powerBg = new PanelBox(ctx.regions, 'power', STYLE.panel, Z_BUTTON, { tooltip: () => powerReadout(ctx.client) });
     this.powerLabel.setText('PWR');
     v.addChild(this.cashBg.view, this.cash, this.rate, this.powerBg.view, this.powerLabel, this.powerBar);
 
@@ -558,7 +559,7 @@ export class PhoneHud {
     for (let i = 0; i < this.cardButtons.length; i++) this.cardButtons[i].setVisible(card);
     for (const a of does) {
       const b = this.cardDoes[ABILITY_KEYS.indexOf(a.key)];
-      b.setIcon(abilityIcon(a.def.id));
+      b.setIcon(abilityIcon(a.def.icon ?? a.def.id));
       showAbility(b, a, v, st.aim?.ability);
     }
     if (ua) {

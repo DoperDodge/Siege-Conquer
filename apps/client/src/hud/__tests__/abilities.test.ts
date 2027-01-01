@@ -628,9 +628,24 @@ describe('on a phone', () => {
     const star = abilityIcon('nobody has this');
     for (const d of allUnitDefs()) {
       if (d.id.startsWith('htest_')) continue;
-      const icons = d.abilities.map((a) => abilityIcon(a.id));
+      const icons = d.abilities.map((a) => abilityIcon(a.icon ?? a.id));
       expect(icons.map((t, i) => t !== star && icons.indexOf(t) === i), `${d.id}: ${d.abilities.map((a) => a.id)}`).toEqual(icons.map(() => true));
     }
+  });
+
+  it('one that grounds itself shows that on its button, not the castle of those who dig in (§15.5)', () => {
+    const [earth, castle, star] = ['ground_out', 'deploy', 'nobody has this'].map(abilityIcon);
+    expect(new Set([earth, castle, star]).size).toBe(3);
+    const icon = (s: Setup, name: string, ...defs: string[]) => {
+      squad(s, defs);
+      const { visible, texture } = button(s, name)['icon']!;
+      return visible ? texture : null;
+    };
+    expect(icon(upright(), 'card-Z', 'tesla_tank', 'rifleman') === earth).toBe(true);
+    expect(icon(upright(), 'card-Z', 'rampart_walker', 'rifleman') === castle).toBe(true);
+    // On a PC the button has the name on it where that fits, the picture where it doesn't.
+    expect(icon(setup(), 'ability-Z', 'tesla_tank', 'rifleman') === earth).toBe(true);
+    expect(icon(setup(), 'ability-Z', 'rampart_walker', 'rifleman')).toBe(null);
   });
 
   const upright = () => setup('phone', 1170, 1990, 3, 5);

@@ -1,7 +1,8 @@
 // Where the machines of the Voltwrights have power (§15.5 Electric Army), which lines between nodes hurt their enemies (Live
-// Wires), and how far nodes and the Build Area reach, worked out from the view. The rules are the simulation's (sim/fields.ts,
-// sim/wires.ts, sim/grid.ts, sim/buildarea.ts); which nodes have power on them the view says (SF.LIVE).
-import { CORE_RADIUS_TIER_MULT, PX_PER_TILE, SUB_PER_PX, factionStructureId, hasStructureDef, structureDef, unitDef, type FactionId, type StructureDef } from '@fallpoint/shared';
+// Wires), what a surplus is worth to them, and how far nodes and the Build Area reach, worked out from the view. The rules are the
+// simulation's (sim/fields.ts, sim/wires.ts, sim/factions/voltwrights.ts, sim/systems/combat.ts, sim/grid.ts, sim/buildarea.ts);
+// which nodes have power on them the view says (SF.LIVE).
+import { CORE_RADIUS_TIER_MULT, MILLI, PX_PER_TILE, SUB_PER_PX, clamp, factionStructureId, hasStructureDef, hasUnitDef, structureDef, unitDef, type FactionId, type StructureDef } from '@fallpoint/shared';
 import { SF, UF, type StructureView } from '@fallpoint/shared/net/index';
 import { dataStat, traitParams } from '@fallpoint/shared/sim/traits';
 import { worksOf, type AimWorld } from './aim';
@@ -16,6 +17,9 @@ export interface Field {
   y: number;
   r: number;
 }
+
+/** A battery with this much left (%) or less is running low. */
+export const LOW_BATTERY = 25;
 
 export const factionOf = (w: FieldWorld, owner: number): FactionId => w.info!.players[owner].faction;
 
@@ -62,6 +66,24 @@ export function showsFields(client: GameClient, st: ClientState): boolean {
   if (works && isNode(works.def)) return true;
   for (const id of st.selection) if ((client.units.get(id)?.charge ?? -1) >= 0) return true;
   return false;
+}
+
+/** What nobody on your Main Grid needs, PU/s; below 0 when there is too little. */
+const spare = (w: FieldWorld): number => (w.view!.you.power.gen - w.view!.you.power.demand) / MILLI;
+
+/** What you earn by selling your surplus at the moment, and at most ($/s); it has to fill the batteries first. Null if you can't sell any. */
+export function surplusPay(w: FieldWorld): { now: number; max: number; pu: number; filling: boolean } | null {
+  const q = traitParams(factionOf(w, w.me), 'sell_surplus') as { pu: number; max: number } | undefined;
+  if (!q) return null;
+  const { stored, cap } = w.view!.you.power;
+  const filling = stored < cap;
+  return { now: filling ? 0 : clamp(spare(w) / q.pu, 0, q.max), max: q.max, pu: q.pu, filling };
+}
+
+/** How much more damage your surplus gives a unit of that kind (a Thunder Walker), in %; −1 for one that gets nothing from it. */
+export function surplusBoost(w: FieldWorld, def: string): number {
+  const b = hasUnitDef(def) ? unitDef(def).surplusBoost : undefined;
+  return b ? clamp(Math.floor(spare(w) / b.perPU), 0, b.maxPct) : -1;
 }
 
 /** How far a building's own ability goes (a Capacitor Bank's Discharge), in tiles; 0 = it has none. */

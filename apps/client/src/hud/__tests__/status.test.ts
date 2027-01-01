@@ -1,10 +1,10 @@
 // The status strip and the Exile's arrow (D-CLIENT-33) in the real HUD, on every layout: what they say, where they sit,
 // what makes room for them, what a tap does; plus the radar's landing frame and the SPC tab light.
 import '@fallpoint/shared';
-import { EXILE, MATERIALS, SUB_PER_TILE, TICK_RATE } from '@fallpoint/shared';
+import { EXILE, MATERIALS, SUB_PER_TILE, TICK_RATE, unitDef } from '@fallpoint/shared';
 import { cameoKey } from '@fallpoint/shared/art/index';
 import { P, PALETTE_RGBA32, TRANSPARENT } from '@fallpoint/shared/data/palette';
-import { FOG_SHROUD, SF, UF, type OutpostView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
+import { FOG_SHROUD, SF, STATUS_BITS, UF, type OutpostView, type PowerView, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { getArt } from '../../assets/art';
 import { hudScaleFor } from '../../game/layout';
@@ -17,7 +17,7 @@ import { entitySpec } from '../popups';
 import { STATUS_ROW_H, arrowDir, arrowSpot, statusHeight } from '../status';
 import { FONT_METRICS, textWidth } from '../text';
 import { arrowImage } from '../textures';
-import { region, setup, struct, texts, unit, view } from './helpers';
+import { hold, region, setup, struct, texts, tip, unit, view } from './helpers';
 
 type Fx = ReturnType<typeof setup>;
 
@@ -741,6 +741,132 @@ describe('who is in a building or aboard (§11.9, D-CLIENT-58)', () => {
       return PALETTE_RGBA32.indexOf(radar['buf32'][Math.floor(31 / g.k) * g.tw + Math.floor(31 / g.k)]);
     };
     expect([ink(-1), ink(0), ink(1)]).toEqual([P.lavGrey, f.hud.ctx.rampOf(0).indices[3], f.hud.ctx.rampOf(1).indices[2]]);
+  });
+});
+
+describe('what a unit runs on (§15.5, D-CLIENT-65)', () => {
+  /** A unit of the Voltwrights is selected: the line in the panel, how it goes on beside the icons, and what its card says about it. */
+  function says(def: string, o: Partial<UnitView> = {}, power: Partial<PowerView> = {}, owner = 0, on: Parameters<typeof open> = ['desktop', 1280, 720, 1]) {
+    const f = open(...on);
+    const { players } = f.client.info!;
+    for (const p of players) p.faction = 'voltwrights';
+    players.push({ ...players[1], id: 2, name: 'Pal', team: 0 });
+    push(f, (v) => {
+      const { hp } = unitDef(def);
+      v.units.push({ ...unit(80, owner, def, 30, 30, UF.SELECTABLE), hp, maxHp: hp, ...o });
+      Object.assign(v.you.power, power);
+    });
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.frame();
+    const p = f.hud['desktop']!.selection;
+    const card = entitySpec(f.hud.ctx, f.client.units.get(80)!, true).lines!.filter((l) => /BATTERY|DAMAGE/.test(l.text) && l.text === l.text.toUpperCase());
+    return { f, p, line: p['info'].text, more: p['more'].text, card: card.map((l) => [l.text, l.color]) };
+  }
+
+  it('how full its battery is, and what it means when it is empty', () => {
+    const tank = (charge: number) => {
+      const { line, more, card } = says('tesla_tank', { charge });
+      return [line, more, ...card.flat()];
+    };
+    expect(tank(83)).toEqual(['HP 750/750  BATTERY 83%', '', 'BATTERY 83%: FILLS UP IN YOUR POWER FIELDS', INK.info]);
+    expect(tank(26)[3]).toBe(INK.info);
+    expect(tank(25)).toEqual(['HP 750/750  BATTERY 25%', '', 'BATTERY 25%: FILLS UP IN YOUR POWER FIELDS', INK.warn]);
+    expect(tank(0)).toEqual(['HP 750/750  BATTERY EMPTY', '', 'BATTERY EMPTY: 50% SLOWER TO MOVE AND FIRE UNTIL IT IS BACK IN A POWER FIELD', INK.bad]);
+    // One that has none, or of which nobody tells you.
+    expect(tank(-1)).toEqual(['HP 750/750', '']);
+    // An ally's, for somebody whose own units run on something else.
+    const { f } = says('tesla_tank', { charge: 0 }, {}, 2);
+    f.client.info!.players[0].faction = 'plunder';
+    expect(entitySpec(f.hud.ctx, f.client.units.get(80)!, true).lines!.map((l) => l.text).find((t) => t.startsWith('BATTERY'))).toContain(': 50% SLOWER');
+  });
+
+  it('the panel keeps up with it, and with the icons beside it', () => {
+    const { f, p } = says('thunder_walker', { charge: 83 }, { gen: 520_000, demand: 100_000 });
+    const walker = f.client.units.get(80)!;
+    const now = (o: Partial<UnitView>, gen = 520) => {
+      push(f, (v) => {
+        v.units.push({ ...walker, ...o });
+        v.you.power = { ...v.you.power, gen: gen * 1000, demand: 100_000 };
+      });
+      f.frame();
+      return [p['info'].text, p['more'].text];
+    };
+    expect(now({ charge: 82 })).toEqual(['HP 3,200/3,200  BATTERY 82%', '+42% DAMAGE']);
+    expect(now({ charge: 82 }, 300)).toEqual(['HP 3,200/3,200  BATTERY 82%', '+20% DAMAGE']);
+    const at = () => texts(f).find((t) => t.text === '+20% DAMAGE')!.r;
+    const was = at();
+    now({ charge: 82, status: 1 << STATUS_BITS.indexOf('overcharged') }, 300);
+    expect(at().x).toBeGreaterThanOrEqual(was.x + 9);
+    // As many as there is room for: then what there is to say is cut, and doesn't run out of the panel.
+    now({ charge: 82, rank: 3, status: (1 << STATUS_BITS.length) - 1, flags: walker.flags | UF.DEPLOYED }, 300);
+    const more = texts(f).find((t) => t.text === p['more'].text)!.r;
+    const panel = region(f, 'selection');
+    expect(more.x).toBeGreaterThan(was.x + 80);
+    expect(more.x + more.w).toBeLessThanOrEqual(panel.x + panel.w - 3);
+  });
+
+  it('how much harder a Thunder Walker hits because of your surplus', () => {
+    const at = (gen: number, demand: number, owner = 0) => {
+      const { line, more, card } = says('thunder_walker', { charge: 100 }, { gen: gen * 1000, demand: demand * 1000 }, owner);
+      return [line, more, ...card.slice(1).flat()];
+    };
+    const about = 'DAMAGE: 1% FOR EVERY 10 PU/S OF SURPLUS POWER, 60% AT MOST';
+    expect(at(520, 100)).toEqual(['HP 3,200/3,200  BATTERY 100%', '+42% DAMAGE', `+42% ${about}`, INK.good]);
+    expect(at(100, 100).slice(1)).toEqual(['+0% DAMAGE', `+0% ${about}`, INK.dim]);
+    expect(at(2000, 100)[1]).toBe('+60% DAMAGE');
+    // How much power an ally has you aren't told.
+    expect(at(520, 100, 2).slice(1)).toEqual(['']);
+  });
+
+  it('what doesn\'t fit beside it goes on in the row of the icons, clear of them and of the buttons', () => {
+    for (const on of [['desktop', 1280, 720, 1], ['tablet', 1180, 820, 2]] as Parameters<typeof open>[]) {
+      const { f, p } = says('tesla_tank', { charge: 100, flags: UF.OWN | UF.SELECTABLE | UF.DEPLOYED, rank: 2, status: 1 << STATUS_BITS.indexOf('overcharged') }, {}, 0, on);
+      expect([p['info'].text, p['more'].text]).toEqual(['HP 750/750  BATTERY 100%', 'DEPLOYED']);
+      const [line, more] = ['HP 750/750  BATTERY 100%', 'DEPLOYED'].map((t) => texts(f).find((x) => x.text === t)!.r);
+      const icons = p['status'].view;
+      expect([more.y > line.y + line.h, more.x >= icons.x + 2 * 9, more.x < icons.x + 2 * 9 + 8], on[0]).toEqual([true, true, true]);
+      for (const name of ['stance-aggressive', 'ability-Z', 'order-stop']) expect(overlaps(more, region(f, name)), `${on[0]} ${name}`).toBe(false);
+    }
+    // The next one has nothing more to say.
+    const { f, p } = says('tesla_tank', { charge: 100, flags: UF.OWN | UF.SELECTABLE | UF.DEPLOYED });
+    f.client.intents.emit({ t: 'Select', id: 2 });
+    f.frame();
+    expect(p['more'].text).toBe('');
+    // Nor has a group.
+    f.client.intents.emit({ t: 'Select', id: 80 });
+    f.frame();
+    expect(texts(f).map((t) => t.text)).toContain('DEPLOYED');
+    f.client.intents.emit({ t: 'Select', id: 2, add: true });
+    f.frame();
+    expect(texts(f).map((t) => t.text)).not.toContain('DEPLOYED');
+  });
+});
+
+describe('the power readout', () => {
+  /** What it says when it is read, as that faction, with this much power on the Main Grid (PU/s, PU). */
+  const reads = (layout: Layout, w: number, h: number, dpr: number, faction: 'voltwrights' | 'plunder', gen: number, demand: number, stored = 0, cap = 0) => {
+    const f = open(layout, w, h, dpr);
+    f.client.info!.players[0].faction = faction;
+    push(f, (v) => void (v.you.power = { gen: gen * 1000, demand: demand * 1000, stored: stored * 1000, cap: cap * 1000, satisfaction: Math.min(1000, Math.floor((1000 * gen) / demand)) }));
+    return { f, says: tip(f, 'power') };
+  };
+  const pc = (...a: Parameters<typeof reads> extends [Layout, number, number, number, ...infer R] ? R : never) => reads('desktop', 1280, 720, 1, ...a).says;
+
+  it('says what is made, used and stored; the Voltwrights\' what the rest brings in (§15.5)', () => {
+    expect(pc('plunder', 100, 40)).toEqual(['POWER 100%', 'GEN 100 PU/S', 'USE 40 PU/S']);
+    expect(pc('plunder', 30, 40, 200, 1000)).toEqual(['POWER 75%', 'GEN 30 PU/S', 'USE 40 PU/S', 'BATTERY 200/1000']);
+    expect(pc('voltwrights', 100, 32)).toEqual(['POWER 100%', 'GEN 100 PU/S', 'USE 32 PU/S', 'SURPLUS SOLD: $6.8/S ($15 AT MOST)']);
+    expect(pc('voltwrights', 400, 100)[3]).toBe('SURPLUS SOLD: $15/S ($15 AT MOST)');
+    expect(pc('voltwrights', 83.37, 0.5)[3]).toBe('SURPLUS SOLD: $8.3/S ($15 AT MOST)');
+    expect(pc('voltwrights', 100, 32, 200, 1000).slice(3)).toEqual(['BATTERY 200/1000', 'SURPLUS SOLD: ONCE THE BATTERIES ARE FULL']);
+    expect(pc('voltwrights', 30, 40)[3]).toBe('SURPLUS SOLD: $0/S ($15 AT MOST)');
+  });
+
+  it('can be read on a phone, too: hold a finger on it', () => {
+    const { f, says } = reads('phone', 1170, 1992, 3, 'voltwrights', 100, 32);
+    expect(says).toHaveLength(4);
+    hold(f, 'power');
+    expect(texts(f).map((t) => t.text)).toEqual(expect.arrayContaining(['GEN 100 PU/S']));
   });
 });
 

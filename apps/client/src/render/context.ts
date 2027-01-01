@@ -81,6 +81,8 @@ export interface SetUpArt {
   boxes: readonly (readonly Rect[])[];
   /** How high above the ground its extra guns stand, px. */
   gunZ: number;
+  /** It is a coil then, without a turret: how high the ball is that its lightning comes from, px (0 = it isn't). */
+  fireZ: number;
 }
 
 export interface StructArt {
@@ -89,6 +91,8 @@ export interface StructArt {
   /** Sprite rows above the footprint per rotation (§19.2: up to 8 px top overhang). */
   overhang: number[];
   barrel: string | null;
+  /** How far above the middle of its footprint the ball of a coil is that its lightning comes from, px (0 = it isn't one). */
+  fireZ: number;
   fps: number;
   anims: Readonly<Record<string, number>>;
   /** Footprint width of the rotation-0 sheet (tiles), to recognise transposed ghosts. */
@@ -126,6 +130,9 @@ function sheetBounds(sheet: SpriteSheet): Rect {
   return { x0: rx0, y0: y0 - ay, x1: rx1, y1: y1 + 1 - ay };
 }
 
+/** A number that the picture brings along; 0 if it doesn't. */
+const num = (sheet: SpriteSheet, key: string): number => (typeof sheet.meta?.[key] === 'number' ? sheet.meta[key] : 0);
+
 function setUpArt(key: string, sheet: SpriteSheet | undefined): SetUpArt | null {
   if (!sheet) return null;
   const steps = sheet.anims.setup ?? 0;
@@ -136,7 +143,7 @@ function setUpArt(key: string, sheet: SpriteSheet | undefined): SetUpArt | null 
     return { x0: flip ? -x1 : x0, y0: b.y0 - sheet.anchor.y, x1: flip ? -x0 : x1, y1: b.y1 - sheet.anchor.y };
   };
   const boxes = Array.from({ length: steps + 1 }, (_, i) => Array.from({ length: 16 }, (_, facing) => (i < steps ? box('setup', i, facing) : box('idle', 0, facing))));
-  return { key, steps, boxes, gunZ: typeof sheet.meta?.gunZ === 'number' ? sheet.meta.gunZ : 0 };
+  return { key, steps, boxes, gunZ: num(sheet, 'gunZ'), fireZ: num(sheet, 'fireZ') };
 }
 
 export class ArtKeys {
@@ -191,8 +198,7 @@ export class ArtKeys {
       });
       const overhang = keys.map((k) => this.lib.sheet(k)?.anchor.y ?? 0);
       const barrel = structureBarrelKey(defId);
-      const fw = sheet.meta?.footprintW;
-      a = { keys, overhang, barrel: this.lib.has(barrel) ? barrel : null, fps: sheet.fps, anims: sheet.anims, footprintW: typeof fw === 'number' ? fw : 0 };
+      a = { keys, overhang, barrel: this.lib.has(barrel) ? barrel : null, fireZ: num(sheet, 'fireZ'), fps: sheet.fps, anims: sheet.anims, footprintW: num(sheet, 'footprintW') };
     }
     this.structs.set(defId, a);
     return a;

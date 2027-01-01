@@ -110,6 +110,7 @@ const ICONS: Record<string, { t: string; a: number; b?: number }> = {
   heist: { t: '..aaaa..|...bb...|..aaaa..|.aabbaa.|aabaaaaa|aaabbaaa|aaaaabaa|.aabbaa.', a: P.sand, b: P.ink },
   grapple: { t: '..aaaa..|..a..a..|...aa...|...aa...|a..aa..a|aa.aa.aa|.aaaaaa.|..aaaa..', a: P.mist },
   deploy: { t: 'aa.aa.aa|aaaaaaaa|.aaaaaa.|..abba..|..abba..|..aaaa..|.aaaaaa.|aaaaaaaa', a: P.mist, b: P.slate },
+  ground_out: { t: '..bbbb..|..bbbb..|...aa...|aaaaaaaa|........|.aaaaaa.|........|...aa...', a: P.yellow, b: P.foam },
   field_wall: { t: '........|aaabaaaa|aaabaaaa|bbbbbbbb|abaaaaba|abaaaaba|bbbbbbbb|aaabaaaa', a: P.orange, b: P.ink },
   field_traps: { t: 'a......a|aa....aa|.aabbaa.|..abba..|..abba..|.aabbaa.|aa.bb.aa|a..bb..a', a: P.mist, b: P.steel },
   field_mine: { t: '........|........|...bb...|.aabbaa.|aaaaaaaa|abaabaab|aaaaaaaa|.aaaaaa.', a: P.steel, b: P.brightRed },
@@ -140,7 +141,7 @@ export function hudIcon(name: HudIcon): Texture {
   return cached(`icon:${name}`, () => parseIcon(ICONS[name]));
 }
 
-/** The icon of an ability or a piece of contraband (a Flare's is the ship's); one star for all that have none of their own. */
+/** The icon with the name of an ability (its `icon`, else its id) or a piece of contraband (a Flare's is the ship's); one star for all that have none. */
 export function abilityIcon(id: string): Texture {
   return id in ICONS ? hudIcon(id) : (sharedIcon(id) ?? hudIcon('ability'));
 }

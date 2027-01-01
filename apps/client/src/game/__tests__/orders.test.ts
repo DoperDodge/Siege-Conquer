@@ -1,10 +1,11 @@
-// What a click on something means for the units that are selected (§11.3, §11.9, D-CLIENT-58): Engineers capture, infantry
-// mans buildings and rides along. The rules are checked against the simulation itself, the orders as the controller gives them.
+// What a click on something means for the units that are selected (§11.3, §11.9, §15.5, D-CLIENT-58): Engineers capture, infantry
+// mans buildings and rides along, Linesmen mend. The rules are checked against the simulation itself, the orders as the
+// controller gives them.
 import '@fallpoint/shared';
-import { SUB_PER_TILE, allStructureDefs, registerFaction, unitDef } from '@fallpoint/shared';
+import { SUB_PER_TILE, allStructureDefs, allUnitDefs, registerFaction, unitDef } from '@fallpoint/shared';
 import { reskin } from '@fallpoint/shared/data/structures';
 import { SF, UF, buildView, createViewerState, type StructureView, type UnitView, type ViewSnapshot } from '@fallpoint/shared/net/index';
-import { canBoard, canCaptureStructure } from '@fallpoint/shared/sim/systems/behavior';
+import { canBoard, canCaptureStructure, canMend as mends } from '@fallpoint/shared/sim/systems/behavior';
 import type { Structure, StructureState, Unit } from '@fallpoint/shared/sim/types';
 import { addStructure, spawnUnit } from '@fallpoint/shared/sim/world';
 import { PLAIN, benchCommander, placeUnit, see, testSim, weaponsFree } from '@fallpoint/shared/sim/__tests__/helpers';
@@ -12,12 +13,14 @@ import { describe, expect, it } from 'vitest';
 import { CORE, ENEMY_BARRACKS, HARVESTER, RIFLE_A, RIFLE_B, setup } from '../../input/__tests__/helpers';
 import { alertText } from '../../hud/model';
 import type { IntentOf } from '../intents';
-import { captureRefusal, canGetIn, type OrderWorld } from '../orders';
+import { captureRefusal, canGetIn, canMend, type OrderWorld } from '../orders';
 
 const [ENGINEER, TANK, BUGGY, SKYLIFTER] = [10, 11, 12, 13];
 const ALLY = 2;
 // A Superweapon of a faction's own, as each will have one (§13.9).
 registerFaction({ faction: 'bulwark', structures: [reskin('superweapon', { id: 'test_dome', faction: 'bulwark', name: 'Dome' })] });
+// A vehicle that mends vehicles, but not itself.
+registerFaction({ faction: 'bulwark', units: [{ ...unitDef('gun_buggy'), id: 'test_mender', faction: 'bulwark', mends: unitDef('linesman').mends }] });
 
 /** The input fixture's match with an ally in it, an Engineer, a tank, a Gun Buggy and a Skylifter of yours, and whatever else. */
 function field(edit: (v: ViewSnapshot) => void = () => {}) {
@@ -256,6 +259,58 @@ describe('getting into things (§11.9)', () => {
     }
     expect(yes).toBeGreaterThan(20);
     expect(canGetIn(c, c.units.get(who[0].id)!, who[0].id)).toBe(false);
+  });
+
+  it('Linesmen mend a damaged vehicle of their side; the others come along (§15.5)', () => {
+    const [MAN, HURT, WHOLE, GUNSHIP] = [30, 31, 32, 33];
+    const f = field((v) => v.units.push(
+      f0.unit(MAN, 'linesman'), f0.unit(HURT, 'battle_tank', { hp: 300, maxHp: 750 }), f0.unit(WHOLE, 'battle_tank'),
+      f0.unit(GUNSHIP, 'gunship', { hp: 100, maxHp: 600, flags: UF.OWN | UF.SELECTABLE | UF.AIR }),
+    ));
+    expect(f.click([MAN], HURT)).toEqual([['repair', MAN]]);
+    expect(f.transport.sent[0]).toEqual({ t: 'repair', units: [MAN], target: HURT, queue: false });
+    expect(f.click([MAN, RIFLE_A, TANK], HURT)).toEqual([['repair', MAN], ['move', RIFLE_A, TANK]]);
+    // The one that is to be mended stays where it is.
+    expect(f.click([MAN, HURT], HURT)).toEqual([['repair', MAN]]);
+    f.click([MAN, RIFLE_A], HURT, { queue: true });
+    expect(f.transport.sent.map((c) => 'queue' in c && c.queue)).toEqual([true, true]);
+    // Nothing to mend, nothing they can mend, nobody who can, or sent there on purpose.
+    for (const [ids, target, more] of [[[MAN], WHOLE, {}], [[MAN], GUNSHIP, {}], [[RIFLE_A], HURT, {}], [[MAN], HURT, { forceMove: true }]] as const) {
+      expect(f.click([...ids], target, more)).toEqual([['move', ...ids]]);
+    }
+    // An ally's as well.
+    const g = field((v) => v.units.push(f0.unit(MAN, 'linesman'), f0.unit(HURT, 'battle_tank', { owner: ALLY, hp: 300, maxHp: 750, flags: UF.ALLY })));
+    expect(g.click([MAN], HURT)).toEqual([['repair', MAN]]);
+  });
+
+  it('by the same rules as the simulation, for every kind of unit', () => {
+    const sim = testSim({ factions: ['voltwrights', 'plunder', PLAIN] });
+    const w = sim.world;
+    weaponsFree(w);
+    w.players[2].team = 0;
+    const men = ['linesman', 'rifleman', 'test_mender'].map((def, i) => {
+      const u = spawnUnit(w, def, 0, 0, 0);
+      placeUnit(u, 118, 118 + i);
+      return u;
+    });
+    const all = allUnitDefs().flatMap((d, i) => [0, 1, 2].flatMap((owner) => [0, 1].map((whole) => {
+      const u = spawnUnit(w, d.id, owner, 0, 0);
+      placeUnit(u, 100 + (i % 30), 112 + 2 * owner + whole);
+      if (!whole) u.hp = Math.floor(u.maxHp / 2);
+      return u;
+    })));
+    see(w);
+    const c = world(buildView(w, 0, createViewerState(w, 0)), [0, 1, 0]);
+    let yes = 0;
+    for (const t of all) {
+      if (!c.units.has(t.id)) continue;
+      const can = men.map((u) => canMend(c, c.units.get(u.id)!, c.units.get(t.id)!));
+      expect(can, `${t.def} of ${t.owner}, ${t.hp}/${t.maxHp}`).toEqual(men.map((u) => t.hp < t.maxHp && mends(w, u, t)));
+      if (can[0]) yes++;
+    }
+    expect(yes).toBeGreaterThan(20);
+    const self = { ...c.units.get(men[2].id)!, hp: 1 };
+    expect([canMend(c, self, self), canMend(c, self, { ...self, id: 999 })]).toEqual([false, true]);
   });
 
   it('units without a weapon go there: an order to attack would mean nothing to them', () => {

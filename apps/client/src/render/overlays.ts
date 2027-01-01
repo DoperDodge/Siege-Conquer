@@ -1,19 +1,24 @@
 // World overlays (§21.7 step 7), drawn into the native target AFTER the fog pass so they stay readable over fogged
 // ground, still on whole native pixels and in palette colors only (§19.1). Bottom to top:
 //  1. Grid & Build Area overlay (§8.5 item 9, §9.1; O key, also while placing a structure): Severed tiles hatched,
-//     the Build Area edge from the server's buildable bitset, Core / Core Tower build rings; with O also Power Node
-//     coverage rings, isolated structures blinking amber and unpowered ones blinking red.
+//     the Build Area edge from the server's buildable bitset, Core / Core Tower build rings; with O also the rings of
+//     Power Nodes without power, isolated structures blinking amber and unpowered ones blinking red. The power fields'
+//     common edge, lights running along it: with O, while putting up a node, for whoever runs on a battery (D-CLIENT-62).
 //  2. Grid links (§8.5 item 8): 1-px laser lines between linked structures; on your Main Grid, palette-cycling
-//     flow pixels travel toward your Core. Where your Mass Drivers fire: dashes that run from sender to catcher, with
-//     the Grid overlay on, for the driver selected or pointed at, and while one is being placed (§8.5.7).
+//     flow pixels travel toward your Core. Live wires (§15.5) crackle, anybody's. Where your Mass Drivers fire: dashes
+//     that run from sender to catcher, with the Grid overlay on, for the driver selected or pointed at, and while one is
+//     being placed (§8.5.7).
 //  3. Plans (dashed footprints) and, drawn like them, the rows your Sappers are on their way to put up (D-CLIENT-56);
 //     placement preview (§9.1: dithered structure + footprint tiles white = OK, red = blocked, yellow = valid but
-//     off-Grid), turret range / tower ring of the previewed def, and the phone's pending plan ghosts (§17.4).
-//  4. Weapon range rings (dotted) for the selection when the ranges overlay is on, and for the hovered entity.
+//     off-Grid), how far the previewed def will reach (turret, tower, node, shield …), and the phone's pending plan
+//     ghosts (§17.4).
+//  4. Weapon range rings (dotted) for the selection when the ranges overlay is on, and for the hovered entity; how far a
+//     building's own ability goes (Discharge).
 //  5. Rally lines + flags of selected own producers.
 //  6. Selection brackets (relation colors) and 1-px health bars only when selected, hovered or damaged (§19.3);
 //     construction shows a progress bar instead. Over the bar of a building or a transport, when it is selected or
-//     hovered: a pip for everybody it has room for, filled for each who is in it (§11.9, D-CLIENT-58).
+//     hovered: a pip for everybody it has room for, filled for each who is in it (§11.9, D-CLIENT-58). Also over it, for
+//     units that run on one: a battery (§15.5, D-CLIENT-65), when selected, hovered or running low.
 //  7. Move / attack markers (instant feedback, §21.7), pings (local and Locator), the box-select rectangle.
 import { MASS_DRIVER, PX_PER_TILE, SUB_PER_PX, hasStructureDef, hasUnitDef, structureDef, unitDef } from '@fallpoint/shared';
 import { BARRIER_BEAM, barrierBeamFrame } from '@fallpoint/shared/art/index';
@@ -24,7 +29,7 @@ import { indexedTexture } from '../assets/art';
 import { rowsToCome } from '../game/aim';
 import { fencePreview } from '../game/barriers';
 import { cutOff, isDriverDef, shownDriverLines } from '../game/drivers';
-import { abilityTiles, buildRadius, factionOf, liveWire, nodeTiles, powerFields, showsFields } from '../game/fields';
+import { LOW_BATTERY, abilityTiles, buildRadius, factionOf, liveWire, nodeTiles, powerFields, showsFields } from '../game/fields';
 import { holds } from '../game/orders';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
@@ -105,6 +110,9 @@ export function bracketColor(relation: string, selected: boolean): number {
       return selected ? P.yellow : P.amber;
   }
 }
+
+/** An empty battery blinks: so long in red, as long in ink (ms). */
+const BLINK_MS = 400;
 
 /** Lights on the edge of a power field are this far apart (px). */
 const FIELD_LIGHT = 24;
@@ -280,11 +288,23 @@ export class OverlayLayer {
     this.rect(x, y + 1, fill, 1, color);
   }
 
-  /** A row of pips on top of the bar (sharing its frame), `used` of them filled. */
-  private pips(m: Mark, used: number, cap: number): void {
+  /** A battery on top of the bar (sharing its frame), `left` % full: amber when that isn't much; an empty one blinks. */
+  private battery(m: Mark, w: number, left: number): void {
+    const x = Math.round(m.cx - w / 2);
+    const y = Math.round(m.y0) - 6;
+    const on = this.ctx!.st.settings.reduceFlashing || Math.floor(this.ctx!.now / BLINK_MS) % 2 === 0;
+    const frame = left === 0 && on ? P.brightRed : P.ink;
+    this.rect(x - 1, y, w + 2, 3, frame);
+    this.rect(x + w + 1, y + 1, 1, 1, frame);
+    if (left === 0) this.rect(x, y + 1, w, 1, P.ink);
+    this.rect(x, y + 1, healthFill(left, 100, w), 1, left > LOW_BATTERY ? P.sky : P.amber);
+  }
+
+  /** A row of pips on top of the bars (sharing the upper one's frame), `used` of them filled. */
+  private pips(m: Mark, used: number, cap: number, up: number): void {
     const w = cap * 3 + 1;
     const x = Math.round(m.cx - w / 2);
-    const y = Math.round(m.y0) - 7;
+    const y = Math.round(m.y0) - 7 - up;
     this.rect(x, y, w, 4, P.ink);
     for (let i = 0; i < cap; i++) this.rect(x + 1 + i * 3, y + 1, 2, 2, i < used ? P.white : P.slate);
   }
@@ -578,11 +598,15 @@ export class OverlayLayer {
         this.bar(m, w, Math.max(0, Math.min(w, Math.round((building / 1000) * w))), P.sky);
         continue;
       }
-      if (!(sel || hov || (m.hp > 0 && m.hp < m.maxHp))) continue;
       const w = m.structure ? Math.max(6, Math.min(48, m.x1 - m.x0 - 4)) : Math.max(6, Math.min(16, m.x1 - m.x0));
-      const men = sel || hov ? holds(client, m.id) : null;
-      if (men) this.pips(m, men.used, men.cap);
-      this.bar(m, w, healthFill(m.hp, m.maxHp, w), healthColor(m.hp, m.maxHp));
+      const charge = m.structure ? -1 : (client.units.get(m.id)?.charge ?? -1);
+      const battery = charge >= 0 && (sel || hov || charge <= LOW_BATTERY);
+      if (sel || hov || (m.hp > 0 && m.hp < m.maxHp)) {
+        const men = sel || hov ? holds(client, m.id) : null;
+        if (men) this.pips(m, men.used, men.cap, battery ? 2 : 0);
+        this.bar(m, w, healthFill(m.hp, m.maxHp, w), healthColor(m.hp, m.maxHp));
+      }
+      if (battery) this.battery(m, w, charge);
     }
   }
 

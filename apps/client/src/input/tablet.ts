@@ -13,7 +13,7 @@
 // Pinch, two-finger tap and the joystick live in touch.ts; placement gestures in scheme.ts.
 // Command-card targeting modes (A-Move, Force Fire, Guard, Patrol) take the next tap as the target.
 // Orders and rally points go through your own ship, which follows the camera; with nothing selected a tap picks it.
-import { hasProducerSelection, hasUnitSelection, isOwnProducer, isOwnUnit, isTargetingMode, pickAt, relationOf, shiftHeld, takesSelected, targetAt, type Mods } from './context';
+import { hasProducerSelection, hasUnitSelection, isForSelected, isOwnProducer, isOwnUnit, isTargetingMode, pickAt, relationOf, shiftHeld, targetAt, type Mods } from './context';
 import { TouchScheme } from './scheme';
 
 export class TabletScheme extends TouchScheme {
@@ -35,7 +35,7 @@ export class TabletScheme extends TouchScheme {
     const own = id !== 0 && relationOf(client, id) === 'own';
     if (own) {
       if (count === 2 && isOwnUnit(client, id)) return emit({ t: 'SelectType', id, scope: 'screen', add: shift });
-      if (!shift && takesSelected(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue: false });
+      if (!shift && isForSelected(client, id)) return emit({ t: 'Command', x: wx, y: wy, target: id, queue: false });
       return emit({ t: 'Select', id, add: shift });
     }
     if (hasUnitSelection(client)) return emit({ t: 'Command', x: wx, y: wy, target: id || undefined, queue: shift });

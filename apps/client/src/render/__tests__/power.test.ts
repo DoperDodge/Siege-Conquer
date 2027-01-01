@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import type { PlacementState } from '../../game/state';
 import { CORE, RIFLE_A } from '../../input/__tests__/helpers';
 import { EntityLayers } from '../entities';
-import { OverlayLayer } from '../overlays';
+import { OverlayLayer, wireArcs } from '../overlays';
 import { artFor, paint, renderSetup, structOf } from './helpers';
 
 const lib = artFor(['core', 'power_node', 'conductor_tower', 'capacitor_bank', 'coil_rover', 'rifleman', 'barracks'], true);
@@ -73,13 +73,15 @@ describe('power fields', () => {
   };
   const EDGE = [P.sky, P.foam];
 
-  it('have one line around all of them, for whoever runs on a battery', () => {
-    const p = open(two, { select: [ROVER] }).frame();
-    const r = 11.2 * T;
-    const y = Math.round(30.5 * T);
-    for (const x of [30.5 * T - r, 38.5 * T + r]) expect(p.within(Math.round(x) - 1, y - 3, Math.round(x) + 1, y + 3, EDGE)).toBeGreaterThan(4);
-    // Nothing between the two, where each would end by itself.
-    for (const x of [30.5 * T + r, 38.5 * T - r]) expect(p.within(Math.round(x) - 2, y - 20, Math.round(x) + 2, y + 20, EDGE)).toBe(0);
+  it('have one line around all of them, for whoever runs on a battery and with the Grid overlay', () => {
+    for (const how of [{ select: [ROVER] }, { grid: true }]) {
+      const p = open(two, how).frame();
+      const r = 11.2 * T;
+      const y = Math.round(30.5 * T);
+      for (const x of [30.5 * T - r, 38.5 * T + r]) expect(p.within(Math.round(x) - 1, y - 3, Math.round(x) + 1, y + 3, EDGE)).toBeGreaterThan(4);
+      // Nothing between the two, where each would end by itself.
+      for (const x of [30.5 * T + r, 38.5 * T - r]) expect(p.within(Math.round(x) - 2, y - 20, Math.round(x) + 2, y + 20, EDGE)).toBe(0);
+    }
   });
 
   it('nobody else is shown them', () => {
@@ -185,6 +187,17 @@ describe('live wires', () => {
     expect(wire({ flags: 0 }).flat()).toEqual([]);
     expect(wire({ b: 'core' }).flat()).toEqual([]);
     expect(wire({ b: 'barracks' }).flat()).toEqual([]);
+  });
+
+  it('their arcs keep off both ends, and a very short wire has none', () => {
+    const along = (len: number) => {
+      const at: number[] = [];
+      for (let slot = 0; slot < 300; slot++) wireArcs(0, 0, 0, len, slot, (_x, y0, _y, y1) => at.push(y0, y1));
+      return at;
+    };
+    const at = along(90);
+    expect([Math.min(...at) >= 4, Math.min(...at) < 6, Math.max(...at) <= 86, Math.max(...at) > 82]).toEqual([true, true, true, true]);
+    expect([along(20).length > 0, along(13).length]).toEqual([true, 0]);
   });
 
   it('they change twice a second at most with "Reduce flashing"', () => {

@@ -13,7 +13,7 @@ import { fitWords, pickPlan } from '../actions';
 import { CameoCell, buildableTooltip, type CameoGrid } from '../cameos';
 import { emptyCameo, type CameoModel } from '../model';
 import { INK } from '../panel';
-import { fitSegments, textWidth } from '../text';
+import { fitSegments, flowSegments, textWidth } from '../text';
 import { STATUS_CHIPS } from '../textures';
 import { HudImpl } from '../index';
 import { CAMEO_W, TABS, overlaps, relicMenu, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
@@ -668,6 +668,16 @@ describe('a line in several colours', () => {
     expect(cut[0]).toEqual(line[0]);
     expect(cut[1].text).toMatch(/^ {2}LOW.*\.$/);
   });
+
+  it('or goes on in a second one, with whole pieces', () => {
+    expect(flowSegments(line, 1000)).toEqual([line, []]);
+    const w = textWidth('HP 900/900  LOW POWER');
+    expect(flowSegments(line, w)).toEqual([line.slice(0, 2), [{ text: 'STALLED', color: 3 }]]);
+    expect(flowSegments(line, w - 1)).toEqual([line.slice(0, 1), [{ text: 'LOW POWER', color: 12 }, line[2]]]);
+    // What is too long by itself is cut where it stands.
+    expect(flowSegments(line, 30)[0]).toEqual(fitSegments(line.slice(0, 1), 30));
+    expect(flowSegments(line, 30)[1]).toHaveLength(2);
+  });
 });
 
 describe('structure card text and layout (D-CLIENT-31)', () => {
@@ -887,6 +897,8 @@ describe('selection actions in the HUD (D-CLIENT-30)', () => {
     expect(fired(f)).toEqual([{ t: 'struct_ability', id: 80 }]);
     push(f, bank(400, 900));
     expect(reads()).toEqual(['400 PU', 'DISCHARGE: READY IN 0:45', false, 8]);
+    const over = b.view.children; // the wipe lies under the text
+    expect([b['wipe']!, b['label']!, b['hot']!].map((x) => over.indexOf(x)).every((n, i, all) => n >= 0 && (!i || n > all[0]))).toBe(true);
     f.click(b.rect);
     expect(fired(f)).toHaveLength(1);
     push(f, bank(4900));

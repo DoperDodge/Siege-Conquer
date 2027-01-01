@@ -12,7 +12,7 @@ import type { Hud, Renderer } from '../game/contracts';
 import { pickEntityAt } from '../game/hittest';
 import type { Intent } from '../game/intents';
 import { blipScale, effectiveScale } from '../game/layout';
-import { canGetIn } from '../game/orders';
+import { canGetIn, canMend, isMending } from '../game/orders';
 import { mapStill, type ClientState, type InputMode } from '../game/state';
 
 export type PointerKind = 'mouse' | 'touch' | 'pen';
@@ -157,15 +157,17 @@ export function hasUnitSelection(client: GameClient): boolean {
   return false;
 }
 
-/** A tap on this sends somebody who is selected into it, a transport or a building with room (§11.9). */
-export function takesSelected(client: GameClient, id: number): boolean {
+/**
+ * A tap on something of yours is an order for those who are selected: somebody gets into it, a transport or a building with room
+ * (§11.9); or it is damaged and they mend it, Linesmen and nobody else, unless that is being done already (§15.5).
+ */
+export function isForSelected(client: GameClient, id: number): boolean {
   const { selection } = client.state;
   if (selection.has(id)) return false;
-  for (const s of selection) {
-    const u = client.units.get(s);
-    if (u && u.flags & UF.SELECTABLE && canGetIn(client, u, id)) return true;
-  }
-  return false;
+  const units = [...selection].flatMap((s) => client.units.get(s) ?? []).filter((u) => u.flags & UF.SELECTABLE);
+  if (units.some((u) => canGetIn(client, u, id))) return true;
+  const t = client.units.get(id);
+  return !!t && !(t.flags & UF.MENDING) && units.length > 0 && units.every((u) => canMend(client, u, t) && !isMending(u, t));
 }
 
 /** G / P / A-move / force fire: the next click or tap gives the order. */
