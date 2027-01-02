@@ -6,7 +6,9 @@ import type { Command } from '../../sim/commands';
 import type { Sim } from '../../sim/sim';
 import type { Structure, Unit, World } from '../../sim/types';
 import { spawnUnit } from '../../sim/world';
-import { benchCommander, core, placeUnit, run, see, testSim, weaponsFree, type TestSimOptions } from '../../sim/__tests__/helpers';
+import { placeBuilt } from '../../sim/systems/construction';
+import type { Player } from '../../sim/types';
+import { benchCommander, core, placeUnit, PLAIN, rich, run, see, testSim, weaponsFree, wire, type TestSimOptions } from '../../sim/__tests__/helpers';
 import type { Bot } from '../bot';
 import { attachBots } from '../runner';
 
@@ -72,6 +74,52 @@ export function war(level: 'normal' | 'hard' = 'normal', factions?: FactionId[])
   const home = core(b.sim, 0);
   const far = core(b.sim, 1);
   return { ...b, w, home, far, hx: Math.floor(home.x / S), hy: Math.floor(home.y / S), fx: Math.floor(far.x / S), fy: Math.floor(far.y / S) };
+}
+
+export interface Base extends Omit<War, 'bot'> {
+  /** The bot, with its internals. */
+  bot: any;
+  p: Player;
+}
+
+/** A rich bot with a base that builds everything of tier 1 (`lab`: and of tier 2), and two enemies far away. */
+export function based(faction: FactionId, lab = true, others: FactionId[] = [PLAIN, PLAIN]): Base {
+  const b = war('normal', [faction, ...others]);
+  const { sim, w, hx, hy } = b;
+  rich(w, 0);
+  const p = w.players[0];
+  for (const [i, id] of ['barracks', 'war_factory', ...(lab ? ['comms_array', 'tech_lab'] : [])].entries()) wire(w, placeBuilt(w, id, 0, hx - 12 + i * 6, hy + 8));
+  run(sim, 1);
+  p.supplyCap = 120;
+  p.supplyUsed = 20;
+  return { ...b, bot: peek(b.bot), p };
+}
+
+/** The next `n` units it would build in a category, each of them standing in the army when it picks the next one. */
+export function picks({ sim, w, p, bot, hx, hy }: Base, cat: string, n: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const id = bot.pickUnit(w, p, cat) as string | null;
+    if (!id) break;
+    out.push(id);
+    army(sim, 0, id, 1, hx - 34 + (i % 12), hy - 34 + Math.floor(i / 12));
+  }
+  return out;
+}
+
+/** Lay an ore patch (top-left tx, ty; w × h tiles) and tell the map it changed. Returns the tile indices. */
+export function orePatch(w: World, ore: number, tx: number, ty: number, pw: number, ph: number, amount: number): number[] {
+  const out: number[] = [];
+  for (let y = ty; y < ty + ph; y++) {
+    for (let x = tx; x < tx + pw; x++) {
+      const i = y * w.map.width + x;
+      w.map.ore[i] = ore;
+      w.map.oreAmount[i] = amount;
+      out.push(i);
+    }
+  }
+  w.map.version++;
+  return out;
 }
 
 /** Let the bot know where the enemy Core is. */

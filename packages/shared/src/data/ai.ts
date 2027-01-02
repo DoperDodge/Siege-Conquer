@@ -63,6 +63,8 @@ export const AI = {
   marginTiles: 1,
   /** Tiles kept clear around the Core (drones, the commander and Harvesters gather there). */
   coreClearTiles: 2,
+  /** Generators of a kind stand side by side, in blocks of at most so many by so many: a lane around each of them would eat up the base. */
+  generatorBlock: [5, 2] as readonly [number, number],
   /** Power headroom (PU) kept above current + planned demand. */
   powerHeadroom: 2,
   /** Planned generators are counted at this % of their nominal output (wind varies by map). */
@@ -285,6 +287,12 @@ export const AI = {
   /** Anti-air that hits nothing else (the Rook, the Arclight): worth `pct` % of the strongest enemy's aircraft, as far as the
    *  bot has seen them within `memorySec` and hasn't seen them fall; beyond a pair no more than the rest of its army. */
   antiAir: { pct: 40, memorySec: 300, pair: 2 },
+  /** Overcharge (§15.5) goes to a Harvester at the gold with room for this much more, else to a factory at work. */
+  overchargeRoom: 300,
+  /** The ship waits this much (tiles) closer to the nearest gold than it reaches: a vein is a few tiles deep. */
+  overchargeSlack: 3,
+  /** Whoever mends the others (a Linesman): one for `per` of those it can mend. */
+  mender: { per: 4 },
   /** The next wave against whoever beat the last one is worth at least this % of what did it, for this long (seconds). */
   grudgePct: 125,
   grudgeSec: 300,
@@ -438,7 +446,7 @@ export type BuildStep =
   | { u: string; n?: number }
   | { when: BuildCondition; then: BuildStep[] };
 
-/** Branch conditions (§24 "enemy air seen → Flak"); `own_aircraft`: its army mix has aircraft that its faction can build;
+/** Branch conditions (§24 "enemy air seen → Flak"); `own_aircraft`: its army mix has aircraft that are worth it;
  *  `vehicles_wait`: none of the vehicles in its mix can be built yet, all of them need a lab. */
 export type BuildCondition = 'enemy_air_seen' | 'enemy_armor_seen' | 'no_copper_ore' | 'gold_far' | 'own_aircraft' | 'vehicles_wait';
 
@@ -506,8 +514,9 @@ export const FACTION_BUILD_ORDER: Partial<Record<FactionId, string>> = {};
 export type ArmyCategory = 'infantry' | 'vehicles' | 'aircraft';
 
 /** Army composition weights per production category; what the bot can't build yet doesn't count, and 0 means only as
- *  long as there is nothing else. */
-export type ArmyMix = Record<ArmyCategory, [string, number][]>;
+ *  long as there is nothing else. `airUpTo`: aircraft only while no enemy's troops are harder on them than this (damage a
+ *  second for $1,000). */
+export type ArmyMix = Record<ArmyCategory, [string, number][]> & { airUpTo?: number };
 
 /** The mix of the generic roster (common ids), for every faction without one of its own. */
 export const ARMY_MIX: ArmyMix = {
@@ -550,6 +559,18 @@ export const FACTION_MIX: Partial<Record<FactionId, ArmyMix>> = {
       ['bastion_colossus', 1],
     ],
     aircraft: [],
+  },
+  // Arc Troopers until there is a Tech Lab, then Tesla Tanks that ground out in front of the enemy; what beats a fortress
+  // is the Thunder Walker. Coil Rovers are poor fighters. Zeppelins win against whoever can't shoot them down (Plunder);
+  // the rest would only answer with cheap anti-air.
+  voltwrights: {
+    infantry: [['arc_trooper', 1]],
+    vehicles: [
+      ['tesla_tank', 3],
+      ['thunder_walker', 1],
+    ],
+    aircraft: [['stormcrow', 1]],
+    airUpTo: 10,
   },
 };
 

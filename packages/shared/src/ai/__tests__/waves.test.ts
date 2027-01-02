@@ -803,6 +803,15 @@ describe('what it builds', () => {
     expect(picks(lab(setup(20, 'bulwark')), 'vehicles', 10)).toEqual({ rampart_walker: 6, siege_crawler: 2, bastion_colossus: 2 });
   });
 
+  it('Voltwrights: Arc Troopers and Tesla Tanks, then every fourth vehicle a Thunder Walker', () => {
+    const t2 = setup(20, 'voltwrights');
+    t2.bot.seen = { air: false, armor: true, infantry: true };
+    expect(picks(t2, 'infantry', 4)).toEqual({ arc_trooper: 4 });
+    expect(picks(t2, 'vehicles', 4)).toEqual({ tesla_tank: 4 });
+    expect(picks(t2, 'aircraft', 3)).toEqual({});
+    expect(picks(lab(setup(20, 'voltwrights')), 'vehicles', 8)).toEqual({ tesla_tank: 6, thunder_walker: 2 });
+  });
+
   it('counts the units of its own faction when it looks for what is missing', () => {
     // An army whose names the common mix doesn't know: Broadsides for the tanks, Scrapjacks for the buggies, three to two.
     const { sim, w, p, bot, hx, hy } = setup(20, madeUp('xroster', { roster: ['deckhand', 'scrapjack', 'broadside'] }));

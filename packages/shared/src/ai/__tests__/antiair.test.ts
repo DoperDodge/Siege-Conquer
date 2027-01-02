@@ -5,62 +5,37 @@ import { AI, BOT_LEVELS } from '../../data/ai';
 import { registerFaction, unitDef } from '../../data/registry';
 import type { FactionId } from '../../data/types';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
-import { placeBuilt } from '../../sim/systems/construction';
 import type { Unit } from '../../sim/types';
-import { madeUp, placeUnit, PLAIN, rich, run, see, wire } from '../../sim/__tests__/helpers';
+import { madeUp, placeUnit, PLAIN, run, see } from '../../sim/__tests__/helpers';
 import { costOf, strength, strengthOn } from '../army';
-import { army, peek, send, war } from './helpers';
+import { army, type Base, based, peek, picks, send, war } from './helpers';
 
 const S = SUB_PER_TILE;
 const T = TICK_RATE;
 const THINK = BOT_LEVELS.normal.thinkTicks;
 
-/** A bot with a base (`lab`: with everything for tier 2), and two enemies far away. */
-const setup = (faction: FactionId, lab = true) => {
-  const b = war('normal', [faction, PLAIN, PLAIN]);
-  const { sim, w, hx, hy } = b;
-  rich(w, 0);
-  const p = w.players[0];
-  for (const [i, id] of ['barracks', 'war_factory', ...(lab ? ['comms_array', 'tech_lab'] : [])].entries()) wire(w, placeBuilt(w, id, 0, hx - 12 + i * 6, hy + 8));
-  run(sim, 1);
-  p.supplyCap = 120;
-  p.supplyUsed = 20;
-  return { ...b, bot: peek(b.bot), p };
-};
-type Setup = ReturnType<typeof setup>;
 /** What a unit would cost the bot ($): Bulwark pays 10% more for everything. */
-const price = ({ w, p }: Setup, def: string): number => costOf(w, p, def) / 1000;
+const price = ({ w, p }: Base, def: string): number => costOf(w, p, def) / 1000;
 
 /** It has a look. */
-const look = ({ w, bot, p }: Setup): void => {
+const look = ({ w, bot, p }: Base): void => {
   see(w);
   bot.perceive(w, p);
 };
 
 /** `n` units of an enemy that it sees, out in the open. */
-const spot = (s: Setup, def: string, n: number, pid = 1): Unit[] => {
+const spot = (s: Base, def: string, n: number, pid = 1): Unit[] => {
   const foes = army(s.sim, pid, def, n, 120, 50 + 15 * pid);
   army(s.sim, 0, 'engineer', 1, 118, 50 + 15 * pid);
   look(s);
   return foes;
 };
 
-/** The next `n` units it would build in a category, each of them standing in the army when it picks the next one. */
-const picks = ({ sim, w, p, bot, hx, hy }: Setup, cat: string, n: number): string[] => {
-  const out: string[] = [];
-  for (let i = 0; i < n; i++) {
-    const id = bot.pickUnit(w, p, cat) as string | null;
-    if (!id) break;
-    out.push(id);
-    army(sim, 0, id, 1, hx - 34 + (i % 12), hy - 34 + Math.floor(i / 12));
-  }
-  return out;
-};
 const count = (ids: string[], id: string): number => ids.filter((x) => x === id).length;
 
 describe('the enemy aircraft it knows of', () => {
   it('are those it has seen, each once, until it sees them fall', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     const { w, bot } = s;
     const GUNSHIP = price(s, 'gunship');
     expect(bot.airForce(w)).toBe(0);
@@ -90,7 +65,7 @@ describe('the enemy aircraft it knows of', () => {
   });
 
   it('are remembered from the last time it saw them, not from the first', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'gunship', 1);
     for (let i = 0; i < 2; i++) {
       s.w.tick += (AI.antiAir.memorySec - 10) * T;
@@ -100,7 +75,7 @@ describe('the enemy aircraft it knows of', () => {
   });
 
   it('are armed: no transports, no observers, no commander', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'skylifter', 3);
     spot(s, 'gyro_observer', 3);
     const [ship] = spot(s, 'commander_t1', 1);
@@ -109,7 +84,7 @@ describe('the enemy aircraft it knows of', () => {
   });
 
   it('count for the strongest enemy only, as long as that one is in the match', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'gunship', 2, 1);
     spot(s, 'gunship', 4, 2);
     expect(s.bot.airForce(s.w)).toBe(4 * price(s, 'gunship'));
@@ -125,13 +100,13 @@ describe('what it builds against them', () => {
   ];
 
   it.each(OWN)('%s: no %s before it has seen any', (faction, aa) => {
-    const s = setup(faction);
+    const s = based(faction);
     spot(s, 'battle_tank', 4);
     expect(count(picks(s, 'vehicles', 8), aa)).toBe(0);
   });
 
   it.each(OWN)('%s: then %s first of all, worth a part of what it has seen', (faction, aa) => {
-    const s = setup(faction);
+    const s = based(faction);
     army(s.sim, 0, 'battle_tank', 12, 20, 20); // an army to go with them
     spot(s, 'gunship', 6);
     const want = Math.ceil((6 * price(s, 'gunship') * AI.antiAir.pct) / 100 / price(s, aa));
@@ -148,7 +123,7 @@ describe('what it builds against them', () => {
   });
 
   it('a pair at once, and after that no more than the rest of its army is worth', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'gunship', 20);
     const got = picks(s, 'vehicles', 9);
     expect(got.slice(0, 3)).toEqual(['rook', 'rook', 'rampart_walker']);
@@ -158,7 +133,7 @@ describe('what it builds against them', () => {
   });
 
   it('counts those that are on their way out of the factory', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'gunship', 2); // worth two Rooks
     s.sim.command(0, { t: 'produce', def: 'rook', count: 2 });
     run(s.sim, 1);
@@ -167,29 +142,29 @@ describe('what it builds against them', () => {
   });
 
   it('needs no lab for it: a War Factory that has nothing else to build yet does', () => {
-    const s = setup('bulwark', false);
+    const s = based('bulwark', false);
     expect(s.bot.pickUnit(s.w, s.p, 'vehicles')).toBeNull();
     spot(s, 'gunship', 2);
     expect(picks(s, 'vehicles', 5)).toEqual(['rook', 'rook']);
   });
 
   it('only where it is made, and only factions that have something like it', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     spot(s, 'gunship', 6);
     expect(picks(s, 'infantry', 6)).not.toContain('rook');
     for (const f of [PLAIN, 'plunder'] as FactionId[]) {
-      const calm = setup(f);
-      const air = setup(f);
+      const calm = based(f);
+      const air = based(f);
       spot(air, 'gunship', 6);
       expect(picks(air, 'vehicles', 8), f).toEqual(picks(calm, 'vehicles', 8));
     }
   });
 
   it('a Rocket Trooper is no anti-air vehicle: what hits both stays a part of the mix', () => {
-    const s = setup(PLAIN);
+    const s = based(PLAIN);
     spot(s, 'gunship', 6);
     // Whoever only knows that there are aircraft builds the same.
-    const other = setup(PLAIN);
+    const other = based(PLAIN);
     other.bot.seen.air = true;
     const got = picks(s, 'infantry', 12);
     expect(got).toEqual(picks(other, 'infantry', 12));
@@ -200,7 +175,7 @@ describe('what it builds against them', () => {
     const late = madeUp('late', { roster: ['battle_tank', 'late_flak'] });
     registerFaction({ faction: late, units: [{ ...unitDef('rook'), id: 'late_flak', faction: late, tier: 2 }] });
     for (const [lab, first] of [[false, 'battle_tank'], [true, 'late_flak']] as const) {
-      const s = setup(late, lab);
+      const s = based(late, lab);
       spot(s, 'gunship', 6);
       expect(s.bot.pickUnit(s.w, s.p, 'vehicles')).toBe(first);
     }
@@ -210,7 +185,7 @@ describe('what it builds against them', () => {
 describe('a group against those it can hit, and those it cannot', () => {
   /** Units of one player that only stand for something. */
   const group = (...defs: [string, number][]) => {
-    const { sim, w } = setup(PLAIN);
+    const { sim, w } = based(PLAIN);
     return { w, p: w.players[0], units: defs.flatMap(([d, n], i) => army(sim, 0, d, n, 30, 30 + 3 * i)) };
   };
   const on = (us: [string, number][], them: [string, number][], guns = 0): number => {
@@ -525,7 +500,7 @@ describe('waves with anti-air', () => {
   });
 
   it('sends none of it on errands', () => {
-    const s = setup('bulwark');
+    const s = based('bulwark');
     army(s.sim, 0, 'rook', 4, s.hx + 6, s.hy);
     const [walker] = army(s.sim, 0, 'rampart_walker', 1, s.hx + 6, s.hy + 3);
     expect(s.bot.crew(s.w, s.p).home).toEqual([walker]);

@@ -9,7 +9,8 @@ import { nodeTakes, onMainGrid } from '../../sim/grid';
 import { nodeReaches, rectsTouch } from '../../sim/placerules';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure, World } from '../../sim/types';
-import { commander, core, player, rich, run, testSim } from '../../sim/__tests__/helpers';
+import { removeStructure } from '../../sim/world';
+import { benchCommander, commander, core, PLAIN, player, rich, run, testSim } from '../../sim/__tests__/helpers';
 import { findSpot, nodeSpotToward } from '../base';
 import { botSim, peek } from './helpers';
 
@@ -144,5 +145,96 @@ describe('building sites', () => {
     const r = findSpot(w, 0, 'barracks', { ax: c.tx + 2, ay: c.ty + 2, maxR: 20 });
     expect(r.spot).not.toBeNull();
     expect(Math.abs(r.spot!.tx - free.tx) + Math.abs(r.spot!.ty - free.ty)).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('generators', () => {
+  /** A bot that puts up what the test asks for, and nothing else: finished at once, with the nodes it brings along. */
+  const builder = (opts: Parameters<typeof botSim>[2] = {}) => {
+    const { sim, bot, detach } = botSim('normal', 0, { ...opts, setup: (v) => rich(v, 0) });
+    detach();
+    benchCommander(sim.world, 0);
+    run(sim, 1);
+    const w = sim.world;
+    const b = peek(bot);
+    const put = (def: string): Structure | null => {
+      const old = new Set(w.structures.keys());
+      for (let k = 0; k < 4; k++) {
+        b.sentPlans = [];
+        b.tokens = b.tokenCap;
+        if (!b.place(w, player(sim), def, 'core')) return null;
+        run(sim, 1);
+        for (const s of [...w.structures.values()]) {
+          if (s.owner !== 0 || s.state !== 'plan') continue;
+          removeStructure(w, s);
+          placeBuilt(w, s.def, 0, s.tx, s.ty, s.rot);
+        }
+        run(sim, 1); // what it is needed for can go up from the next tick on
+        const s = [...w.structures.values()].find((v) => v.def === def && !old.has(v.id));
+        if (s) return s;
+      }
+      return null;
+    };
+    return { w, put };
+  };
+
+  it('of a kind stand together in blocks, with a lane around each block', () => {
+    const { w, put } = builder();
+    for (let i = 0; i < 24; i++) expect(put(i % 8 === 7 ? 'combustion_generator' : 'wind_turbine'), `${i}`).not.toBeNull();
+    for (const def of ['barracks', 'barracks', 'copper_wall', 'copper_wall']) put(def); // other things don't join up
+    const all = [...w.structures.values()].filter((s) => s.owner === 0);
+    const m = AI.marginTiles;
+    const near = (a: Structure, b: Structure) => a.tx < b.tx + b.w + m && b.tx < a.tx + a.w + m && a.ty < b.ty + b.h + m && b.ty < a.ty + a.h + m;
+    /** Everything that stands closer to each other than a lane. */
+    const blocks: Structure[][] = [];
+    const seen = new Set<Structure>();
+    for (const s of all) {
+      if (seen.has(s)) continue;
+      const block = [s];
+      seen.add(s);
+      for (const a of block) {
+        for (const b of all) {
+          if (seen.has(b) || !near(a, b)) continue;
+          seen.add(b);
+          block.push(b);
+        }
+      }
+      blocks.push(block);
+    }
+    const [long, deep] = AI.generatorBlock;
+    for (const block of blocks.filter((b) => b.length > 1)) {
+      const [{ def, tx, ty, w: bw, h: bh }] = block;
+      const list = block.map((s) => `${s.def} ${s.tx},${s.ty}`).join(' ');
+      expect(block.every((s) => s.def === def && !!structureDef(def).powerGen), list).toBe(true);
+      expect(block.every((s) => (s.tx - tx) % bw === 0 && (s.ty - ty) % bh === 0), list).toBe(true);
+      const size = [(Math.max(...block.map((s) => s.tx)) - Math.min(...block.map((s) => s.tx))) / bw + 1, (Math.max(...block.map((s) => s.ty)) - Math.min(...block.map((s) => s.ty))) / bh + 1];
+      expect(Math.max(...size), list).toBeLessThanOrEqual(long);
+      expect(Math.min(...size), list).toBeLessThanOrEqual(deep);
+    }
+    const of = (def: string) => blocks.filter((b) => b[0].def === def).map((b) => b.length);
+    expect(Math.max(...of('wind_turbine'))).toBe(long * deep);
+    expect(of('wind_turbine').length).toBeLessThanOrEqual(3); // all 21 of them
+    expect(of('combustion_generator').length).toBeLessThanOrEqual(2);
+  });
+
+  it('join a block only where they were asked for', () => {
+    const { w, put } = builder();
+    const first = put('wind_turbine')!;
+    const at = (ax: number) => {
+      const r = findSpot(w, 0, 'solar_panel', { ax, ay: first.ty, maxR: 5 });
+      return Math.abs((r.spot ?? r.want)!.tx - ax); // (with or without power there)
+    };
+    const panel = placeBuilt(w, 'solar_panel', 0, first.tx + 4, first.ty);
+    expect(at(panel.tx)).toBe(1); // right beside it
+    expect(at(panel.tx - 20)).toBeLessThanOrEqual(5);
+  });
+
+  it('a lot of them still leave room for the rest of a base on a small map', () => {
+    for (const seed of [1, 2, 3, 4]) {
+      const { put } = builder({ mapId: 'scrapyard_bowl', flat: false, seed, factions: ['voltwrights', PLAIN] }); // ore and cliffs are in the way, too
+      for (const def of ['refinery', 'barracks', 'war_factory', 'comms_array', 'exchange', 'guardian_bay', 'refinery']) expect(put(def), def).not.toBeNull();
+      for (let i = 0; i < 28; i++) expect(put('wind_turbine'), `seed ${seed}: turbine ${i}`).not.toBeNull();
+      for (const def of ['tech_lab', 'war_factory', 'repair_depot', 'barracks']) expect(put(def), `seed ${seed}: ${def}`).not.toBeNull();
+    }
   });
 });

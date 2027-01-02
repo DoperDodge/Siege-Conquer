@@ -2,9 +2,10 @@
 // a fight or leaves it by comparing the strength of both sides around it.
 import { AI } from '../data/ai';
 import { applyMatrix } from '../data/damage';
-import { structureDef, unitDef } from '../data/registry';
-import type { ArmorClass, UnitDef, WeaponDef } from '../data/types';
+import { ownRoster, structureDef, unitDef } from '../data/registry';
+import type { ArmorClass, FactionId, UnitDef, WeaponDef } from '../data/types';
 import { isqrt, SUB_PER_TILE, TICK_RATE } from '../math/fixed';
+import { isSetUp } from '../sim/deploy';
 import { costFor } from '../sim/resources';
 import { maxWeaponRangeSub } from '../sim/targeting';
 import type { Player, Unit, World } from '../sim/types';
@@ -86,16 +87,39 @@ export function fightLossPct(pct: number): number {
   return pct >= 100 ? 100 : 100 - isqrt(10_000 - pct * pct);
 }
 
-/** How far (tiles) a unit reaches things on the ground. */
+/** How far (tiles) a unit reaches things on the ground, once it has set itself up if that takes it further (Ground Out, §15.5). */
 export function groundRange(u: Sight): number {
+  const d = unitDef(u.def);
   let r = 0;
-  for (const w of unitDef(u.def).weapons) if (w.targetsGround) r = Math.max(r, w.range);
-  return r;
+  for (const w of d.weapons) if (w.targetsGround) r = Math.max(r, w.range);
+  return (r * (100 + (d.deploy?.rangePct ?? 0))) / 100;
 }
 
-/** Is it armed, but only against aircraft? Such a unit guards an army and takes no base. */
+/** How much further (sub-units) one of its own units reaches with a weapon once it has set itself up. */
+export function setUpReach(u: Unit, w: WeaponDef): number {
+  return isSetUp(u) ? 0 : Math.floor((w.range * SUB_PER_TILE * (unitDef(u.def).deploy?.rangePct ?? 0)) / 100);
+}
+
+/** How hard a faction's troops are on aircraft: the damage a second that $1,000 of the best of them deals. */
+export function antiAirOf(faction: FactionId): number {
+  let best = 0;
+  for (const id of ownRoster(faction)) {
+    const d = unitDef(id);
+    let dps = 0;
+    for (const w of d.weapons) if (w.targetsAir) dps += (applyMatrix(w.damage, w.damageType, 'air') * TICK_RATE) / w.cooldownTicks;
+    if (d.cost.cash) best = Math.max(best, Math.floor((dps * 1000) / d.cost.cash));
+  }
+  return best;
+}
+
+/** Is it armed, but only against aircraft? */
 export function onlyHitsAir(d: UnitDef): boolean {
   return d.weapons.length > 0 && d.weapons.every((w) => !w.targetsGround);
+}
+
+/** Does it go along with an army without being able to take a base: anti-air, and whoever mends its vehicles? */
+export function isEscort(d: UnitDef): boolean {
+  return onlyHitsAir(d) || !!d.mends;
 }
 
 /** How far (tiles) it reaches the other one: 0 if none of its weapons can hit it. */
@@ -106,12 +130,13 @@ export function rangeOn(u: Sight, foe: Sight): number {
   return r;
 }
 
-/** Does one of its own units reach a building from where it stands? (The distance counts from the building's edge.) */
+/** Does one of its own units reach a building from where it stands, set up if need be? (The distance counts from the building's edge.) */
 export function inReach(world: World, u: Unit, k: { def: string; x: number; y: number }): boolean {
   const half = (Math.max(...structureDef(k.def).size) * SUB_PER_TILE) / 2;
   const dx = Math.max(0, Math.abs(u.x - k.x) - half);
   const dy = Math.max(0, Math.abs(u.y - k.y) - half);
-  return dx * dx + dy * dy <= maxWeaponRangeSub(world, u) ** 2;
+  const more = Math.max(0, ...unitDef(u.def).weapons.map((w) => setUpReach(u, w)));
+  return dx * dx + dy * dy <= (maxWeaponRangeSub(world, u) + more) ** 2;
 }
 
 /** Can it shoot at the other one at all? */

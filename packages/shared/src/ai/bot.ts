@@ -26,11 +26,13 @@
 //   scout      — after grace, one fast unit looks for the next target's exact spot: inside its ping circle, near
 //                Battle Smoke, else over unexplored waypoints.
 import { AI, type ArmyCategory, ARMY_COUNTERS, ARMY_MIX, type ArmyMix, BOT_LEVELS, BUILD_ORDERS, DENSE_ARMY, FACTION_BUILD_ORDER, FACTION_MIX, GROWTH, type BotLevelDef, type BuildCondition, type BuildStep, type GrowthStep } from '../data/ai';
+import { entityIs } from '../data/classes';
 import { COMMANDER, CORE_SIZE, DEFENSES, HEAL_HP_COUNTED } from '../data/constants';
-import { factionStructureId, factionUnitId, hasStructureDef, rosterFor, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
+import { factionDef, factionStructureId, factionUnitId, hasStructureDef, rosterFor, structureDef, structureRole, structuresFor, unitDef, unitRole } from '../data/registry';
 import { Ore } from '../data/terrain';
 import type { MaterialId } from '../data/types';
 import { isqrt, SUB_PER_TILE, TICK_RATE } from '../math/fixed';
+import { abilityCooldownLeft } from '../sim/abilities';
 import { coreBuildRadius, footprintInArea } from '../sim/buildarea';
 import { relaunchClosed, relaunchCost, relaunchDescending } from '../sim/royale/relaunch';
 import type { Command } from '../sim/commands';
@@ -44,12 +46,13 @@ import { coreRadius } from '../sim/systems/matchflow';
 import { costFor } from '../sim/resources';
 import { produceBlocked, producersOf } from '../sim/systems/production';
 import { missingRequirement } from '../sim/tech';
-import { modifyStat } from '../sim/traits';
-import type { Player, QueueCategory, Structure, Unit, World } from '../sim/types';
+import { modifyStat, traitParams } from '../sim/traits';
+import { dist2ToTarget } from '../sim/targeting';
+import type { Entity, Player, QueueCategory, Structure, Unit, World } from '../sim/types';
 import { seenVeils, tileExplored, tileVisible } from '../sim/visibility';
 import { teamSeesUnit } from '../sim/vision/query';
 import { areEnemies, queueCategoryFor } from '../sim/world';
-import { armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, inReach, isArmyDef, isGuardDef, onlyHitsAir, rangeOn, type Sight, strength, strengthOn, turretDpsOn, turretWorth } from './army';
+import { antiAirOf, armyValue, canHit, costOf, dpsOf, fightLossPct, groundRange, inReach, isArmyDef, isEscort, isGuardDef, onlyHitsAir, rangeOn, type Sight, strength, strengthOn, turretDpsOn, turretWorth } from './army';
 import { coreTile, findSpot, nodeSpotToward, type Spot, spotOpen, type SpotQuery, type TileSet, withMargin } from './base';
 import { newErrands, pickJob, runErrands, updateKnown, wantsEngineer, type Crew, type Errands, type KnownPickup } from './errands';
 import { billFor, type Bill } from './growth';
@@ -762,6 +765,7 @@ export class Bot {
   private commander(world: World, p: Player): void {
     const u = world.units.get(p.commanderId);
     if (!u || u.hp <= 0) return;
+    this.overcharge(world, p, u);
     if (this.tripStart < 0) this.tripStart = world.tick;
     const job = this.job();
     if (job) {
@@ -787,6 +791,36 @@ export class Bot {
       if (this.cmdrTarget) target = wayAround(world, u, this.cmdrTarget, veils);
     }
     this.steer(world, u, target ?? this.workPoint(world));
+  }
+
+  /** What speeds up something of its own (Overcharge), as soon as it is ready: the Harvester at the gold that has the most room, else its dearest factory at work. */
+  private overcharge(world: World, p: Player, u: Unit): void {
+    const a = factionDef(p.faction).commander.signature;
+    if (a.id !== 'overcharge' || abilityCooldownLeft(world, u, a) > 0) return;
+    const near = (e: Entity) => dist2ToTarget(u.x, u.y, e) <= (a.range! * S) ** 2;
+    let best = 0;
+    let most = AI.overchargeRoom * 1000 - 1;
+    for (const o of world.units.values()) {
+      if (o.owner !== this.pid || o.hp <= 0 || o.fx.hv?.s !== 'mine' || !near(o)) continue;
+      const room = unitDef(o.def).harvest!.capacity * 1000 - o.gold;
+      if (room <= most) continue;
+      most = room;
+      best = o.id;
+    }
+    if (!best) {
+      most = 0;
+      for (const s of world.structures.values()) {
+        if (s.owner !== this.pid || s.state !== 'active' || !near(s)) continue;
+        for (const cat of structureDef(s.def).produces ?? []) {
+          const it = p.queues[cat as QueueCategory].items[0];
+          const d = it && unitDef(it.def);
+          if (!d || (d.cost.cash ?? 0) / d.buildTimeSec <= most) continue;
+          most = (d.cost.cash ?? 0) / d.buildTimeSec;
+          best = s.id;
+        }
+      }
+    }
+    if (best) this.cmd({ t: 'cmdr_ability', slot: 'Q', target: best });
   }
 
   /** The Grace Veils it has seen the edge of (§5.1): whatever flies into one is pushed out again. */
@@ -908,13 +942,27 @@ export class Bot {
         best = s;
       }
     }
-    if (!best) return { x: h.x, y: h.y + off };
+    if (!best) return this.restPoint(world, h, off);
     // Stand between the Core and the plan, a few tiles short of it.
     const dx = best.x - h.x;
     const dy = best.y - h.y;
     const len = isqrt(dx * dx + dy * dy) || 1;
     const k = Math.max(0, len - off);
     return { x: h.x + Math.trunc((dx * k) / len), y: h.y + Math.trunc((dy * k) / len) };
+  }
+
+  /** Where the ship waits with nothing to build: by the Core, or where it reaches the nearest gold with its Overcharge. */
+  private restPoint(world: World, h: { x: number; y: number }, off: number): { x: number; y: number } {
+    const a = factionDef(world.players[this.pid].faction).commander.signature;
+    const g = a.id === 'overcharge' && !this.threat ? this.nearestGold() : null;
+    if (g) {
+      const dx = (g.tx + 0.5) * S - h.x;
+      const dy = (g.ty + 0.5) * S - h.y;
+      const len = isqrt(dx * dx + dy * dy) || 1;
+      const k = len - (a.range! - AI.overchargeSlack) * S;
+      if (k > off) return { x: h.x + Math.trunc((dx * k) / len), y: h.y + Math.trunc((dy * k) / len) };
+    }
+    return { x: h.x, y: h.y + off };
   }
 
   private steer(world: World, u: Unit, to: { x: number; y: number }, arriveTiles: number = AI.cmdrArriveTiles, boost = this.cmdrMode === 'scout'): void {
@@ -1071,6 +1119,18 @@ export class Bot {
   }
 
   // ---------------------------------------------------------------------------------------- economy
+  /** What its Main Grid makes and needs (milli-PU/s) once everything stands that is planned. */
+  private powerAhead(world: World): { gen: number; demand: number } {
+    let { gen, demand } = mainGridPower(world, this.pid);
+    for (const s of world.structures.values()) {
+      if (s.owner !== this.pid || (s.state !== 'plan' && s.state !== 'building')) continue;
+      const d = structureDef(s.def);
+      demand += (d.powerUse ?? 0) * 1000;
+      if (typeof d.powerGen === 'number') gen += Math.floor((d.powerGen * 1000 * AI.plannedGenPct) / 100);
+    }
+    return { gen, demand };
+  }
+
   private economy(world: World, p: Player): void {
     // Material starvation: no Exchange and short of what the next structure needs → the commander mines it.
     const short = this.shortMaterial(world, p);
@@ -1081,18 +1141,10 @@ export class Bot {
     const idle = this.plansOut(world) === 0 && !this.threat;
     if (!this.mineOre && idle && near && p.cash < AI.cmdrGoldCash * 1000 && near.d2 <= AI.cmdrGoldTiles * AI.cmdrGoldTiles) this.mineOre = Ore.Gold;
     // Power headroom: current + planned demand (and the next opening structure) vs. generation.
-    const pw = mainGridPower(world, this.pid);
-    let demand = pw.demand;
-    let gen = pw.gen;
-    for (const s of world.structures.values()) {
-      if (s.owner !== this.pid || (s.state !== 'plan' && s.state !== 'building')) continue;
-      const d = structureDef(s.def);
-      demand += (d.powerUse ?? 0) * 1000;
-      if (typeof d.powerGen === 'number') gen += Math.floor((d.powerGen * 1000 * AI.plannedGenPct) / 100);
-    }
+    const { gen, demand } = this.powerAhead(world);
     const next = this.nextStructureStep(world, p);
-    if (next) demand += (structureDef(next).powerUse ?? 0) * 1000;
-    if (demand + AI.powerHeadroom * 1000 > gen && this.plansOut(world) < this.level.maxPlans + 1) {
+    const more = next ? (structureDef(next).powerUse ?? 0) * 1000 : 0;
+    if (demand + more + AI.powerHeadroom * 1000 > gen && this.plansOut(world) < this.level.maxPlans + 1) {
       const wind = factionStructureId(p.faction, 'wind_turbine');
       const comb = factionStructureId(p.faction, 'combustion_generator');
       const pick =
@@ -1235,7 +1287,7 @@ export class Bot {
   // ---------------------------------------------------------------------------------------- build
   private condition(world: World, p: Player, c: BuildCondition): boolean {
     if (c === 'gold_far') return this.goldFar(world, p);
-    if (c === 'own_aircraft') return this.mix(p).aircraft.some(([id]) => rosterFor(p.faction).includes(factionUnitId(p.faction, id)));
+    if (c === 'own_aircraft') return this.flies(world, p);
     if (c === 'vehicles_wait') {
       const own = this.mix(p).vehicles.map(([id]) => factionUnitId(p.faction, id)).filter((id) => rosterFor(p.faction).includes(id));
       return own.length > 0 && own.every((id) => !!missingRequirement(world, p, unitDef(id), 'unit'));
@@ -1414,11 +1466,11 @@ export class Bot {
       return !!d && !!(d.turret || d.produces);
     };
     const next = this.threat ? steps.find((s) => helps(s.g)) : steps[0];
-    if (!next) return;
+    if (!next) return this.sellPower(world, p);
     const { g, bill } = next;
     const saved = next === steps[0] ? this.fund : 0;
     const spare = p.cash - this.committed(world, p).cash - (this.fund - saved);
-    if (spare < bill.cash + (saved < bill.cash ? this.level.cushion * 1000 : 0)) return;
+    if (spare < bill.cash + (saved < bill.cash ? this.level.cushion * 1000 : 0)) return this.sellPower(world, p);
     if (!('core' in g) && this.plansOut(world) >= this.level.maxPlans) return;
     if (bill.buy.length) {
       // They're in the Bank by the next pass.
@@ -1435,8 +1487,21 @@ export class Bot {
     this.fund -= Math.min(saved, bill.cash);
   }
 
+  /**
+   * Whoever is paid for the power it has left over (§15.5) puts up one turbine after the other, behind its Core, as long
+   * as they pay: a job for the builders while nothing else is planned, out of what it has in store.
+   */
+  private sellPower(world: World, p: Player): void {
+    const q = traitParams(p.faction, 'sell_surplus') as { pu: number; max: number } | undefined;
+    if (!q || this.threat || this.plansOut(world) > 0) return;
+    const { gen, demand } = this.powerAhead(world);
+    const wind = factionStructureId(p.faction, 'wind_turbine');
+    if (gen - demand >= q.pu * q.max * 1000 || !this.buildable(world, wind) || !this.affordable(world, p, 'structure', wind)) return;
+    this.place(world, p, wind, 'back');
+  }
+
   /** Place a structure near an anchor kind, extending the node chain when the Grid doesn't reach. */
-  private place(world: World, p: Player, defId: string, near: 'gold' | 'core' | 'front'): boolean {
+  private place(world: World, p: Player, defId: string, near: 'gold' | 'core' | 'front' | 'back'): boolean {
     const h = coreTile(world, this.pid);
     if (!h) return false;
     const old = this.oldSpot(world, p, defId);
@@ -1456,7 +1521,14 @@ export class Bot {
       ax = Math.floor(f.x / S);
       ay = Math.floor(f.y / S);
     }
-    return this.placeAt(world, p, defId, { ax, ay, maxR: radius });
+    let maxR = radius;
+    if (near === 'back') {
+      ax = 2 * h.tx - ax;
+      ay = 2 * h.ty - ay;
+      maxR += AI.frontTiles; // room in front of the Core will do as well
+    }
+    // (A node comes to the generators' block, and not the next one to where a node has links to give.)
+    return this.placeAt(world, p, defId, { ax, ay, maxR, detour: structureDef(defId).powerGen ? 0 : undefined });
   }
 
   /** Where one of these stood until a raid took it down, if it can go up there again (Rebuild Ghosts, §10.4). */
@@ -1649,6 +1721,15 @@ export class Bot {
     return FACTION_MIX[p.faction] ?? ARMY_MIX;
   }
 
+  /** Are the aircraft of its mix worth it: can it build them, and is nobody against it who shoots them down too easily? */
+  private flies(world: World, p: Player): boolean {
+    const { aircraft, airUpTo = Infinity } = this.mix(p);
+    return (
+      aircraft.some(([id]) => rosterFor(p.faction).includes(factionUnitId(p.faction, id))) &&
+      world.players.every((q) => !q.alive || !areEnemies(world, p.id, q.id) || antiAirOf(q.faction) <= airUpTo)
+    );
+  }
+
   /** The price ($) of the strongest enemy's aircraft, as far as the bot knows. */
   private airForce(world: World): number {
     const by = new Map<number, number>();
@@ -1669,10 +1750,19 @@ export class Bot {
     return n < AI.antiAir.pair || n * price < this.waveValue(world, p, this.armyUnits(world)) ? id : null;
   }
 
-  /** Its answer to enemy aircraft first, then the unit (faction id) whose share of the army is furthest below its composition weight. */
+  /** The unit of its roster that mends others (a Linesman), as long as it has too few of them for those they can mend. */
+  private menderPick(world: World, p: Player, cat: ArmyCategory): string | null {
+    const id = rosterFor(p.faction).find((u) => queueCategoryFor(u) === cat && !!unitDef(u).mends);
+    if (!id || produceBlocked(world, p, id)) return null;
+    const rides = this.armyUnits(world).filter((u) => entityIs(u, unitDef(id).mends!.on)).length;
+    return (this.countUnits(world, p, unitRole(id)) + 1) * AI.mender.per <= rides ? id : null;
+  }
+
+  /** Its answer to enemy aircraft first, and whoever mends the rest; then the unit (faction id) whose share of the army is furthest below its composition weight. */
   private pickUnit(world: World, p: Player, cat: ArmyCategory): string | null {
-    const flak = this.antiAirPick(world, p, cat);
-    if (flak) return flak;
+    const first = this.antiAirPick(world, p, cat) ?? this.menderPick(world, p, cat);
+    if (first) return first;
+    if (cat === 'aircraft' && !this.flies(world, p)) return null;
     const mix = this.mix(p);
     const weights = new Map<string, number>(mix[cat]);
     for (const c of mix === ARMY_MIX ? ARMY_COUNTERS : []) {
@@ -1784,7 +1874,8 @@ export class Bot {
     const out: Unit[] = [];
     for (const u of world.units.values()) {
       if (u.owner !== this.pid || u.hp <= 0 || u.inside || u.isCommander || u.id === this.scoutId || this.away.has(u.id)) continue;
-      if (isArmyDef(unitDef(u.def))) out.push(u);
+      const d = unitDef(u.def);
+      if (isArmyDef(d) || isEscort(d)) out.push(u);
     }
     return out;
   }
@@ -1876,9 +1967,9 @@ export class Bot {
     return this.few(world, p, theirs, units) || strengthOn(world, p, units, f.foes, f.turrets) * 100 >= theirs * pct;
   }
 
-  /** Those of a group that can do something against a base: anti-air can't. */
+  /** Those of a group that can do something against a base: anti-air can't, nor whoever only mends. */
   private forGround(units: readonly Unit[]): Unit[] {
-    return units.filter((u) => !onlyHitsAir(unitDef(u.def)));
+    return units.filter((u) => !isEscort(unitDef(u.def)));
   }
 
   /** The value ($) a wave is measured by, when it sets out and by what it has lost: that of those who take the base. */
@@ -2358,8 +2449,8 @@ export class Bot {
       if (sent.length) this.engage(world, sent, foes);
       wave = wave.filter((u) => !detail.includes(u));
     }
-    // Anti-air attack-moves there: that way it stays with those who shoot (D-BEHAV-18).
-    this.orderGroup(world, wave.filter((u) => onlyHitsAir(unitDef(u.def))), to, false);
+    // Anti-air and Linesmen attack-move there: that way they stay with those who shoot, and mend them (D-BEHAV-18).
+    this.orderGroup(world, wave.filter((u) => isEscort(unitDef(u.def))), to, false);
     wave = this.forGround(wave);
     const [bw, bh] = structureDef(to.def).size;
     const shoot: number[] = [];

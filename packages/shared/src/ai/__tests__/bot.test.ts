@@ -5,30 +5,15 @@ import { structureDef, structureRole } from '../../data/registry';
 import { Ore } from '../../data/terrain';
 import { SUB_PER_TILE, TICK_RATE } from '../../math/fixed';
 import { validatePlacement } from '../../sim/buildarea';
-import type { Unit, World } from '../../sim/types';
+import type { Unit } from '../../sim/types';
 import { addStructure, spawnUnit } from '../../sim/world';
 import { benchCommander, commander, core, placeUnit, rich, run, see, testSim, weaponsFree } from '../../sim/__tests__/helpers';
 import { armyValue } from '../army';
 import { attachBots } from '../runner';
-import { army, botSim, peek } from './helpers';
+import { army, botSim, orePatch, peek } from './helpers';
 
 const S = SUB_PER_TILE;
 const T = TICK_RATE;
-
-/** Lay an ore patch (top-left tx, ty; w × h tiles) and tell the map it changed. Returns the tile indices. */
-function orePatch(w: World, ore: number, tx: number, ty: number, pw: number, ph: number, amount: number): number[] {
-  const out: number[] = [];
-  for (let y = ty; y < ty + ph; y++) {
-    for (let x = tx; x < tx + pw; x++) {
-      const i = y * w.map.width + x;
-      w.map.ore[i] = ore;
-      w.map.oreAmount[i] = amount;
-      out.push(i);
-    }
-  }
-  w.map.version++;
-  return out;
-}
 
 describe('bot runner', () => {
   it('attaches one bot per isBot player and detach stops it', () => {
@@ -367,14 +352,16 @@ describe('base layout', () => {
     const mine = [...w.structures.values()].filter((s) => s.owner === 0 && s.state !== 'selling');
     const roles = new Set(mine.map((s) => structureRole(s.def)));
     for (const r of ['barracks', 'refinery', 'war_factory', 'power_node']) expect(roles.has(r)).toBe(true);
-    // Every pair of bot structures keeps at least a one-tile gap (units can always walk through).
+    // Every pair of bot structures keeps at least a one-tile gap (units can always walk through), but generators of a
+    // kind stand side by side.
     for (let i = 0; i < mine.length; i++) {
       for (let j = i + 1; j < mine.length; j++) {
         const a = mine[i];
         const b = mine[j];
         const gapX = Math.max(a.tx - (b.tx + b.w), b.tx - (a.tx + a.w));
         const gapY = Math.max(a.ty - (b.ty + b.h), b.ty - (a.ty + a.h));
-        expect(Math.max(gapX, gapY), `${a.def}@${a.tx},${a.ty} vs ${b.def}@${b.tx},${b.ty}`).toBeGreaterThanOrEqual(1);
+        const gap = a.def === b.def && structureDef(a.def).powerGen ? 0 : 1;
+        expect(Math.max(gapX, gapY), `${a.def}@${a.tx},${a.ty} vs ${b.def}@${b.tx},${b.ty}`).toBeGreaterThanOrEqual(gap);
       }
     }
     // Everything that needs power got linked into the Grid.

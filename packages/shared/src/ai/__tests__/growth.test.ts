@@ -2,11 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import { AI, BOT_LEVELS, type BotLevel } from '../../data/ai';
 import { factionStructureId, registerFaction, structureDef, unitDef } from '../../data/registry';
+import { T as Terrain } from '../../data/terrain';
 import type { FactionId } from '../../data/types';
 import { MILLI, TICK_RATE } from '../../math/fixed';
 import { PLAIN, benchCommander, core, madeUp, player, run, testSim, weaponsFree, wire } from '../../sim/__tests__/helpers';
+import { mainGridPower } from '../../sim/grid';
 import { placeBuilt } from '../../sim/systems/construction';
 import type { Structure } from '../../sim/types';
+import { addRevealer } from '../../sim/visibility';
 import { removeStructure } from '../../sim/world';
 import { exchangePrice } from '../../sim/exchange';
 import { armyValue, dpsOf, fightLossPct, isArmyDef, strength, turretDps, turretDpsOn, turretWorth } from '../army';
@@ -45,8 +48,8 @@ describe('billFor', () => {
 
 describe('growing', () => {
   /** A bot 8 minutes into a match with its opening and the first steps of the growth list standing, and `income` $ a second. */
-  function settled(income: number, level: BotLevel = 'normal', faction: FactionId = PLAIN) {
-    const { sim, bot } = botSim(level, 0, { factions: [faction, PLAIN] });
+  function settled(income: number, level: BotLevel = 'normal', faction: FactionId = PLAIN, foe: FactionId = PLAIN) {
+    const { sim, bot } = botSim(level, 0, { factions: [faction, foe] });
     const w = sim.world;
     weaponsFree(w);
     benchCommander(w, 0);
@@ -83,8 +86,8 @@ describe('growing', () => {
   }
 
   /** The same bot a little later: the Tech Lab stands, the Core is at tier 2, and `cash` $ are in the Bank. */
-  function teched(cash: number, faction: FactionId = PLAIN) {
-    const s = settled(0, 'normal', faction);
+  function teched(cash: number, faction: FactionId = PLAIN, foe: FactionId = PLAIN) {
+    const s = settled(0, 'normal', faction, foe);
     s.at('tech_lab', 11, 9);
     const p = player(s.sim);
     p.coreTier = 2;
@@ -165,12 +168,12 @@ describe('growing', () => {
   });
 
   it('gets an Advanced Lab once three War Factories stand: the big ones of tier 3 decide matches', () => {
-    const { w, at, play, has } = teched(20_000);
+    const { w, at, play, has } = teched(30_000);
     at('airpad', 16, 9);
     play(20);
     expect(count(w, 'war_factory')).toBe(3);
     // Its steel, circuits and titanium come off the Exchange.
-    play(25);
+    play(40);
     expect(has('advanced_lab')).toBeDefined();
   });
 
@@ -185,6 +188,7 @@ describe('growing', () => {
     };
     expect(first('bulwark')).toEqual(['barracks', 'tech_lab']);
     expect(first('bulwark', true)).toEqual(['war_factory', 'barracks']);
+    expect(first('voltwrights')).toEqual(['barracks', 'tech_lab']);
     // Those that have something to build from the start: tanks and buggies, or the Scrapjack.
     expect(first(PLAIN)).toEqual(['war_factory', 'barracks']);
     expect(first('plunder')).toEqual(['war_factory', 'barracks']);
@@ -194,10 +198,114 @@ describe('growing', () => {
     expect(first(heavy)).toEqual(['barracks', 'tech_lab']);
   });
 
+  describe('with a faction that is paid for the power it has left over', () => {
+    type Base = ReturnType<typeof settled>;
+    const turbines = (s: Base) => [...s.w.structures.values()].filter((x) => x.owner === 0 && x.def === 'wind_turbine');
+    /** How many it puts up within so many seconds (also those that somebody shoots down again). */
+    const more = (s: Base, sec: number, each: () => void = () => {}) => {
+      const old = turbines(s).length;
+      const ids = new Set(turbines(s).map((x) => x.id));
+      s.play(sec, () => {
+        each();
+        for (const x of turbines(s)) ids.add(x.id);
+      });
+      return ids.size - old;
+    };
+
+    it('puts up one turbine after the other beside everything else, out of what it has in store', () => {
+      expect(more(settled(0), 60)).toBeLessThan(2); // (one in its first think, before its Grid has been counted)
+      const s = settled(0, 'normal', 'voltwrights');
+      let most = 0;
+      expect(more(s, 60, () => (most = Math.max(most, turbines(s).filter((x) => x.state !== 'active').length)))).toBeGreaterThanOrEqual(4);
+      expect(most).toBe(1);
+      const poor = settled(0, 'normal', 'voltwrights');
+      poor.at('power_node', -8, -8); // (so that it needs no other for the next turbine)
+      expect(more(poor, 30, () => (player(poor.sim).materials.copper = 0))).toBe(0);
+    });
+
+    it('goes on with them when there is nothing left to grow', () => {
+      const s = settled(0, 'normal', 'voltwrights');
+      s.bot.growthSteps = () => [];
+      expect(more(s, 40)).toBeGreaterThan(1); // (one comes with its first think)
+    });
+
+    it('stops where that pays no more', () => {
+      const s = settled(0, 'normal', 'voltwrights');
+      const left = () => mainGridPower(s.w, 0).gen - mainGridPower(s.w, 0).demand;
+      const most = 150 * MILLI; // $15 a second at $1 for every 10 PU/s
+      s.at('geothermal_tap', 20, -12);
+      run(s.sim, 1);
+      expect(left()).toBeLessThan(most);
+      expect(more(s, 30)).toBeGreaterThan(0);
+      s.at('geothermal_tap', 20, -6);
+      run(s.sim, 1);
+      expect(left()).toBeGreaterThan(most);
+      expect(more(s, 30)).toBe(0);
+    });
+
+    /** The same base with its turbines in a full block, which no other can join, and those that come after. `foe`: where it knows an enemy. */
+    const calm = (foe?: [number, number]) => {
+      const s = settled(0, 'normal', 'voltwrights');
+      const [long, deep] = AI.generatorBlock;
+      const block = new Set<number>();
+      for (let i = 0; i < long * deep; i++) block.add(s.at('wind_turbine', 14 + 2 * (i % long), -20 + 2 * Math.floor(i / long)).id);
+      if (foe) {
+        const x = placeBuilt(s.w, 'depot', 1, foe[0], foe[1]);
+        addRevealer(s.w, 0, x.x, x.y, 3, 9999, false);
+      }
+      s.play(2);
+      run(s.sim, T / 2); // (in between two thinks: with its Grid not counted yet it would want a turbine by the Core)
+      const fresh = () => turbines(s).filter((x) => !block.has(x.id));
+      for (const x of fresh()) removeStructure(s.w, x);
+      return { ...s, fresh };
+    };
+
+    it.each([
+      ['south-east', [100, 100], -1],
+      ['north-west', [20, 20], 1],
+    ] as const)('keeps them away from the front, behind its Core: an enemy in the %s', (_, foe, side) => {
+      const s = calm([...foe]);
+      const c = core(s.sim, 0);
+      s.play(40);
+      expect(s.fresh().length).toBeGreaterThan(1);
+      for (const x of s.fresh()) expect([Math.sign(x.x - c.x), Math.sign(x.y - c.y)]).toEqual([side, side]);
+    });
+
+    it('and in front of it where there is no room behind', () => {
+      const s = calm();
+      const c = core(s.sim, 0);
+      const { terrain, width, height } = s.w.map;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x += 2) {
+          const [dx, dy] = [x - c.tx - 2, y - c.ty - 2];
+          if (dx < 26 || Math.abs(dy) > 6) terrain[y * width + x] = Terrain.Cliff; // nothing wider than a node fits between them
+        }
+      }
+      s.w.map.version++;
+      s.play(40);
+      expect(s.fresh().length).toBeGreaterThan(0);
+      for (const x of s.fresh()) expect(x.tx - c.tx - 2).toBeGreaterThanOrEqual(25);
+    });
+
+    it('grows first when it has the money, and has other worries while somebody is in its base', () => {
+      const rich = settled(0, 'normal', 'voltwrights');
+      expect(more(rich, 25)).toBeGreaterThan(0);
+      player(rich.sim).cash = 20_000 * MILLI;
+      expect(more(rich, 12)).toBe(0);
+      expect(rich.has('tech_lab')).toBeDefined();
+      const s = settled(0, 'normal', 'voltwrights');
+      raid(s.sim);
+      s.play(3);
+      expect(s.bot.threat).not.toBeNull();
+      for (const x of [...s.w.structures.values()]) if (x.owner === 0 && x.state !== 'active') removeStructure(s.w, x); // (what it began before)
+      expect(more(s, 20)).toBe(0);
+    });
+  });
+
   it('builds Airpads only for an army that flies', () => {
     /** The Airpads it has 25 seconds later, and how many it wants. */
-    const grown = (faction: FactionId) => {
-      const { sim, w, bot, play } = teched(20_000, faction);
+    const grown = (faction: FactionId, foe: FactionId = PLAIN) => {
+      const { sim, w, bot, play } = teched(20_000, faction, foe);
       play(25);
       expect(count(w, 'war_factory'), faction).toBe(3);
       const list = bot.growthSteps(w, player(sim)) as { g: { s?: string; n?: number } }[];
@@ -206,6 +314,8 @@ describe('growing', () => {
     };
     expect(grown(PLAIN)).toEqual([1, 2]);
     expect(grown('plunder')).toEqual([0]);
+    expect(grown('voltwrights')).toEqual([0]);
+    expect(grown('voltwrights', 'plunder')).toEqual([1, 2]);
     expect(grown(madeUp('xgrounded', { drawbacks: [{ id: 'roster_exclude', params: { ids: 'strike_jet,gunship' } }] }))).toEqual([0]);
   });
 });
