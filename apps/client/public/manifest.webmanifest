@@ -1,0 +1,11 @@
+{
+  "name": "FALLPOINT",
+  "short_name": "FALLPOINT",
+  "description": "Pixel-art battle royale RTS.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#2e222f",
+  "theme_color": "#2e222f",
+  "icons": []
+}

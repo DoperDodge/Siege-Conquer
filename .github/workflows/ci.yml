@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # Real Redis for the store tests and the redeploy drill (§22.5, §25.2).
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 20
+    env:
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Chromium for the Node-vs-browser determinism check (tools/engine-parity, §25.1).
+      - run: pnpm --filter @fallpoint/engine-parity exec playwright install --with-deps chromium
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      # Two server processes, one Redis: SIGTERM mid-match, everyone resumes on the other (M2 ✅).
+      - run: pnpm --filter @fallpoint/server drill
