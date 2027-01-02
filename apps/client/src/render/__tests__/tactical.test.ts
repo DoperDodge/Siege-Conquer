@@ -1,7 +1,7 @@
 // Tactical View terrain baking and blips (§18.6, §12.1), and a whole map on screen (D-CLIENT-46).
 import '@fallpoint/shared';
 import { ORE_COLOR, T, TERRAIN, factionDef } from '@fallpoint/shared';
-import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P } from '@fallpoint/shared/data/palette';
+import { FOG_LUT, MASTER_PALETTE, NIGHT_LUT, P, PLAYER_RAMPS } from '@fallpoint/shared/data/palette';
 import { FOG_EXPLORED, FOG_SHROUD, FOG_VISIBLE, SF, UF } from '@fallpoint/shared/net/index';
 import { describe, expect, it } from 'vitest';
 import { aimCheck, aimState } from '../../game/aim';
@@ -10,8 +10,9 @@ import { blipScale } from '../../game/layout';
 import { cameraAnchor } from '../../game/state';
 import { BARRACKS, CORE, ENEMY, ENEMY_BARRACKS, PLAN, RIFLE_A, openMap } from '../../input/__tests__/helpers';
 import { BLIP_ART, TacticalView, bakeTacticalTerrain, tacticalTexelIndex, tacticalTileColor } from '../tactical';
+import { tinted, type Claims } from '../territory';
 import { computeView } from '../view';
-import { artFor, paint, renderSetup } from './helpers';
+import { artFor, paint, renderSetup, structOf } from './helpers';
 
 const rgbOf = (u: number) => ((u & 255) << 16) | (u & 0xff00) | ((u >>> 16) & 255);
 
@@ -37,6 +38,26 @@ describe('tactical terrain', () => {
     bakeTacticalTerrain(src, fog, false, out);
     expect(out.map(rgbOf)).toEqual(new Uint32Array([MASTER_PALETTE[0], MASTER_PALETTE[FOG_LUT[c]], MASTER_PALETTE[c]]));
     expect(out.every((u) => u >>> 24 === 255)).toBe(true);
+  });
+
+  it('wears the colours of whoever holds it, but for what nobody has explored', () => {
+    const g = TERRAIN[T.Grass].color;
+    const src = { mapW: 3, mapH: 1, terrain: new Uint8Array(3).fill(T.Grass), ore: new Uint8Array(3), oreAmount: new Uint8Array(3) };
+    const fog = new Uint8Array([FOG_SHROUD, FOG_EXPLORED, FOG_VISIBLE]);
+    const land: Claims = { holder: new Uint8Array(3).fill(2), severed: null, me: 0, ramp: (pid) => PLAYER_RAMPS[pid] };
+    const all = (night: boolean) => [0, 1, 2].map((i) => tacticalTexelIndex(src, fog, night, i, land));
+    expect(all(false)).toEqual([0, tinted(FOG_LUT[g], PLAYER_RAMPS[1], false), tinted(g, PLAYER_RAMPS[1], true)]);
+    expect(all(true)[2]).toBe(tinted(NIGHT_LUT[g], PLAYER_RAMPS[1], true));
+    const out = new Uint32Array(3);
+    bakeTacticalTerrain(src, fog, false, out, land);
+    expect(Array.from(out, rgbOf)).toEqual(all(false).map((c) => MASTER_PALETTE[c]));
+    // The hatching runs across the rows.
+    land.severed = new Uint8Array(3).fill(1);
+    expect(all(false)[0]).toBe(0);
+    const big = { mapW: 6, mapH: 4, terrain: new Uint8Array(24).fill(T.Grass), ore: new Uint8Array(24), oreAmount: new Uint8Array(24) };
+    const cut: Claims = { ...land, holder: new Uint8Array(24), severed: new Uint8Array(24).fill(1) };
+    const lit = Array.from({ length: 24 }, (_, i) => i).filter((i) => tacticalTexelIndex(big, null, false, i, cut) === PLAYER_RAMPS[0].indices[2]);
+    expect(lit.map((i) => [i % 6, Math.floor(i / 6)])).toEqual([[0, 0], [4, 0], [3, 1], [2, 2], [1, 3], [5, 3]]);
   });
 });
 
@@ -79,7 +100,7 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
       const [, marks, frame] = t.root.children.map((c, i) => (i ? paint(c as Parameters<typeof paint>[0]) : null!));
       return { g, k: g.scale, marks, frame, px: (tx: number) => g.originX + tx * g.scale, py: (ty: number) => g.originY + ty * g.scale };
     };
-    return { ...f, look };
+    return { ...f, look, view: t };
   }
 
   it('is drawn where the layout puts it', () => {
@@ -87,6 +108,57 @@ describe('a map that fits the screen (D-CLIENT-46)', () => {
     const { g, k } = f.look();
     const map = f.st.camera.map!;
     expect([map.still, k, g.originX, g.originY]).toEqual([true, map.k, map.x, map.y]);
+  });
+
+  it('ground somebody holds is tinted and outlined in their colour, and follows what you learn about it', () => {
+    const f = open();
+    const W = f.client.info!.mapW;
+    const block = (x0: number, y0: number, n: number) => {
+      const a = new Uint8Array(W * W);
+      for (let y = y0; y < y0 + n; y++) a.fill(1, y * W + x0, y * W + x0 + n);
+      return a;
+    };
+    const hold = (a: Uint8Array, core = false) => f.push((v) => {
+      v.fog = null; // (nothing new about the fog)
+      v.you.buildable = a;
+      v.you.buildableVersion = 1000 + f.client.buildableVersion;
+      // Player 1's Core, in the far corner: the ground round it is theirs as far as it reaches.
+      if (core) v.structures.push({ ...structOf(v, ENEMY_BARRACKS), id: 95, def: 'core', tx: 60, ty: 60, w: 4, h: 4, maxHp: 8000 });
+    });
+    hold(block(20, 44, 10));
+    const ground = (tx: number, ty: number) => MASTER_PALETTE.indexOf(rgbOf(f.view['data']![ty * W + tx]));
+    const { k, marks, px, py } = f.look();
+    const t = Math.round(k / 4);
+    const [mine, theirs] = [0, 1].map((pid) => f.rc.ramp(pid));
+    const plain = ground(40, 30);
+    expect(ground(25, 50)).toBe(tinted(plain, mine, true));
+    expect([ground(19, 50), ground(30, 50), ground(25, 43), ground(25, 54)]).toEqual([plain, plain, plain, plain]);
+    const [x, y, size] = [px(20), py(44), 10 * k];
+    expect(marks.within(x, y, x + size - 1, y + size - 1, [mine.indices[2]])).toBe(size * size - (size - 2 * t) ** 2);
+    expect(marks.within(x - k, y - k, x + size + k - 1, y + size + k - 1)).toBe(size * size - (size - 2 * t) ** 2);
+    // It grows, and somebody else's comes into sight.
+    hold(block(20, 44, 12), true);
+    const more = f.look().marks;
+    expect(ground(31, 50)).toBe(tinted(plain, mine, true));
+    expect(ground(58, 58)).toBe(tinted(plain, theirs, true));
+    expect(more.count(theirs.indices[2])).toBeGreaterThan(20 * k);
+  });
+
+  it('such an outline is at least a CSS px thick, also in white while you place a building', () => {
+    const f = open({ size: 256 });
+    f.st.screen.dpr = 3;
+    const own = new Uint8Array(256 * 256);
+    for (let y = 100; y < 140; y++) own.fill(1, y * 256 + 100, y * 256 + 140);
+    f.push((v) => Object.assign(v.you, { buildable: own, buildableVersion: 1000 }));
+    const edge = () => {
+      const { k, marks, px, py } = f.look();
+      expect(Math.round(k / 4)).toBeLessThan(3);
+      return Array.from({ length: 4 }, (_, i) => marks.at(px(100) + i, py(120)));
+    };
+    const mine = f.rc.ramp(0).indices[2];
+    expect(edge()).toEqual([mine, mine, mine, -1]);
+    f.st.overlays.grid = true;
+    expect(edge()).toEqual([P.white, P.white, P.white, -1]);
   });
 
   it('buildings are outlines as thick as the tiles are big, with a darker fill; plans have none', () => {

@@ -3,8 +3,8 @@
 // The map image is one texel per HUD px, each showing the tile under its middle; small maps get m×m px per
 // tile (see radarGeom; §19.1 rule 5). Pixels are written on the CPU straight from palette LUTs, so the
 // radar is on-palette by construction:
-//  - base layer (terrain/ore colours, fog: explored = FOG_LUT darkening, shroud = ink) rebuilt when the
-//    fog or terrain version changes (throttled);
+//  - base layer (terrain/ore colours, fog: explored = FOG_LUT darkening, shroud = ink; whose ground is whose, §13.1:
+//    tinted, with an outline a pixel thick) rebuilt when the fog, the terrain or the territory changes (throttled);
 //  - composite (base + structures, last-known ghosts (dithered), unit blips, commander, caches, the zones of an Afterlife
 //    Vote, Locator pings, your Relaunch's landing spot, alert/ping flashes) rebuilt at ~6 Hz and uploaded as one texture;
 //  - camera rectangle as four 1-px solids (moves every frame for free).
@@ -20,6 +20,8 @@ import { pixelFrame, screenFrame } from '../game/camera';
 import type { GameClient } from '../game/client';
 import { lookOnly, mapStill } from '../game/state';
 import { landingSpotOf } from '../game/status';
+import { territoryOf, type Territory } from '../game/territory';
+import { claimed, type Claims } from '../render/territory';
 import { veilRing } from '../render/veil';
 import { STYLE, OutlineBox, drawPanel, type PanelStyle } from './panel';
 import { Region, Z_BUTTON, type HudPointerEvent, type RegionSet, type TooltipSpec } from './regions';
@@ -66,6 +68,7 @@ export class Radar {
   private mapH = 0;
   private baseFog = -1;
   private baseTerrain = -1;
+  private baseLand = -1;
   private baseAt = -1e9;
   private compAt = -1e9;
   private wasOnline = false;
@@ -165,12 +168,16 @@ export class Radar {
     this.online = online;
     const booting = now - this.bootStart < BOOT_MS;
 
-    if (online && (c.fogVersion !== this.baseFog || c.terrainVersion !== this.baseTerrain) && now - this.baseAt >= BASE_MIN_MS) {
-      this.buildBase();
-      this.baseFog = c.fogVersion;
-      this.baseTerrain = c.terrainVersion;
-      this.baseAt = now;
-      this.compAt = -1e9;
+    if (online && now - this.baseAt >= BASE_MIN_MS) {
+      const land = territoryOf(c);
+      if (c.fogVersion !== this.baseFog || c.terrainVersion !== this.baseTerrain || land.version !== this.baseLand) {
+        this.buildBase(land);
+        this.baseFog = c.fogVersion;
+        this.baseTerrain = c.terrainVersion;
+        this.baseLand = land.version;
+        this.baseAt = now;
+        this.compAt = -1e9;
+      }
     }
     if (now - this.compAt >= (online && !booting ? COMPOSITE_MS : 70)) {
       this.compAt = now;
@@ -189,16 +196,18 @@ export class Radar {
   }
 
   // ---------------------------------------------------------------------------------------- layers
-  private buildBase(): void {
+  private buildBase(land: Territory): void {
     const c = this.client;
     const info = c.info!;
     const fog = c.fog;
     const { k, tw, th } = this.geom;
+    const claims: Claims = { ...land, me: c.me, ramp: (pid) => rampOf(c.player(pid)?.color) };
+    /** The tile under the middle of each pixel. */
+    const tile = (px: number, py: number) => Math.min(info.mapH - 1, Math.floor((py + 0.5) * k)) * info.mapW + Math.min(info.mapW - 1, Math.floor((px + 0.5) * k));
+    const holder = (px: number, py: number) => (px < 0 || py < 0 || px >= tw || py >= th ? 0 : land.holder[tile(px, py)]);
     for (let py = 0; py < th; py++) {
-      const ty = Math.min(info.mapH - 1, Math.floor((py + 0.5) * k));
       for (let px = 0; px < tw; px++) {
-        const tx = Math.min(info.mapW - 1, Math.floor((px + 0.5) * k));
-        const i = ty * info.mapW + tx;
+        const i = tile(px, py);
         const f = fog ? fog[i] : FOG_SHROUD;
         let idx: number;
         if (f === FOG_SHROUD) idx = P.ink;
@@ -206,7 +215,11 @@ export class Radar {
           const ore = info.ore[i];
           idx = ore && info.oreAmount[i] ? ORE_COLOR[ore] || P.yellow : (TERRAIN[info.terrain[i]]?.color ?? P.ink);
           if (f === FOG_EXPLORED) idx = FOG_LUT[idx];
+          idx = claimed(idx, i, px, py, f !== FOG_EXPLORED, claims);
         }
+        // The outline runs between pixels, not between tiles: it has no gaps where a pixel stands for several of them.
+        const h = holder(px, py);
+        if (h && (holder(px - 1, py) !== h || holder(px + 1, py) !== h || holder(px, py - 1) !== h || holder(px, py + 1) !== h)) idx = claims.ramp(h - 1).indices[2];
         this.base32[py * tw + px] = PALETTE_RGBA32[idx];
       }
     }

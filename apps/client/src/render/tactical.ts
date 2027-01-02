@@ -4,7 +4,8 @@
 //    16 on a map that fits the screen, which then stands still (D-CLIENT-46), else 2..4. One texel per tile in a
 //    map-sized texture, shown at the integer scale k and an integer screen origin, so every tile is an exact k×k block.
 //    Fog is baked into the texels (§12.1): shroud = palette index 0, explored-but-not-visible = FOG_LUT, and NIGHT_LUT
-//    on visible tiles at night (§12.7). A border shows where the map ends.
+//    on visible tiles at night (§12.7); so are the tints of whose ground it is (§13.1, territory.ts), with outlines round
+//    each side's. A border shows where the map ends.
 //  - The camera's frame: white corner brackets round what the pixel zoom shows when you go back to it.
 //  - Units as team-colored blips by class (infantry dot, vehicle square, aircraft triangle, commander diamond)
 //    with an ink outline (white when selected); structures, and units that have made a wall of themselves (§15.6), as
@@ -38,6 +39,7 @@ import { blipScale } from '../game/layout';
 import { reachOf } from '../game/placement';
 import { MARKER_TTL_MS } from '../game/state';
 import { exileSites, landingSpotOf, type ExileSite } from '../game/status';
+import { territoryOf } from '../game/territory';
 import { ditherDiscImage } from './aim';
 import { ZoneSigns } from './brmarks';
 import { drawRing, type BlipClass, type RenderCtx } from './context';
@@ -45,6 +47,7 @@ import { cloudDisc } from './gadgets';
 import { buildAreaEdges } from './overlays';
 import { UnionCache, stringImage } from './shapes';
 import { SpriteLayer } from './sprites';
+import { claimed, type Claims } from './territory';
 import type { TileSource } from './tiles';
 import { veilRing } from './veil';
 
@@ -61,19 +64,21 @@ function rgba(i: number): number {
   return ((255 << 24) | ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255)) >>> 0;
 }
 
-/** Master palette index of each Tactical View texel: terrain color through the fog state (null fog = all visible). */
-export function tacticalTexelIndex(src: TileSource, fog: ArrayLike<number> | null, night: boolean, i: number): number {
+/** Master palette index of each Tactical View texel: terrain color through the fog state (null fog = all visible), and whose it is. */
+export function tacticalTexelIndex(src: TileSource, fog: ArrayLike<number> | null, night: boolean, i: number, land: Claims | null = null): number {
   const f = fog ? fog[i] : FOG_VISIBLE;
   if (f !== FOG_VISIBLE && f !== FOG_EXPLORED) return 0;
-  const c = tacticalTileColor(src.terrain[i], src.ore[i], src.oreAmount[i]);
-  if (f === FOG_EXPLORED) return FOG_LUT[c];
-  return night ? NIGHT_LUT[c] : c;
+  const seen = f === FOG_VISIBLE;
+  let c = tacticalTileColor(src.terrain[i], src.ore[i], src.oreAmount[i]);
+  if (!seen) c = FOG_LUT[c];
+  else if (night) c = NIGHT_LUT[c];
+  return land ? claimed(c, i, i % src.mapW, Math.floor(i / src.mapW), seen, land) : c;
 }
 
 /** Bake the whole map into `out` (one RGBA texel per tile). */
-export function bakeTacticalTerrain(src: TileSource, fog: ArrayLike<number> | null, night: boolean, out: Uint32Array): void {
+export function bakeTacticalTerrain(src: TileSource, fog: ArrayLike<number> | null, night: boolean, out: Uint32Array, land: Claims | null = null): void {
   const n = src.mapW * src.mapH;
-  for (let i = 0; i < n; i++) out[i] = rgba(tacticalTexelIndex(src, fog, night, i));
+  for (let i = 0; i < n; i++) out[i] = rgba(tacticalTexelIndex(src, fog, night, i, land));
 }
 
 /** Blip string art ('o' outline, 'x' fill) per class, plus the pickup beacon diamond. */
@@ -116,6 +121,9 @@ export class TacticalView {
   private readonly fieldEdge = new UnionCache();
   private edges: Int32Array = new Int32Array(0);
   private edgeVersion = -1;
+  /** The edges of everybody's ground (buildAreaEdges) by player, and the territory they belong to. */
+  private borders: { pid: number; edges: Int32Array }[] = [];
+  private landVersion = -1;
   private ctx: RenderCtx | null = null;
   private readonly pos = { x: 0, y: 0 };
   private readonly sites: ExileSite[] = [];
@@ -172,10 +180,25 @@ export class TacticalView {
     drawRing(this.ctx!, this.layer, sx, sy, Math.max(1, r), color, dotted, this.area, true, this.line);
   }
 
+  /** The edge of an area (buildAreaEdges), `t` screen px thick, inside it. */
+  private border(edges: Int32Array, t: number, color: number, k: number, ox: number, oy: number): void {
+    for (let i = 0; i < edges.length; i += 4) {
+      const vertical = edges[i + 3] === 1;
+      const at = vertical ? edges[i] : edges[i + 1];
+      const tb = Math.round(at / PX_PER_TILE);
+      const inner = at % PX_PER_TILE === PX_PER_TILE - 1 ? -t : 0;
+      const from = Math.round(((vertical ? edges[i + 1] : edges[i]) / PX_PER_TILE) * k);
+      const len = Math.round((edges[i + 2] / PX_PER_TILE) * k);
+      if (vertical) this.rect(ox + tb * k + inner, oy + from, t, len, color);
+      else this.rect(ox + from, oy + tb * k + inner, len, t, color);
+    }
+  }
+
   private updateTerrain(ctx: RenderCtx): void {
     const { client } = ctx;
     const info = client.info!;
     const night = !!client.view?.night;
+    const land = territoryOf(client);
     if (!this.tex || this.texW !== info.mapW || this.texH !== info.mapH) {
       this.tex?.destroy(true);
       this.texW = info.mapW;
@@ -186,12 +209,14 @@ export class TacticalView {
       this.terrain.texture = this.tex;
       this.terrainVersion = -1;
     }
-    if (client.terrainVersion !== this.terrainVersion || client.fogVersion !== this.fogVersion || night !== this.night || this.info !== info) {
+    if (client.terrainVersion !== this.terrainVersion || client.fogVersion !== this.fogVersion || night !== this.night || this.info !== info || land.version !== this.landVersion) {
+      if (land.version !== this.landVersion) this.borders = info.players.map(({ id }) => ({ pid: id, edges: buildAreaEdges(land.holder, info.mapW, info.mapH, id + 1) }));
       this.terrainVersion = client.terrainVersion;
       this.fogVersion = client.fogVersion;
+      this.landVersion = land.version;
       this.night = night;
       this.info = info;
-      bakeTacticalTerrain(info, client.fog, night, this.data!);
+      bakeTacticalTerrain(info, client.fog, night, this.data!, { ...land, me: client.me, ramp: ctx.ramp });
       this.tex.source.update();
     }
   }
@@ -226,23 +251,16 @@ export class TacticalView {
     const sel = st.selection;
     const blink = (Math.floor(now / 300) & 1) === 0;
 
+    // Whose ground is whose (§13.1): each side's outline, at least a CSS px thick.
+    const thick = Math.max(line, blipScale(st.screen.dpr, 1));
+    for (const b of this.borders) this.border(b.edges, thick, ctx.ramp(b.pid).indices[2], k, ox, oy);
     // Build Area edge (O overlay or while placing).
     if ((st.overlays.grid || st.placement) && client.buildable) {
       if (client.buildableVersion !== this.edgeVersion) {
         this.edgeVersion = client.buildableVersion;
         this.edges = buildAreaEdges(client.buildable, client.info.mapW, client.info.mapH);
       }
-      const e = this.edges;
-      for (let i = 0; i < e.length; i += 4) {
-        const vertical = e[i + 3] === 1;
-        const at = vertical ? e[i] : e[i + 1];
-        const tb = Math.round(at / PX_PER_TILE);
-        const inner = at % PX_PER_TILE === PX_PER_TILE - 1 ? -line : 0;
-        const from = Math.round(((vertical ? e[i + 1] : e[i]) / PX_PER_TILE) * k);
-        const len = Math.round((e[i + 2] / PX_PER_TILE) * k);
-        if (vertical) this.rect(ox + tb * k + inner, oy + from, line, len, P.white);
-        else this.rect(ox + from, oy + tb * k + inner, len, line, P.white);
-      }
+      this.border(this.edges, thick, P.white, k, ox, oy);
     }
 
     // Structures as filled outlines, then ghosts as empty ones.

@@ -17,7 +17,7 @@ import { fitSegments, flowSegments, textWidth } from '../text';
 import { STATUS_CHIPS } from '../textures';
 import { HudImpl } from '../index';
 import { CAMEO_W, TABS, overlaps, relicMenu, type DesktopLayout, type OrbitLayout, type PhoneLayout, type Rect } from '../layout';
-import { PX, setup, struct, unit, view } from './helpers';
+import { PX, region, setup, struct, texts, unit, view } from './helpers';
 
 describe('HUD contract', () => {
   it('builds the desktop HUD on the stage at the integer hudScale', () => {
@@ -281,6 +281,32 @@ describe('HUD interactions → intents', () => {
     frame();
     const mid = phys({ x: 300, y: 150, w: 0, h: 0 });
     expect(hud.hitTest(mid.x, mid.y)).toBe(false);
+  });
+});
+
+describe('the scoreboard', () => {
+  it('says how much of the map is yours (§13.1)', () => {
+    const s = setup('desktop', 1920, 1080, 1, 3);
+    s.state.overlays.scoreboard = true;
+    const control = (tiles: number, n: number) => {
+      const v = view(n);
+      v.you.buildable = new Uint8Array(64 * 64).fill(1, 0, tiles);
+      v.you.buildableVersion = n;
+      s.t.views.emit(v);
+      s.advance(600);
+      s.frame();
+      return texts(s).find((t) => t.text.includes('MAP CONTROL'));
+    };
+    expect(control(0, 10)!.text).toContain('MAP CONTROL 0%');
+    expect(control(200, 11)!.text).toContain('MAP CONTROL 4.8%');
+    const { text, r } = control(1000, 12)!;
+    expect(text).toContain('MAP CONTROL 24%');
+    // It all fits on the panel.
+    const box = region(s, 'scoreboard');
+    expect(r.x).toBeGreaterThanOrEqual(box.x + 5);
+    expect(r.x + r.w).toBeLessThanOrEqual(box.x + box.w - 5);
+    expect(r.y + r.h).toBeLessThanOrEqual(box.y + box.h - 3);
+    s.hud.destroy();
   });
 });
 

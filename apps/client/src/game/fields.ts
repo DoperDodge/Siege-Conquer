@@ -28,18 +28,25 @@ export function nodeTiles(faction: FactionId, d: StructureDef): number {
   return d.node ? dataStat(faction, 'structure', d, 'nodeRange', d.node.range) : 0;
 }
 
-/** How far your Core's Build Area reaches at the moment, or that of one of your towers (§9.1), in tiles; 0 for what has none. */
-export function buildRadius(w: FieldWorld, d: StructureDef = structureDef('core')): number {
-  const { coreTier, power } = w.view!.you;
-  const faction = factionOf(w, w.me);
+/**
+ * How far the Build Area of a Core of that tier reaches, or that of a tower beside it (§9.1), in tiles; 0 for what has none.
+ * `powered`: does the owner's Main Grid have all it needs? Conductor Towers (§15.5) claim more then.
+ */
+export function areaRadius(w: FieldWorld, owner: number, d: StructureDef, tier: number, powered: boolean): number {
+  const faction = factionOf(w, owner);
   const pct = (of: StructureDef) => dataStat(faction, 'structure', of, 'buildRadiusPct', 100) / 100;
   const core = structureDef('core');
-  const r = w.info!.coreRadius * (CORE_RADIUS_TIER_MULT[coreTier] ?? 1) * pct(core);
+  const r = w.info!.coreRadius * (CORE_RADIUS_TIER_MULT[tier] ?? 1) * pct(core);
   if (d.id === core.id) return r;
   if (!d.buildArea) return 0;
-  // Conductor Towers (§15.5) claim more while the Main Grid has all the power it needs.
-  const fed = power.satisfaction >= 1000 ? Number(traitParams(faction, 'conductor_towers')?.fedPct ?? 100) / 100 : 1;
+  const fed = powered ? Number(traitParams(faction, 'conductor_towers')?.fedPct ?? 100) / 100 : 1;
   return r * d.buildArea.radiusMult * pct(d) * fed;
+}
+
+/** The same for your own Core at the moment, or one of your towers. */
+export function buildRadius(w: FieldWorld, d: StructureDef = structureDef('core')): number {
+  const { coreTier, power } = w.view!.you;
+  return areaRadius(w, w.me, d, coreTier, power.satisfaction >= 1000);
 }
 
 /** The power fields your side has: around its live nodes and Cores, and around its parked Coil Rovers. */

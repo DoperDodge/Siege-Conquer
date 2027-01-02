@@ -8,8 +8,10 @@ import { factionDef, hasStructureDef, hasUnitDef, relicDef, structureDef, unitDe
 import { SF, sideOf, type StructureView, type UnitView } from '@fallpoint/shared/net/index';
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { cutOff } from '../game/drivers';
+import { pct } from '../game/postmatch';
 import { isPowerId, spcPowers } from '../game/powers';
 import type { ClientState } from '../game/state';
+import { territoryOf } from '../game/territory';
 import { buildableTooltip, powerTooltip } from './cameos';
 import { defDesc, defName, type HudCtx } from './context';
 import { toHud, type Rect } from './layout';
@@ -301,7 +303,7 @@ const SB_ROW = 10;
 /** Column x offsets: player, faction, team, status. */
 const COLS = [0, 136, 218, 246];
 
-/** Scoreboard (Tab, §18.5 players alive / placements; the stats are yours, or those of whoever you watch, §13.10). */
+/** Scoreboard (Tab, §18.5 players alive / placements; the stats and the share of the map, §13.1, are yours, or those of whoever you watch, §13.10). */
 export class Scoreboard {
   private readonly view = new Container();
   private readonly bg: PanelBox;
@@ -347,7 +349,7 @@ export class Scoreboard {
     const v = c.view!;
     const players = c.info!.players;
     const n = players.length;
-    const h = 8 + HEAD_LINE + SB_ROW + n * SB_ROW + 4 + SB_ROW * 2 + 2;
+    const h = 8 + HEAD_LINE + SB_ROW + n * SB_ROW + 4 + SB_ROW * 3 + 2;
     const a = this.area;
     const w = Math.min(SB_W, a.w);
     const r = this.r;
@@ -388,7 +390,7 @@ export class Scoreboard {
     const s = v.you.stats;
     const whose = c.me === c.self ? '' : `${fitWidth(this.ctx.nameOf(c.me), 100)}: `;
     this.stats.setText(
-      `${whose}KILLS ${fmtInt(s.kills)}  UNITS LOST ${fmtInt(s.unitsLost)}\nSTRUCTURES KILLED ${fmtInt(s.structuresKilled)}  LOST ${fmtInt(s.structuresLost)}  EARNED $${fmtInt(Math.floor(s.cashEarned / 1000))}`,
+      `${whose}KILLS ${fmtInt(s.kills)}  UNITS LOST ${fmtInt(s.unitsLost)}\nSTRUCTURES KILLED ${fmtInt(s.structuresKilled)}  LOST ${fmtInt(s.structuresLost)}  EARNED $${fmtInt(Math.floor(s.cashEarned / 1000))}\nMAP CONTROL ${pct(territoryOf(c).share * 100)}`,
       INK.text,
     );
     this.stats.position.set(x0, y + 4);

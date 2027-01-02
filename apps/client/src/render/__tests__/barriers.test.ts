@@ -145,6 +145,9 @@ describe('beams on the Tactical View', () => {
         v.units = [];
         v.structures = [];
         v.you.beams = list;
+        // (Nobody's ground: no outline round it.)
+        v.you.buildable = null;
+        v.you.buildableVersion = 99;
       });
       const t = new TacticalView();
       const { camera, screen, hudScale } = f.st;

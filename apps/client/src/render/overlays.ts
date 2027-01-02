@@ -46,11 +46,11 @@ import { tileHash } from './tiles';
 /**
  * Outline runs of a tile bitset (Build Area): `[x, y, len, vertical]` quadruples in world px. Each run lies on the
  * inside edge pixels of the area (so the line never covers ground outside it); horizontal runs are merged along
- * rows, vertical runs along columns.
+ * rows, vertical runs along columns. With `of`: of the tiles that hold this value.
  */
-export function buildAreaEdges(area: ArrayLike<number>, W: number, H: number): Int32Array {
+export function buildAreaEdges(area: ArrayLike<number>, W: number, H: number, of = 0): Int32Array {
   const out: number[] = [];
-  const inside = (tx: number, ty: number) => tx >= 0 && ty >= 0 && tx < W && ty < H && area[ty * W + tx] !== 0;
+  const inside = (tx: number, ty: number) => tx >= 0 && ty >= 0 && tx < W && ty < H && (of ? area[ty * W + tx] === of : area[ty * W + tx] !== 0);
   for (let y = 0; y <= H; y++) {
     let start = -1;
     let ry = 0;
